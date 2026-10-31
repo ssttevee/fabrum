@@ -536,7 +536,13 @@ fn layerProc(hwnd: c.HWND, msg: c.UINT, wp: c.WPARAM, lp: c.LPARAM) callconv(.wi
                         std.log.err("win32: canvas resize failed", .{});
                         return 0;
                     }
-                    fabrum_d2d_target_origin(target, @floatCast(-@as(f64, @floatFromInt(l.origin_x)) / dpi(hwnd)), @floatCast(-@as(f64, @floatFromInt(l.origin_y)) / dpi(hwnd)));
+                    var offset_x: f32 = 0;
+                    var offset_y: f32 = 0;
+                    self.host.layer_offset(self.host.ctx, l.index, &offset_x, &offset_y);
+                    const origin_x: f32 = @floatCast(-@as(f64, @floatFromInt(l.origin_x)) / dpi(hwnd));
+                    const origin_y: f32 = @floatCast(-@as(f64, @floatFromInt(l.origin_y)) / dpi(hwnd));
+                    fabrum_d2d_target_origin(target, origin_x - offset_x, origin_y - offset_y);
+                    defer fabrum_d2d_target_origin(target, origin_x, origin_y);
                     if (fabrum_d2d_target_begin(target)) {
                         self.host.draw_layer(self.host.ctx, l.index, @ptrCast(target), @as(f64, @floatFromInt(r.right)) / dpi(hwnd), @as(f64, @floatFromInt(r.bottom)) / dpi(hwnd));
                         l.presented = if (self.options.transparent != 0) fabrum_d2d_target_end_offscreen(target) else fabrum_d2d_target_end(target);

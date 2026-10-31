@@ -44,6 +44,7 @@ pub const CHost = extern struct {
     cancel_pointer: *const fn (ctx: *anyopaque) callconv(.c) void,
     key: *const fn (ctx: *anyopaque, event: *const anyopaque) callconv(.c) bool,
     frame: *const fn (ctx: *anyopaque, width: f64, height: f64) callconv(.c) void,
+    layer_offset: *const fn (ctx: *anyopaque, layer: c_uint, x: *f32, y: *f32) callconv(.c) void,
     draw_layer: *const fn (ctx: *anyopaque, layer: c_uint, cr: *Direct2DContext, width: f64, height: f64) callconv(.c) void,
     hit_layer: *const fn (ctx: *anyopaque, layer: c_uint, x: f64, y: f64) callconv(.c) bool,
     mouse: *const fn (ctx: *anyopaque, layer: c_int, x: f64, y: f64, buttons: c_uint, scroll_x: f64, scroll_y: f64) callconv(.c) bool,
@@ -762,6 +763,7 @@ pub fn WindowWith(comptime RootComponent: type, comptime CanvasRenderer: type, c
                 .cancel_pointer = cancelPointer,
                 .frame = frame,
                 .draw_layer = drawLayer,
+                .layer_offset = layerOffset,
                 .hit_layer = hitLayer,
                 .mouse = mouseIn,
                 .scroll = scroll,
@@ -834,6 +836,13 @@ pub fn WindowWith(comptime RootComponent: type, comptime CanvasRenderer: type, c
             self.afterInput();
         }
 
+        fn layerOffset(ctx: *anyopaque, layer: c_uint, x: *f32, y: *f32) callconv(.c) void {
+            const scene = cast(ctx).runtime.scene();
+            const offset: Vec2 = if (layer < scene.layers.len) scene.layers[layer].offset else .zero;
+            x.* = offset.x;
+            y.* = offset.y;
+        }
+
         fn drawLayer(ctx: *anyopaque, layer: c_uint, cr: *Direct2DContext, width: f64, height: f64) callconv(.c) void {
             _ = width;
             _ = height;
@@ -841,17 +850,7 @@ pub fn WindowWith(comptime RootComponent: type, comptime CanvasRenderer: type, c
             const scene = self.runtime.scene();
             if (layer >= scene.layers.len) return;
             const l = scene.layers[layer];
-            // a layer in a document draws where the document starts
-            var moved: std.ArrayList(layout.RenderCommand) = .empty;
-            defer moved.deinit(self.runtime.core.gpa);
-            moved.ensureTotalCapacity(self.runtime.core.gpa, l.commands.len) catch return;
-            for (l.commands) |command| {
-                var m = command;
-                m.bbox.x -= l.offset.x;
-                m.bbox.y -= l.offset.y;
-                moved.appendAssumeCapacity(m);
-            }
-            layout.draw(&self.renderer, moved.items, .direct2d, cr, null) catch |err| std.log.err("render failed: {t}", .{err});
+            layout.draw(&self.renderer, l.commands, .direct2d, cr, null) catch |err| std.log.err("render failed: {t}", .{err});
         }
 
         fn hitLayer(ctx: *anyopaque, layer: c_uint, x: f64, y: f64) callconv(.c) bool {

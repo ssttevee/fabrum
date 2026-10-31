@@ -804,17 +804,10 @@ pub fn WindowWith(comptime RootComponent: type, comptime CanvasRenderer: type, c
             const scene = self.runtime.scene();
             if (layer >= scene.layers.len) return;
             const l = scene.layers[layer];
-            // a layer in a document draws where the document starts
-            var moved: std.ArrayList(layout.RenderCommand) = .empty;
-            defer moved.deinit(self.runtime.core.gpa);
-            moved.ensureTotalCapacity(self.runtime.core.gpa, l.commands.len) catch return;
-            for (l.commands) |command| {
-                var m = command;
-                m.bbox.x -= l.offset.x;
-                m.bbox.y -= l.offset.y;
-                moved.appendAssumeCapacity(m);
-            }
-            layout.draw(&self.renderer, moved.items, .cairo, cr, null) catch |err| std.log.err("render failed: {t}", .{err});
+            cairo_save(cr);
+            defer cairo_restore(cr);
+            cairo_translate(cr, -l.offset.x, -l.offset.y);
+            layout.draw(&self.renderer, l.commands, .cairo, cr, null) catch |err| std.log.err("render failed: {t}", .{err});
         }
 
         fn hitLayer(ctx: *anyopaque, layer: c_uint, x: f64, y: f64) callconv(.c) bool {
@@ -1249,3 +1242,7 @@ test "native canvas callback propagates only unconsumed wheel events" {
     const Gui = App(regression.Root);
     try regression.check(Gui, Gui.mouseIn);
 }
+
+extern fn cairo_save(*CairoContext) void;
+extern fn cairo_restore(*CairoContext) void;
+extern fn cairo_translate(*CairoContext, f64, f64) void;
