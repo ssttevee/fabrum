@@ -330,6 +330,15 @@ fn match(gpa: Allocator, a: []const Entry, b: []const Entry, pair_a: []?usize, p
 /// Merges areas that overlap or touch until none do, then the pairs whose
 /// union adds the fewest pixels until at most `max` are left.
 fn merge(areas: *std.ArrayList(Area), max: usize) void {
+    // Cap the cubic greedy pass independently of the caller's region limit.
+    // A bounding rectangle is conservative and takes only linear work.
+    if (areas.items.len > 64) {
+        var bounds = areas.items[0];
+        for (areas.items[1..]) |area| bounds = bounds.join(area);
+        areas.items[0] = bounds;
+        areas.shrinkRetainingCapacity(1);
+        return;
+    }
     mergeTouching(areas);
     while (areas.items.len > @max(max, 1)) {
         var best: struct { i: usize = 0, j: usize = 1, cost: i64 = std.math.maxInt(i64) } = .{};
@@ -547,4 +556,16 @@ test "redrawing only the damage gives the same pixels as redrawing everything, f
     }
     // and the damage is much less than redrawing everything every time
     try testing.expect(damaged_pixels < 300 * size * size / 2);
+}
+
+test "large fragmented damage falls back conservatively" {
+    var areas: std.ArrayList(Area) = .empty;
+    defer areas.deinit(testing.allocator);
+    for (0..1000) |i| {
+        const x: i32 = @intCast(i * 3);
+        try areas.append(testing.allocator, .{ .x0 = x, .y0 = 0, .x1 = x + 1, .y1 = 1 });
+    }
+    merge(&areas, 16);
+    try testing.expectEqual(@as(usize, 1), areas.items.len);
+    try testing.expectEqual(@as(i32, 2998), areas.items[0].x1);
 }
