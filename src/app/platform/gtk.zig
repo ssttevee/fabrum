@@ -849,6 +849,7 @@ pub fn WindowWith(comptime RootComponent: type, comptime CanvasRenderer: type, c
             const result = self.runtime.mouseResult(.{
                 .position = self.pointer,
                 .pressed = pressed,
+                .modifiers = @import("pointer.zig").modifiers(buttons),
                 .scroll_delta = .init(@floatCast(scroll_x), @floatCast(scroll_y)),
             }) catch |err| {
                 std.log.err("input failed: {t}", .{err});

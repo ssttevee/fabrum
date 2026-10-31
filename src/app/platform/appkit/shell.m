@@ -159,6 +159,16 @@ enum {
 @property(nonatomic) BOOL neverActivate;
 @property(nonatomic) BOOL visible;
 @end
+// Pointer wire modifiers share the flags word with the primary button.
+static unsigned pointer_modifiers(NSEvent *event) {
+    NSEventModifierFlags m = event.modifierFlags;
+    return ((m & NSEventModifierFlagShift) ? 1u << 8 : 0) |
+           ((m & NSEventModifierFlagControl) ? 1u << 9 : 0) |
+           ((m & NSEventModifierFlagOption) ? 1u << 10 : 0) |
+           ((m & NSEventModifierFlagCommand) ? 1u << 11 : 0) |
+           ((m & NSEventModifierFlagCapsLock) ? 1u << 12 : 0);
+}
+
 @implementation FabrumWindowContext
 @end
 static NSMutableArray<FabrumWindowContext *> *windows;
@@ -788,7 +798,7 @@ FABRUM_FOCUS_REPORTING
     FabrumWindowContext *owner = owner_of(self);
     if (!owner || owner.closed) return;
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    owner.host.mouse(owner.host.ctx, (int)self.index, p.x, self.bounds.size.height - p.y, _buttons, 0, 0);
+    owner.host.mouse(owner.host.ctx, (int)self.index, p.x, self.bounds.size.height - p.y, _buttons | pointer_modifiers(event), 0, 0);
 }
 
 - (void)mouseDown:(NSEvent *)event {
@@ -809,7 +819,7 @@ FABRUM_FOCUS_REPORTING
     FabrumWindowContext *owner = owner_of(self);
     if (!owner || owner.closed) return;
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    bool consumed = owner.host.mouse(owner.host.ctx, (int)self.index, p.x, self.bounds.size.height - p.y, _buttons, -event.scrollingDeltaX, -event.scrollingDeltaY);
+    bool consumed = owner.host.mouse(owner.host.ctx, (int)self.index, p.x, self.bounds.size.height - p.y, _buttons | pointer_modifiers(event), -event.scrollingDeltaX, -event.scrollingDeltaY);
     if (!consumed) [super scrollWheel:event];
 }
 
@@ -879,14 +889,14 @@ FABRUM_FOCUS_REPORTING
     FabrumWindowContext *owner = owner_of(self);
     if (!owner || owner.closed) return;
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    owner.host.mouse(owner.host.ctx, -1, p.x, p.y, 0, 0, 0);
+    owner.host.mouse(owner.host.ctx, -1, p.x, p.y, pointer_modifiers(event), 0, 0);
 }
 
 - (void)mouseExited:(NSEvent *)event {
     FabrumWindowContext *owner = owner_of(self);
     if (!owner || owner.closed) return;
     // far outside, so nothing stays hovered
-    owner.host.mouse(owner.host.ctx, -1, -1e6, -1e6, 0, 0, 0);
+    owner.host.mouse(owner.host.ctx, -1, -1e6, -1e6, pointer_modifiers(event), 0, 0);
 }
 @end
 

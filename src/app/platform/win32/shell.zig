@@ -582,7 +582,7 @@ fn layerProc(hwnd: c.HWND, msg: c.UINT, wp: c.WPARAM, lp: c.LPARAM) callconv(.wi
             // change the scene, so forward only if this layer still belongs
             // to the same live document after the callback returns.
             const parent = c.GetParent(hwnd);
-            const consumed = self.host.mouse(self.host.ctx, @intCast(l.index), @as(f64, @floatFromInt(pt.x + l.origin_x)) / dpi(hwnd), @as(f64, @floatFromInt(pt.y + l.origin_y)) / dpi(hwnd), self.buttons, if (msg == c.WM_MOUSEHWHEEL) wheel else 0, if (msg == c.WM_MOUSEWHEEL) -wheel else 0);
+            const consumed = self.host.mouse(self.host.ctx, @intCast(l.index), @as(f64, @floatFromInt(pt.x + l.origin_x)) / dpi(hwnd), @as(f64, @floatFromInt(pt.y + l.origin_y)) / dpi(hwnd), self.buttons | pointerModifiers(), if (msg == c.WM_MOUSEHWHEEL) wheel else 0, if (msg == c.WM_MOUSEWHEEL) -wheel else 0);
             if (!consumed and !self.closed and (msg == c.WM_MOUSEWHEEL or msg == c.WM_MOUSEHWHEEL) and parent != self.hwnd and c.IsWindow(parent) != 0 and c.GetParent(hwnd) == parent) _ = send(parent, msg, wp, lp);
             return 0;
         },
@@ -2635,4 +2635,12 @@ pub fn syntheticComposition(p: *anyopaque, text: []const u8, cursor_utf16: usize
 pub fn syntheticCompositionCancel(p: *anyopaque) void {
     const self = w(p);
     if (self.ime_hwnd != null) cancelComposition(self, self.ime_hwnd);
+}
+
+fn pointerModifiers() c_uint {
+    return (if (c.GetKeyState(c.VK_SHIFT) < 0) @as(c_uint, 1 << 8) else 0) |
+        (if (c.GetKeyState(c.VK_CONTROL) < 0) @as(c_uint, 1 << 9) else 0) |
+        (if (c.GetKeyState(c.VK_MENU) < 0) @as(c_uint, 1 << 10) else 0) |
+        (if (c.GetKeyState(c.VK_LWIN) < 0 or c.GetKeyState(c.VK_RWIN) < 0) @as(c_uint, 1 << 11) else 0) |
+        (if (c.GetKeyState(c.VK_CAPITAL) & 1 != 0) @as(c_uint, 1 << 12) else 0);
 }

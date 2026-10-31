@@ -359,6 +359,15 @@ static GtkWidget *canvas_under(WindowState *s, double x, double y, double *local
     return canvas_at(s, 0);
 }
 
+static unsigned pointer_modifiers(GtkEventController *controller) {
+    GdkModifierType m = gtk_event_controller_get_current_event_state(controller);
+    return ((m & GDK_SHIFT_MASK) ? 1u << 8 : 0) |
+           ((m & GDK_CONTROL_MASK) ? 1u << 9 : 0) |
+           ((m & GDK_ALT_MASK) ? 1u << 10 : 0) |
+           ((m & GDK_SUPER_MASK) ? 1u << 11 : 0) |
+           ((m & GDK_LOCK_MASK) ? 1u << 12 : 0);
+}
+
 static void pressed(GtkGestureClick *gesture, int n, double x, double y, gpointer data) {
     WindowState *s = data;
     if (s->closed) return;
@@ -376,7 +385,7 @@ static void pressed(GtkGestureClick *gesture, int n, double x, double y, gpointe
     // a press on drawn content takes keyboard focus from native widgets,
     // as a click on a canvas does
     if (s->captured_layer == 0 && gtk_window_get_focus(s->window) && !gtk_widget_has_focus(canvas_at(s, 0))) gtk_widget_grab_focus(canvas_at(s, 0));
-    s->host.mouse(s->host.ctx, s->captured_layer, lx, ly, 1, 0, 0);
+    s->host.mouse(s->host.ctx, s->captured_layer, lx, ly, 1 | pointer_modifiers(GTK_EVENT_CONTROLLER(gesture)), 0, 0);
 }
 
 static void released(GtkGestureClick *gesture, int n, double x, double y, gpointer data) {
@@ -394,7 +403,7 @@ static void released(GtkGestureClick *gesture, int n, double x, double y, gpoint
         lx = out.x;
         ly = out.y;
     }
-    s->host.mouse(s->host.ctx, s->captured_layer, lx, ly, 0, 0, 0);
+    s->host.mouse(s->host.ctx, s->captured_layer, lx, ly, pointer_modifiers(GTK_EVENT_CONTROLLER(gesture)), 0, 0);
     s->captured_layer = -2;
 }
 
@@ -409,10 +418,10 @@ static void moved(GtkEventControllerMotion *controller, double x, double y, gpoi
         GtkWidget *canvas = canvas_at(s, (unsigned)s->captured_layer);
         graphene_point_t in, out;
         graphene_point_init(&in, x, y);
-        if (gtk_widget_compute_point(s->overlay, canvas, &in, &out)) s->host.mouse(s->host.ctx, s->captured_layer, out.x, out.y, 1, 0, 0);
+        if (gtk_widget_compute_point(s->overlay, canvas, &in, &out)) s->host.mouse(s->host.ctx, s->captured_layer, out.x, out.y, 1 | pointer_modifiers(GTK_EVENT_CONTROLLER(controller)), 0, 0);
         return;
     }
-    s->host.mouse(s->host.ctx, -1, x, y, 0, 0, 0);
+    s->host.mouse(s->host.ctx, -1, x, y, pointer_modifiers(GTK_EVENT_CONTROLLER(controller)), 0, 0);
 }
 
 static void left(GtkEventControllerMotion *controller, gpointer data) {
@@ -420,7 +429,7 @@ static void left(GtkEventControllerMotion *controller, gpointer data) {
     if (s->closed) return;
     (void)controller;
     (void)data;
-    s->host.mouse(s->host.ctx, -1, -1e6, -1e6, 0, 0, 0);
+    s->host.mouse(s->host.ctx, -1, -1e6, -1e6, pointer_modifiers(GTK_EVENT_CONTROLLER(controller)), 0, 0);
 }
 
 static gboolean scrolled_wheel(GtkEventControllerScroll *controller, double dx, double dy, gpointer data) {
@@ -432,7 +441,7 @@ static gboolean scrolled_wheel(GtkEventControllerScroll *controller, double dx, 
     if (!canvas) return FALSE;
     GdkEvent *event = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(controller));
     double unit = (event && gdk_scroll_event_get_unit(event) == GDK_SCROLL_UNIT_WHEEL) ? 40 : 1;
-    return s->host.mouse(s->host.ctx, layer_of(canvas), lx, ly, 0, dx * unit, dy * unit);
+    return s->host.mouse(s->host.ctx, layer_of(canvas), lx, ly, pointer_modifiers(GTK_EVENT_CONTROLLER(controller)), dx * unit, dy * unit);
 }
 
 // Keys: fabrum owns the Tab order, and the canvas's Space and Return
