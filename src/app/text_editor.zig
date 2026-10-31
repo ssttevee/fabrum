@@ -191,6 +191,8 @@ pub const TextGeometry = struct {
     pub const Measure = struct {
         ctx: *const anyopaque,
         width: *const fn (ctx: *const anyopaque, text: []const u8) f32,
+        /// Opt in only when independently measured prefix widths are ordered.
+        ordered_prefixes: bool = false,
 
         pub fn of(self: Measure, text: []const u8) f32 {
             return self.width(self.ctx, text);
@@ -231,18 +233,36 @@ pub const TextGeometry = struct {
     pub fn offsetAtX(self: *const TextGeometry, index: usize, x: f32) usize {
         const line = self.lines[index];
         const slice = self.text[line.start..line.end];
-        var previous: usize = 0;
-        var previous_x: f32 = line.x;
-        var offset: usize = 0;
-        while (offset < slice.len) {
-            const next = seg.nextGrapheme(slice, offset);
-            const next_x = line.x + self.measure.of(slice[0..next]);
-            if (x < (previous_x + next_x) / 2) return line.start + previous;
-            previous = next;
-            previous_x = next_x;
-            offset = next;
+        if (!self.measure.ordered_prefixes) {
+            var it = @import("Graphemes").iterator(slice);
+            var previous: usize = 0;
+            var previous_x = line.x;
+            while (it.next()) |g| {
+                const next = g.offset + g.len;
+                const next_x = line.x + self.measure.of(slice[0..next]);
+                if (x < (previous_x + next_x) / 2) return line.start + previous;
+                previous = next;
+                previous_x = next_x;
+            }
+            return line.start + previous;
         }
-        return line.start + previous;
+        // Search prefix widths, preserving kerning and shaping context.
+        // LTR caret advances are ordered, as required by this geometry.
+        // Each probe scans at most the line once; O(n log n), not O(n²).
+        var low: usize = 0;
+        var high: usize = slice.len;
+        while (low < high) {
+            const middle = seg.graphemeStart(slice, low + (high - low) / 2);
+            const next = seg.nextGrapheme(slice, middle);
+            const left_x = line.x + self.measure.of(slice[0..middle]);
+            const right_x = line.x + self.measure.of(slice[0..next]);
+            if (x < (left_x + right_x) / 2) {
+                high = middle;
+            } else {
+                low = next;
+            }
+        }
+        return line.start + low;
     }
 
     /// The offset nearest `point`, in the field's content coordinates, and
@@ -1232,4 +1252,37 @@ fn allocationFailureEdits(gpa: Allocator) !void {
 
 test "allocation failures preserve text selection and history" {
     try testing.checkAllAllocationFailures(testing.allocator, allocationFailureEdits, .{});
+}
+
+test "long line hit testing bounds prefix measurement work" {
+    const Counter = struct {
+        calls: usize = 0,
+        bytes: usize = 0,
+        fn width(ctx: *const anyopaque, text: []const u8) f32 {
+            const self: *@This() = @ptrCast(@alignCast(@constCast(ctx)));
+            self.calls += 1;
+            self.bytes += text.len;
+            return @floatFromInt(text.len);
+        }
+    };
+    var counter: Counter = .{};
+    var buffer: [12288]u8 = undefined;
+    for (0..4096) |i| @memcpy(buffer[i * 3 ..][0..3], "e\u{301}");
+    const text = &buffer;
+    const lines = [_]TextGeometry.Line{.{ .start = 0, .end = text.len, .x = 0, .y = 0, .height = 10 }};
+    const geometry: TextGeometry = .{ .text = text, .lines = &lines, .measure = .{ .ctx = &counter, .width = Counter.width, .ordered_prefixes = true } };
+    try testing.expectEqual(text.len - 3, geometry.offsetAtX(0, @as(f32, @floatFromInt(text.len)) - 3));
+    try testing.expect(counter.calls <= 30);
+    try testing.expect(counter.bytes < text.len * 30);
+}
+
+test "hit testing preserves nonmonotonic shaped prefixes" {
+    const Width = struct {
+        fn of(_: *const anyopaque, text: []const u8) f32 {
+            return ([_]f32{ 0, 100, 10, 20, 30 })[text.len];
+        }
+    };
+    const lines = [_]TextGeometry.Line{.{ .start = 0, .end = 4, .x = 0, .y = 0, .height = 10 }};
+    const geometry: TextGeometry = .{ .text = "abcd", .lines = &lines, .measure = .{ .ctx = &lines, .width = Width.of } };
+    try testing.expectEqual(@as(usize, 0), geometry.offsetAtX(0, 40));
 }
