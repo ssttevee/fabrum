@@ -452,6 +452,9 @@ test "the wheel scrolls the innermost container, clamped, the rest going to its 
     try testing.expect(h.runtime.needsFrame());
     try h.frame();
     try testing.expectEqual(60, h.scrollInfo(list).?.offset.y);
+    // Finger-up retains the original target while momentum begins elsewhere.
+    _ = try h.mouse(.{ .position = .init(5, 5), .scroll_phase = .paused });
+    try testing.expect(try h.mouse(.{ .position = .init(5, 5), .scroll_delta = .init(0, 5), .scroll_phase = .changed }));
 }
 
 test "a trackpad gesture stays with the container it began in" {
@@ -464,11 +467,14 @@ test "a trackpad gesture stays with the container it began in" {
     // the pointer leaves the list: the gesture still scrolls it
     try testing.expect(try h.mouse(.{ .position = .init(5, 5), .scroll_delta = .init(0, 30), .scroll_phase = .changed }));
     try testing.expectEqual(60, h.scrollInfo(list).?.offset.y);
+    // Finger-up retains the original target while momentum begins elsewhere.
+    _ = try h.mouse(.{ .position = .init(5, 5), .scroll_phase = .paused });
+    try testing.expect(try h.mouse(.{ .position = .init(5, 5), .scroll_delta = .init(0, 5), .scroll_phase = .changed }));
     try testing.expect(try h.mouse(.{ .position = .init(5, 5), .scroll_delta = .init(0, 10), .scroll_phase = .ended }));
-    try testing.expectEqual(70, h.scrollInfo(list).?.offset.y);
+    try testing.expectEqual(75, h.scrollInfo(list).?.offset.y);
     // after the gesture, a wheel elsewhere scrolls nothing
     _ = try h.mouse(.{ .position = .init(5, 5), .scroll_delta = .init(0, 10) });
-    try testing.expectEqual(70, h.scrollInfo(list).?.offset.y);
+    try testing.expectEqual(75, h.scrollInfo(list).?.offset.y);
 }
 
 test "timers fire while declared, every period or once" {

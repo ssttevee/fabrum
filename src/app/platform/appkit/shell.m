@@ -769,6 +769,7 @@ FABRUM_FOCUS_REPORTING
 
 @implementation FabrumCanvasView {
     unsigned _buttons;
+    bool _scrollOwned;
 }
 
 - (BOOL)isOpaque {
@@ -819,8 +820,21 @@ FABRUM_FOCUS_REPORTING
     FabrumWindowContext *owner = owner_of(self);
     if (!owner || owner.closed) return;
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    bool consumed = owner.host.mouse(owner.host.ctx, (int)self.index, p.x, self.bounds.size.height - p.y, _buttons | pointer_modifiers(event), -event.scrollingDeltaX, -event.scrollingDeltaY);
-    if (!consumed) [super scrollWheel:event];
+    // Momentum continues the gesture's ownership. A zero-delta end still
+    // reaches the runtime to release its scroll latch.
+    NSEventPhase phase = event.momentumPhase != NSEventPhaseNone ? event.momentumPhase : event.phase;
+    unsigned lifecycle = 0;
+    if (phase & NSEventPhaseBegan) lifecycle = event.momentumPhase != NSEventPhaseNone ? 2 : 1;
+    else if (phase & NSEventPhaseCancelled) lifecycle = 3;
+    else if (phase & NSEventPhaseEnded) lifecycle = event.momentumPhase != NSEventPhaseNone ? 3 : 4;
+    else if (phase != NSEventPhaseNone) lifecycle = 2;
+    if (lifecycle == 1) _scrollOwned = false;
+    bool consumed = owner.host.mouse(owner.host.ctx, (int)self.index, p.x, self.bounds.size.height - p.y,
+        _buttons | pointer_modifiers(event) | (lifecycle << 16), -event.scrollingDeltaX, -event.scrollingDeltaY);
+    bool owned = consumed || (lifecycle != 0 && _scrollOwned);
+    if (lifecycle != 0 && consumed) _scrollOwned = true;
+    if (lifecycle == 3 && event.momentumPhase != NSEventPhaseNone) _scrollOwned = false;
+    if (!owned) [super scrollWheel:event];
 }
 
 - (void)keyDown:(NSEvent *)event {

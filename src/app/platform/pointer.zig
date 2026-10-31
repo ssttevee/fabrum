@@ -13,3 +13,22 @@ test "pointer wire modifiers are independent of button and unknown bits" {
         try std.testing.expect(modifiers(@as(c_uint, 1) << @intCast(8 + i)).eql(expected));
     }
 }
+
+/// Bits 16..18 carry a scroll lifecycle independently of delta and buttons.
+pub fn scrollPhase(flags: c_uint) app.MouseEvent.ScrollPhase {
+    return switch ((flags >> 16) & 7) {
+        1 => .began,
+        2 => .changed,
+        3 => .ended,
+        4 => .paused,
+        else => .none,
+    };
+}
+test "zero delta lifecycle wire values" {
+    const std = @import("std");
+    try std.testing.expectEqual(app.MouseEvent.ScrollPhase.none, scrollPhase(0x1f01));
+    try std.testing.expectEqual(app.MouseEvent.ScrollPhase.began, scrollPhase(1 << 16));
+    try std.testing.expectEqual(app.MouseEvent.ScrollPhase.changed, scrollPhase(2 << 16));
+    try std.testing.expectEqual(app.MouseEvent.ScrollPhase.paused, scrollPhase(4 << 16));
+    try std.testing.expectEqual(app.MouseEvent.ScrollPhase.ended, scrollPhase(3 << 16));
+}

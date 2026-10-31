@@ -42,7 +42,9 @@ pub const MouseEvent = struct {
     /// The bit of the primary (usually left) button in `pressed`.
     pub const primary = 0;
 
-    pub const ScrollPhase = enum { none, began, changed, ended };
+    /// `paused` ends finger contact but retains ownership for possible momentum.
+    /// A new `began` replaces that ownership; `ended` releases it.
+    pub const ScrollPhase = enum { none, began, changed, ended, paused };
 };
 
 /// What an element with `on_pointer` is told about the pointer.

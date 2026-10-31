@@ -733,6 +733,7 @@ pub fn WindowWith(comptime RootComponent: type, comptime RendererType: type, com
                 .position = self.pointer,
                 .pressed = pressed,
                 .modifiers = @import("pointer.zig").modifiers(buttons),
+                .scroll_phase = @import("pointer.zig").scrollPhase(buttons),
                 .scroll_delta = .init(@floatCast(scroll_x), @floatCast(scroll_y)),
             }) catch |err| {
                 std.log.err("input failed: {t}", .{err});
@@ -744,7 +745,7 @@ pub fn WindowWith(comptime RootComponent: type, comptime RendererType: type, com
                 .text => 2,
             }, x, y);
             self.afterInput();
-            return if (scroll_x != 0 or scroll_y != 0) result.scrolled else result.handled;
+            return if (scroll_x != 0 or scroll_y != 0 or @import("pointer.zig").scrollPhase(buttons) != .none) result.scrolled else result.handled;
         }
 
         fn tab(ctx: *anyopaque, forward: c_int) callconv(.c) void {
