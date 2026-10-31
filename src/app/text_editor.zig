@@ -517,6 +517,11 @@ pub const TextEditor = struct {
             .command => |c| try self.runCommand(gpa, c, env, &outcome),
         }
         const changed = self.text.items.len != before_text_len or std.hash.Wyhash.hash(0, self.text.items) != before_hash;
+        if (changed) {
+            // Edits can join clusters across either replacement edge.
+            self.selection.anchor = seg.nextGraphemeOrSame(self.text.items, self.selection.anchor);
+            self.selection.head = seg.nextGraphemeOrSame(self.text.items, self.selection.head);
+        }
         outcome.changed = changed;
         outcome.selection_changed = !self.selection.eql(before_sel);
         return outcome;
@@ -1154,4 +1159,23 @@ test "same-field pointer selection invalidates native composition before a new f
     try testing.expect(!e.composing());
     try testing.expect(generation.* != native_generation);
     try testing.expectEqualStrings("A😀日本Z", e.text.items);
+}
+
+
+test "mutations snap the caret past joined graphemes" {
+    var e: TextEditor = .{};
+    defer e.deinit(testing.allocator);
+    for ([_][]const u8{ "\u{301}", "👩" }) |suffix| {
+        try e.setText(testing.allocator, suffix);
+        e.selection = .collapsed(0);
+        _ = try commit(&e, if (suffix.len == 2) "e" else "👨‍", 0);
+        try testing.expectEqual(e.text.items.len, e.caret());
+        try e.setText(testing.allocator, suffix);
+        _ = try e.apply(testing.allocator, .{ .replace = .{ .range = .{ .start = 0, .end = 0 }, .text = if (suffix.len == 2) "e" else "👨‍" } }, .{});
+        try testing.expectEqual(e.text.items.len, e.caret());
+        _ = try cmd(&e, .undo);
+        try testing.expectEqualStrings(suffix, e.text.items);
+        _ = try cmd(&e, .redo);
+        try testing.expect(seg.isGraphemeBoundary(e.text.items, e.caret()));
+    }
 }
