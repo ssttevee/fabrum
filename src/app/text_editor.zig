@@ -356,6 +356,8 @@ pub const TextEditor = struct {
 
     /// The most undo groups kept.
     pub const history_limit = 200;
+    /// Combined retained snapshot text budget. Oversized groups are discarded.
+    pub const history_byte_limit = 8 * 1024 * 1024;
     /// Keystrokes further apart than this start a new undo group.
     pub const coalesce_within: std.Io.Duration = .fromSeconds(1);
 
@@ -815,6 +817,7 @@ pub const TextEditor = struct {
             self.undo_stack.orderedRemove(0).free(gpa);
         }
         self.undo_stack.appendAssumeCapacity(saved);
+        self.trimHistory(gpa);
     }
 
     fn snapshot(self: *const Self, gpa: Allocator) Allocator.Error!Snapshot {
@@ -840,6 +843,7 @@ pub const TextEditor = struct {
         _ = self.undo_stack.pop();
         s.free(gpa);
         self.redo_stack.appendAssumeCapacity(saved);
+        self.trimHistory(gpa);
         self.last_edit = null;
     }
 
@@ -853,7 +857,26 @@ pub const TextEditor = struct {
         _ = self.redo_stack.pop();
         s.free(gpa);
         self.undo_stack.appendAssumeCapacity(saved);
+        self.trimHistory(gpa);
         self.last_edit = null;
+    }
+
+    fn retainedHistoryBytes(self: *const Self) usize {
+        var bytes: usize = 0;
+        for (self.undo_stack.items) |s| bytes += s.text.len;
+        for (self.redo_stack.items) |s| bytes += s.text.len;
+        return bytes;
+    }
+
+    fn trimHistory(self: *Self, gpa: Allocator) void {
+        var bytes = self.retainedHistoryBytes();
+        while (bytes > history_byte_limit or self.undo_stack.items.len + self.redo_stack.items.len > history_limit) {
+            // Preserve the nearest transitions in each direction.
+            const stack = if (self.undo_stack.items.len > 0) &self.undo_stack else &self.redo_stack;
+            const oldest = stack.orderedRemove(0);
+            bytes -= oldest.text.len;
+            oldest.free(gpa);
+        }
     }
 
     fn clearHistory(self: *Self, gpa: Allocator) void {
@@ -1274,6 +1297,27 @@ test "long line hit testing bounds prefix measurement work" {
     try testing.expectEqual(text.len - 3, geometry.offsetAtX(0, @as(f32, @floatFromInt(text.len)) - 3));
     try testing.expect(counter.calls <= 30);
     try testing.expect(counter.bytes < text.len * 30);
+}
+
+test "history bounds retained bytes including oversized snapshots" {
+    var e: TextEditor = .{};
+    defer e.deinit(testing.allocator);
+    const large = try testing.allocator.alloc(u8, TextEditor.history_byte_limit / 2 + 1);
+    defer testing.allocator.free(large);
+    @memset(large, 'a');
+    try e.setText(testing.allocator, large);
+    for (0..5) |_| {
+        _ = try e.apply(testing.allocator, .{ .paste = "b" }, .{});
+        try testing.expect(e.retainedHistoryBytes() <= TextEditor.history_byte_limit);
+    }
+    _ = try cmd(&e, .undo);
+    try testing.expect(e.retainedHistoryBytes() <= TextEditor.history_byte_limit);
+    _ = try cmd(&e, .redo);
+    try testing.expect(e.retainedHistoryBytes() <= TextEditor.history_byte_limit);
+    try e.setText(testing.allocator, large);
+    _ = try e.apply(testing.allocator, .{ .paste = large }, .{});
+    _ = try e.apply(testing.allocator, .{ .paste = "b" }, .{});
+    try testing.expect(e.retainedHistoryBytes() <= TextEditor.history_byte_limit);
 }
 
 test "hit testing preserves nonmonotonic shaped prefixes" {
