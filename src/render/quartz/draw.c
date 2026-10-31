@@ -339,11 +339,20 @@ void quartz_renderer_draw_image(
 
 // Shared decoded bitmaps use sRGB bytes, with rows ordered top to bottom.
 // Copy into the provider: PDF contexts can retain the image after drawing.
+#include "../bitmap_cache.h"
+static void cached_bitmap_release(void *p) { CGImageRelease(p); }
+
 bool quartz_renderer_draw_bitmap(CGContextRef context, const uint8_t *data,
     uint32_t width, uint32_t height, uint32_t stride, uint8_t format,
     double bx, double by, double bw, double bh, double x, double y, double w, double h,
     bool smooth, bool snap)
 {
+    BitmapCache *cache = bitmap_cache_get();
+    bool hit = bitmap_cache_matches(cache, data, width, height, stride, format);
+
+    CGImageRef image;
+    if (hit) image = CGImageRetain(cache->resource);
+    else {
     if ((uint64_t)width * height > LONG_MAX / 4) return false;
     uint64_t length = (uint64_t)width * height * 4;
     CFMutableDataRef bytes = CFDataCreateMutable(NULL, (CFIndex)length);
@@ -366,11 +375,14 @@ bool quartz_renderer_draw_bitmap(CGContextRef context, const uint8_t *data,
     CGDataProviderRef provider = CGDataProviderCreateWithCFData(bytes);
     CFRelease(bytes);
     if (!provider) return false;
-    CGImageRef image = CGImageCreate(width, height, 8, 32, (size_t)width * 4,
+    image = CGImageCreate(width, height, 8, 32, (size_t)width * 4,
         srgb(), kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big,
         provider, NULL, smooth, kCGRenderingIntentDefault);
     CGDataProviderRelease(provider);
     if (!image) return false;
+    bitmap_cache_store(cache, CGImageRetain(image), cached_bitmap_release, data, width, height, stride, format);
+    if (!cache || cache->resource != image) CGImageRelease(image);
+    }
     CGContextSaveGState(context);
     CGContextClipToRect(context, CGRectMake(bx, by, bw, bh));
     if (snap) {

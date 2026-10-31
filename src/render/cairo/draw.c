@@ -199,16 +199,23 @@ void fabrum_cairo_image_destroy(void *surface, void *context) {
     cairo_surface_destroy((cairo_surface_t *)surface);
 }
 
+#include "../bitmap_cache.h"
+static void cached_bitmap_release(void *p) { cairo_surface_destroy(p); }
+
 bool fabrum_cairo_draw_bitmap(cairo_t *cr, const uint8_t *data,
     uint32_t width, uint32_t height, uint32_t stride, uint8_t format,
     double bx, double by, double bw, double bh, double x, double y, double w, double h,
     bool smooth, bool snap)
 {
-    cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+    BitmapCache *cache = bitmap_cache_get();
+    bool hit = bitmap_cache_matches(cache, data, width, height, stride, format);
+
+    cairo_surface_t *image = hit ? cairo_surface_reference(cache->resource) : cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
     if (cairo_surface_status(image) != CAIRO_STATUS_SUCCESS) {
         cairo_surface_destroy(image);
         return false;
     }
+    if (!hit) {
     uint8_t *out = cairo_image_surface_get_data(image);
     int out_stride = cairo_image_surface_get_stride(image);
     for (uint32_t row = 0; row < height; ++row) {
@@ -226,6 +233,9 @@ bool fabrum_cairo_draw_bitmap(cairo_t *cr, const uint8_t *data,
         }
     }
     cairo_surface_mark_dirty(image);
+    bitmap_cache_store(cache, cairo_surface_reference(image), cached_bitmap_release, data, width, height, stride, format);
+    if (!cache || cache->resource != image) cairo_surface_destroy(image);
+    }
     cairo_save(cr);
     fabrum_cairo_clip(cr, bx, by, bw, bh);
     if (snap) {
