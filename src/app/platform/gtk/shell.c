@@ -1688,11 +1688,7 @@ void fabrum_gtk_arrange(WindowState *s, void *container, const fabrum_gtk_slot *
     }
 }
 
-void fabrum_gtk_damage_layer(WindowState *s, unsigned layer, double x, double y, double w, double h) {
-    (void)x;
-    (void)y;
-    (void)w;
-    (void)h;
+void fabrum_gtk_damage_layer(WindowState *s, unsigned layer) {
     if (layer < s->canvases->len) gtk_widget_queue_draw(g_ptr_array_index(s->canvases, layer));
 }
 

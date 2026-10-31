@@ -158,7 +158,7 @@ extern fn fabrum_gtk_is_composing(handle: *anyopaque) callconv(.c) bool;
 extern fn fabrum_gtk_can_focus(handle: *anyopaque) callconv(.c) bool;
 extern fn fabrum_gtk_focus(window: *anyopaque, handle: ?*anyopaque, canvas: c_int) callconv(.c) void;
 extern fn fabrum_gtk_arrange(window: *anyopaque, container: ?*anyopaque, slots: [*]const CSlot, count: usize) callconv(.c) void;
-extern fn fabrum_gtk_damage_layer(window: *anyopaque, layer: c_uint, x: f64, y: f64, w: f64, h: f64) callconv(.c) void;
+extern fn fabrum_gtk_damage_layer(window: *anyopaque, layer: c_uint) callconv(.c) void;
 extern fn fabrum_gtk_theme(window: *anyopaque, out: *CTheme) callconv(.c) void;
 extern fn fabrum_gtk_font_family(out: [*]u8, cap: usize) callconv(.c) usize;
 
@@ -190,7 +190,7 @@ pub const Backend = struct {
     window: *anyopaque,
     slots: std.ArrayList(CSlot) = .empty,
     /// Which canvas layers changed, so only those are redrawn.
-    canvas_damage: native.CanvasDamage = .{},
+    canvas_damage: @import("dirty.zig") = .{},
 
     pub fn deinit(self: *Backend) void {
         self.slots.deinit(self.gpa);
@@ -397,11 +397,8 @@ pub const Backend = struct {
         self.arrange(null, scene.slots);
         for (scene.containers) |container| self.arrange(ptrOf(container.handle), container.slots);
         for (scene.layers, 0..) |_, index| {
-            const regions = self.canvas_damage.update(self.gpa, scene, index) catch {
-                fabrum_gtk_damage_layer(self.window, @intCast(index), 0, 0, native.CanvasDamage.extent, native.CanvasDamage.extent);
-                continue;
-            };
-            for (regions) |r| fabrum_gtk_damage_layer(self.window, @intCast(index), r.x, r.y, r.w, r.h);
+            const dirty = self.canvas_damage.update(self.gpa, scene, index) catch true;
+            if (dirty) fabrum_gtk_damage_layer(self.window, @intCast(index));
         }
     }
 

@@ -1497,3 +1497,7 @@ test "native canvas callback propagates only unconsumed wheel events" {
     const Gui = App(regression.Root);
     try regression.check(Gui, Gui.mouseIn);
 }
+
+test "whole-layer invalidation regressions" {
+    _ = @import("dirty.zig");
+}
