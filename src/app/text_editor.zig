@@ -384,8 +384,11 @@ pub const TextEditor = struct {
     /// Replaces the text, puts the caret at its end, forgets the history
     /// and any composition, and bumps `generation`.
     pub fn setText(self: *Self, gpa: Allocator, text: []const u8) Allocator.Error!void {
+        const owned = try gpa.dupe(u8, text);
+        defer gpa.free(owned);
+        try self.text.ensureTotalCapacity(gpa, text.len);
         self.text.clearRetainingCapacity();
-        try self.text.appendSlice(gpa, text);
+        self.text.appendSliceAssumeCapacity(owned);
         self.selection = .collapsed(text.len);
         self.affinity = .downstream;
         self.preferred_x = null;
@@ -451,9 +454,12 @@ pub const TextEditor = struct {
             },
             .set => |text| {
                 self.generation +%= 1;
+                const owned = try gpa.dupe(u8, text);
+                defer gpa.free(owned);
+                try self.text.ensureTotalCapacity(gpa, owned.len);
                 try self.beginGroup(gpa);
                 self.text.clearRetainingCapacity();
-                try self.text.appendSlice(gpa, text);
+                self.text.appendSliceAssumeCapacity(owned);
                 self.selection = .collapsed(text.len);
                 self.last_edit = null;
                 self.dropPreedit(gpa);
@@ -461,10 +467,13 @@ pub const TextEditor = struct {
             .replace => |r| {
                 if (self.preedit != null) self.generation +%= 1;
                 self.dropPreedit(gpa);
-                try self.beginGroup(gpa);
                 const start = seg.graphemeStart(self.text.items, @min(r.range.start, self.text.items.len));
                 const end = seg.nextGraphemeOrSame(self.text.items, @min(r.range.end, self.text.items.len));
-                try self.text.replaceRange(gpa, start, end - start, r.text);
+                const owned = try gpa.dupe(u8, r.text);
+                defer gpa.free(owned);
+                try self.text.ensureTotalCapacity(gpa, self.text.items.len - (end - start) + owned.len);
+                try self.beginGroup(gpa);
+                self.text.replaceRangeAssumeCapacity(start, end - start, owned);
                 self.selection = .collapsed(start + r.text.len);
                 self.last_edit = null;
             },
@@ -688,20 +697,24 @@ pub const TextEditor = struct {
             last.kind == .insert and withinCoalesce(last.at, env.now) and !(last.space and starts_word)
         else
             false;
-        if (!coalesce) try self.beginGroup(gpa);
-        if (!self.selection.isEmpty()) try self.deleteSelection(gpa);
 
         var fitting = insert;
         if (env.options.max_len) |max| {
-            const room = max -| self.text.items.len;
+            const room = max -| (self.text.items.len - (self.selection.end() - self.selection.start()));
             if (fitting.len > room) fitting = fitting[0..seg.graphemeStart(fitting, room)];
         }
-        const at = self.selection.head;
-        try self.text.insertSlice(gpa, at, fitting);
+        const owned = try gpa.dupe(u8, fitting);
+        defer gpa.free(owned);
+        const start = self.selection.start();
+        const removed = self.selection.end() - start;
+        try self.text.ensureTotalCapacity(gpa, self.text.items.len - removed + owned.len);
+        if (!coalesce) try self.beginGroup(gpa);
+        const at = start;
+        self.text.replaceRangeAssumeCapacity(start, removed, owned);
         self.selection = .collapsed(at + fitting.len);
         self.affinity = .downstream;
         self.preferred_x = null;
-        self.last_edit = if (kind == .commit) .{ .kind = .insert, .at = env.now, .space = fitting.len > 0 and isSpaceByte(fitting[fitting.len - 1]) } else .{ .kind = .other, .at = env.now, .space = false };
+        self.last_edit = if (kind == .commit) .{ .kind = .insert, .at = env.now, .space = owned.len > 0 and isSpaceByte(owned[owned.len - 1]) } else .{ .kind = .other, .at = env.now, .space = false };
     }
 
     fn deleteSelection(self: *Self, gpa: Allocator) Allocator.Error!void {
@@ -774,13 +787,14 @@ pub const TextEditor = struct {
 
     /// Opens a new undo group: the state as of now is what undo restores.
     fn beginGroup(self: *Self, gpa: Allocator) Allocator.Error!void {
+        try self.undo_stack.ensureUnusedCapacity(gpa, 1);
+        const saved = try self.snapshot(gpa);
         for (self.redo_stack.items) |s| s.free(gpa);
         self.redo_stack.clearRetainingCapacity();
         if (self.undo_stack.items.len == history_limit) {
             self.undo_stack.orderedRemove(0).free(gpa);
         }
-        try self.undo_stack.ensureUnusedCapacity(gpa, 1);
-        self.undo_stack.appendAssumeCapacity(try self.snapshot(gpa));
+        self.undo_stack.appendAssumeCapacity(saved);
     }
 
     fn snapshot(self: *const Self, gpa: Allocator) Allocator.Error!Snapshot {
@@ -788,28 +802,37 @@ pub const TextEditor = struct {
     }
 
     fn restore(self: *Self, gpa: Allocator, s: Snapshot) Allocator.Error!void {
+        try self.text.ensureTotalCapacity(gpa, s.text.len);
         self.text.clearRetainingCapacity();
-        try self.text.appendSlice(gpa, s.text);
+        self.text.appendSliceAssumeCapacity(s.text);
         self.selection = s.selection;
         self.affinity = .downstream;
         self.preferred_x = null;
     }
 
     fn undo(self: *Self, gpa: Allocator) Allocator.Error!void {
-        const s = self.undo_stack.pop() orelse return;
-        defer s.free(gpa);
+        if (self.undo_stack.items.len == 0) return;
+        const s = self.undo_stack.items[self.undo_stack.items.len - 1];
         try self.redo_stack.ensureUnusedCapacity(gpa, 1);
-        self.redo_stack.appendAssumeCapacity(try self.snapshot(gpa));
+        const saved = try self.snapshot(gpa);
+        errdefer saved.free(gpa);
         try self.restore(gpa, s);
+        _ = self.undo_stack.pop();
+        s.free(gpa);
+        self.redo_stack.appendAssumeCapacity(saved);
         self.last_edit = null;
     }
 
     fn redo(self: *Self, gpa: Allocator) Allocator.Error!void {
-        const s = self.redo_stack.pop() orelse return;
-        defer s.free(gpa);
+        if (self.redo_stack.items.len == 0) return;
+        const s = self.redo_stack.items[self.redo_stack.items.len - 1];
         try self.undo_stack.ensureUnusedCapacity(gpa, 1);
-        self.undo_stack.appendAssumeCapacity(try self.snapshot(gpa));
+        const saved = try self.snapshot(gpa);
+        errdefer saved.free(gpa);
         try self.restore(gpa, s);
+        _ = self.redo_stack.pop();
+        s.free(gpa);
+        self.undo_stack.appendAssumeCapacity(saved);
         self.last_edit = null;
     }
 
@@ -1161,7 +1184,6 @@ test "same-field pointer selection invalidates native composition before a new f
     try testing.expectEqualStrings("A😀日本Z", e.text.items);
 }
 
-
 test "mutations snap the caret past joined graphemes" {
     var e: TextEditor = .{};
     defer e.deinit(testing.allocator);
@@ -1178,4 +1200,36 @@ test "mutations snap the caret past joined graphemes" {
         _ = try cmd(&e, .redo);
         try testing.expect(seg.isGraphemeBoundary(e.text.items, e.caret()));
     }
+}
+
+fn allocationFailureEdits(gpa: Allocator) !void {
+    var e: TextEditor = .{};
+    defer e.deinit(gpa);
+    try e.setText(gpa, "original");
+    _ = try e.apply(gpa, .{ .select = .{ .anchor = 0, .head = 8 } }, .{});
+    const inputs = [_]TextInput{
+        .{ .commit = "a much longer replacement than original" },
+        .{ .replace = .{ .range = .{ .start = 0, .end = 1 }, .text = "replacement" } },
+        .{ .set = "set text" },
+        .{ .command = .undo },
+        .{ .command = .redo },
+    };
+    for (inputs) |input| {
+        const before = try testing.allocator.dupe(u8, e.text.items);
+        defer testing.allocator.free(before);
+        const selection = e.selection;
+        const undos = e.undo_stack.items.len;
+        const redos = e.redo_stack.items.len;
+        _ = e.apply(gpa, input, .{}) catch |err| {
+            try testing.expectEqualStrings(before, e.text.items);
+            try testing.expect(selection.eql(e.selection));
+            try testing.expectEqual(undos, e.undo_stack.items.len);
+            try testing.expectEqual(redos, e.redo_stack.items.len);
+            return err;
+        };
+    }
+}
+
+test "allocation failures preserve text selection and history" {
+    try testing.checkAllAllocationFailures(testing.allocator, allocationFailureEdits, .{});
 }
