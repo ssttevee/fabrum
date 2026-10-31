@@ -107,18 +107,18 @@ pub const Reconciler = struct {
     };
 
     pub fn deinit(self: *Reconciler, gpa: Allocator) void {
-        // what is in a container before the container
-        var deepest: u32 = 0;
-        for (self.records.values()) |record| deepest = @max(deepest, record.depth);
-        var depth = deepest + 1;
-        while (depth > 0) {
-            depth -= 1;
-            for (self.records.values()) |*record| {
-                if (record.depth != depth) continue;
-                if (self.backend) |backend| backend.destroy(record.handle);
-                record.spec.free(gpa);
-                record.shown.free(gpa);
+        // Sort key/value pairs together without allocating during shutdown.
+        const ByDepth = struct {
+            records: []Record,
+            pub fn lessThan(ctx: @This(), a: usize, b: usize) bool {
+                return ctx.records[a].depth > ctx.records[b].depth;
             }
+        };
+        self.records.sortUnstable(ByDepth{ .records = self.records.values() });
+        for (self.records.values()) |*record| {
+            if (self.backend) |backend| backend.destroy(record.handle);
+            record.spec.free(gpa);
+            record.shown.free(gpa);
         }
         self.records.deinit(gpa);
         self.chain.deinit(gpa);
