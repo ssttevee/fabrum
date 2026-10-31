@@ -401,6 +401,7 @@ pub fn Content(
             width: f32,
             content: *const Self,
             pos: usize = 0,
+            paragraph_end: usize = 0,
             /// Holds the last line cut by `Style.overflow`.
             buffer: [max_cut_line_bytes]u8 = undefined,
 
@@ -474,10 +475,12 @@ pub fn Content(
                     self.pos += 1;
                 }
 
-                const line_remaining = if (std.mem.indexOfScalarPos(u8, self.content.text, self.pos, '\n')) |index|
-                    self.content.text[self.pos..index]
-                else
-                    self.content.text[self.pos..];
+                // Wrapped lines share a paragraph: do not rescan its growing
+                // suffix for a newline on every call.
+                if (self.pos >= self.paragraph_end) {
+                    self.paragraph_end = std.mem.indexOfScalarPos(u8, self.content.text, self.pos, '\n') orelse self.content.text.len;
+                }
+                const line_remaining = self.content.text[self.pos..self.paragraph_end];
 
                 if (self.content.style.wrap_mode == .none or line_remaining.len == 0) {
                     self.pos += line_remaining.len + 1;
@@ -500,7 +503,10 @@ pub fn Content(
                     n = 0;
                     while (graphemes.next()) |g| {
                         const end = g.offset + g.len;
-                        if (n > 0 and try self.textWidth(line_remaining[0..end]) > self.width) break;
+                        // The full suffix was already shaped above. Reuse it
+                        // at the final boundary, preserving non-monotonic widths.
+                        const prefix_width = if (end == line_remaining.len) line_width else if (n > 0) try self.textWidth(line_remaining[0..end]) else 0;
+                        if (n > 0 and prefix_width > self.width) break;
                         n = end;
                     }
 
@@ -845,4 +851,21 @@ test "character wrapping and minimum width preserve grapheme clusters" {
         try std.testing.expectEqualStrings(unit, (try lines.next()).?);
     }
     try std.testing.expectEqual(null, try lines.next());
+}
+
+test "character wrap reuses full suffix measurements at final boundary" {
+    const Measurer = struct {
+        calls: *usize,
+        pub fn measureText(self: @This(), text: []const u8, _: Style) !Vec2 {
+            self.calls.* += 1;
+            return .init(@floatFromInt(text.len), 1);
+        }
+    };
+    var calls: usize = 0;
+    const text: Content(Measurer) = .{ .text = "ab", .style = .{ .wrap_mode = .characters }, .context = .{ .calls = &calls } };
+    var lines = text.lines(1);
+    try std.testing.expectEqualStrings("a", (try lines.next()).?);
+    try std.testing.expectEqual(@as(usize, 1), calls);
+    try std.testing.expectEqualStrings("b", (try lines.next()).?);
+    try std.testing.expectEqual(@as(usize, 2), calls);
 }
