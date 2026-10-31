@@ -832,6 +832,7 @@ pub const Core = struct {
     /// Native events reported while a frame was running, in order, with
     /// their text copied, for the next input or frame to deliver.
     deferred: std.ArrayList(DeferredEvent) = .empty,
+    delivering_deferred: bool = false,
 
     dirty: bool = true,
 
@@ -1198,7 +1199,7 @@ pub const Core = struct {
 
     fn nativeEvent(self: *Core, id: native.Id, event: native.Event) anyerror!void {
         // the frame is rebuilding the records and the scene: wait
-        if (self.in_frame) return self.deferEvent(id, event);
+        if (self.in_frame or self.delivering_deferred) return self.deferEvent(id, event);
         try self.deliverDeferred();
         try self.handleNativeEvent(id, event);
     }
@@ -1213,8 +1214,20 @@ pub const Core = struct {
     /// Delivers the native events reported during the last frame, in
     /// order. An `update`'s error stops it, with the rest still waiting.
     fn deliverDeferred(self: *Core) anyerror!void {
-        while (self.deferred.items.len > 0) {
-            const first = self.deferred.orderedRemove(0);
+        if (self.delivering_deferred) return;
+        self.delivering_deferred = true;
+        defer self.delivering_deferred = false;
+        var consumed: usize = 0;
+        // Compact once, including on handler failure; unhandled events remain
+        // queued. Handlers may append events and reallocate the backing buffer.
+        defer {
+            const remaining = self.deferred.items.len - consumed;
+            std.mem.copyForwards(DeferredEvent, self.deferred.items[0..remaining], self.deferred.items[consumed..]);
+            self.deferred.items.len = remaining;
+        }
+        while (consumed < self.deferred.items.len) {
+            const first = self.deferred.items[consumed];
+            consumed += 1;
             defer first.free(self.gpa);
             try self.handleNativeEvent(first.id, first.event);
         }
@@ -3090,4 +3103,23 @@ test "mouse result distinguishes painted hover from absorbed scrolling" {
     try testing.expect(bottom.handled);
     try testing.expect(!bottom.scrolled);
     try testing.expect(try rt.mouse(.{ .position = point, .scroll_delta = .init(0, 10) }));
+}
+
+test "native callbacks during deferred delivery append owned events in order" {
+    var rt: TestRuntime = try .init(testing.allocator, .{ .io = testing.io });
+    defer rt.deinit();
+    try rt.core.deferEvent(1, .activate);
+    try rt.core.deferEvent(2, .activate);
+    rt.core.delivering_deferred = true;
+    var text = [_]u8{ 'n', 'e', 'w' };
+    try rt.core.nativeEvent(3, .{ .text = &text });
+    @memset(&text, 'x');
+    try testing.expectEqual(@as(usize, 3), rt.core.deferred.items.len);
+    try testing.expectEqual(@as(native.Id, 1), rt.core.deferred.items[0].id);
+    try testing.expectEqual(@as(native.Id, 2), rt.core.deferred.items[1].id);
+    try testing.expectEqualStrings("new", rt.core.deferred.items[2].event.text);
+    rt.core.delivering_deferred = false;
+    // Missing native records are ignored, and owned text is still released.
+    try rt.core.deliverDeferred();
+    try testing.expectEqual(@as(usize, 0), rt.core.deferred.items.len);
 }
