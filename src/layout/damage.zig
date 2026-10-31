@@ -53,6 +53,8 @@ max_regions: usize = 16,
 /// Counts updates, so content without a fingerprint never matches the
 /// previous frame's.
 generation: u64 = 0,
+/// Reused transient matching and clipping storage; retain at most 1 MiB.
+scratch: ?std.heap.ArenaAllocator = null,
 
 /// How far outside its box renderers may draw a command, and the default
 /// `margin`: renderers that redraw damage draw every command whose box,
@@ -95,6 +97,7 @@ pub const Area = struct {
 };
 
 pub fn deinit(self: *Damage, gpa: Allocator) void {
+    if (self.scratch) |*scratch| scratch.deinit();
     self.entries.deinit(gpa);
     self.next.deinit(gpa);
     self.regions.deinit(gpa);
@@ -113,10 +116,14 @@ pub fn reset(self: *Damage) void {
 /// are whole pixels inside the viewport, don't overlap, and are valid until
 /// the next call.
 pub fn update(self: *Damage, gpa: Allocator, commands: []const RenderCommand, viewport: Vec2) Allocator.Error![]const Rect {
+    if (self.scratch == null) self.scratch = .init(gpa);
+    const scratch = &self.scratch.?;
+    defer _ = scratch.reset(.{ .retain_with_limit = 1024 * 1024 });
+    const temporary = scratch.allocator();
     self.next.clearRetainingCapacity();
     self.generation +%= 1;
     const bounds: Area = .{ .x0 = 0, .y0 = 0, .x1 = toPixel(@ceil(viewport.x)), .y1 = toPixel(@ceil(viewport.y)) };
-    try summarise(gpa, &self.next, commands, bounds, self.margin, self.generation);
+    try summarise(gpa, temporary, &self.next, commands, bounds, self.margin, self.generation);
     defer std.mem.swap(std.ArrayList(Entry), &self.entries, &self.next);
 
     self.regions.clearRetainingCapacity();
@@ -128,8 +135,8 @@ pub fn update(self: *Damage, gpa: Allocator, commands: []const RenderCommand, vi
     }
 
     var areas: std.ArrayList(Area) = .empty;
-    defer areas.deinit(gpa);
-    try changed(gpa, self.entries.items, self.next.items, &areas);
+    defer areas.deinit(temporary);
+    try changed(temporary, self.entries.items, self.next.items, &areas);
     merge(&areas, self.max_regions);
     try self.regions.ensureTotalCapacity(gpa, areas.items.len);
     for (areas.items) |area| self.regions.appendAssumeCapacity(area.rect());
@@ -138,9 +145,9 @@ pub fn update(self: *Damage, gpa: Allocator, commands: []const RenderCommand, vi
 
 /// Appends an entry for every command of `commands` that draws something
 /// inside `bounds`.
-fn summarise(gpa: Allocator, entries: *std.ArrayList(Entry), commands: []const RenderCommand, bounds: Area, margin: f32, generation: u64) Allocator.Error!void {
+fn summarise(gpa: Allocator, temporary: Allocator, entries: *std.ArrayList(Entry), commands: []const RenderCommand, bounds: Area, margin: f32, generation: u64) Allocator.Error!void {
     var clips: std.ArrayList(Rect) = .empty;
-    defer clips.deinit(gpa);
+    defer clips.deinit(temporary);
     for (commands) |command| {
         const clip: ?Rect = if (clips.items.len > 0) clips.getLast() else null;
         switch (command.data) {
@@ -149,7 +156,7 @@ fn summarise(gpa: Allocator, entries: *std.ArrayList(Entry), commands: []const R
                 const huge = std.math.floatMax(f32) / 4;
                 var cut: Rect = .init(if (s.horizontal) box.x else -huge, if (s.vertical) box.y else -huge, if (s.horizontal) box.w else 2 * huge, if (s.vertical) box.h else 2 * huge);
                 if (clip) |c| cut = intersect(cut, c);
-                try clips.append(gpa, cut);
+                try clips.append(temporary, cut);
                 continue;
             },
             .scissor_end => {
@@ -568,4 +575,18 @@ test "large fragmented damage falls back conservatively" {
     merge(&areas, 16);
     try testing.expectEqual(@as(usize, 1), areas.items.len);
     try testing.expectEqual(@as(i32, 2998), areas.items[0].x1);
+}
+
+test "damage reuses bounded transient storage" {
+    var damage: Damage = .{};
+    defer damage.deinit(testing.allocator);
+    const first = [_]RenderCommand{rectangle(0, 0, 20, 20, .black)};
+    const second = [_]RenderCommand{rectangle(0, 0, 20, 20, .white)};
+    _ = try damage.update(testing.allocator, &first, .init(100, 100));
+    _ = try damage.update(testing.allocator, &second, .init(100, 100));
+    const capacity = damage.scratch.?.queryCapacity();
+    _ = try damage.update(testing.allocator, &first, .init(100, 100));
+    try testing.expect(capacity > 0);
+    try testing.expectEqual(capacity, damage.scratch.?.queryCapacity());
+    try testing.expect(damage.scratch.?.queryCapacity() <= 1024 * 1024);
 }
