@@ -228,9 +228,8 @@ const MeasureKey = struct {
 /// size.
 ///
 /// Apps that rebuild their layout every frame measure new strings all the
-/// time, such as a changing percentage, so the cache is bounded: once it
-/// holds `State.max_entries` entries it is emptied before the next one is
-/// added, and whatever is still on screen is measured again.
+/// time, such as a changing percentage. Entry and owned string byte limits
+/// bound the cache; the least recently used measurement is evicted first.
 pub fn CachedContext(comptime Context: type) type {
     return struct {
         allocator: std.mem.Allocator,
@@ -238,11 +237,36 @@ pub fn CachedContext(comptime Context: type) type {
         inner: Context,
 
         pub const State = struct {
-            cache: std.HashMapUnmanaged(MeasureKey, Vec2, MeasureKey.HashContext, std.hash_map.default_max_load_percentage),
+            cache: std.HashMapUnmanaged(MeasureKey, Cached, MeasureKey.HashContext, std.hash_map.default_max_load_percentage),
             max_entries: usize = default_max_entries,
+            max_bytes: usize = 1024 * 1024,
+            bytes: usize = 0,
+            clock: u64 = 0,
         };
 
+        const Cached = struct { size: Vec2, used: u64 };
         pub const default_max_entries = 1024;
+
+        fn keyBytes(key: MeasureKey) usize {
+            return key.text.len + if (key.font_family) |f| f.len + 1 else @as(usize, 0);
+        }
+
+        fn evict(self: @This()) void {
+            var it = self.state.cache.iterator();
+            var oldest: ?MeasureKey = null;
+            var age: u64 = std.math.maxInt(u64);
+            while (it.next()) |entry| {
+                if (oldest == null or entry.value_ptr.used <= age) {
+                    oldest = entry.key_ptr.*;
+                    age = entry.value_ptr.used;
+                }
+            }
+            if (oldest) |key| {
+                _ = self.state.cache.remove(key);
+                self.state.bytes -= keyBytes(key);
+                key.free(self.allocator);
+            }
+        }
 
         pub fn init(allocator: std.mem.Allocator, parent: Context) !@This() {
             const state = try allocator.create(State);
@@ -271,6 +295,7 @@ pub fn CachedContext(comptime Context: type) type {
                 key.free(self.allocator);
             }
             self.state.cache.clearRetainingCapacity();
+            self.state.bytes = 0;
         }
 
         /// Number of cached measurements.
@@ -280,19 +305,25 @@ pub fn CachedContext(comptime Context: type) type {
 
         pub fn measureText(self: @This(), text: []const u8, style: Style) !Vec2 {
             const key: MeasureKey = .init(text, style);
-            if (self.state.cache.get(key)) |cached| {
-                return cached;
+            self.state.clock +|= 1;
+            if (self.state.cache.getPtr(key)) |cached| {
+                cached.used = self.state.clock;
+                return cached.size;
             }
 
             const size = try self.inner.measureText(text, style);
 
-            if (self.state.cache.count() >= self.state.max_entries) {
-                self.clear();
-            }
+            const bytes = keyBytes(key);
+            if (self.state.max_entries == 0 or bytes > self.state.max_bytes) return size;
+            while (self.state.cache.count() >= self.state.max_entries or self.state.bytes > self.state.max_bytes - bytes) self.evict();
 
             // caching is best effort: if we ran out of memory, then we've got bigger problems
             const owned_key = key.dupe(self.allocator) catch return size;
-            self.state.cache.putNoClobber(self.allocator, owned_key, size) catch owned_key.free(self.allocator);
+            self.state.cache.putNoClobber(self.allocator, owned_key, .{ .size = size, .used = self.state.clock }) catch {
+                owned_key.free(self.allocator);
+                return size;
+            };
+            self.state.bytes += bytes;
 
             return size;
         }
@@ -696,15 +727,25 @@ test "CachedContext stays within its entry limit" {
     _ = try ctx.measureText("11%", .{});
     try std.testing.expectEqual(2, ctx.count());
 
-    // a third string empties the full cache first
+    // Touch the first entry so the second becomes the eviction victim.
+    _ = try ctx.measureText("10%", .{});
     try std.testing.expectEqual(Vec2.init(48, 16), try ctx.measureText("12%", .{}));
-    try std.testing.expectEqual(1, ctx.count());
+    try std.testing.expectEqual(2, ctx.count());
     try std.testing.expectEqual(3, calls);
 
-    // so the evicted entries are measured again, the kept one is not
+    // The hot entry survives; the cold entry is measured again.
     _ = try ctx.measureText("12%", .{});
     _ = try ctx.measureText("10%", .{});
+    try std.testing.expectEqual(3, calls);
+    _ = try ctx.measureText("11%", .{});
     try std.testing.expectEqual(4, calls);
+    ctx.state.max_bytes = 2;
+    ctx.clear();
+    _ = try ctx.measureText("oversized", .{});
+    try std.testing.expectEqual(0, ctx.count());
+    ctx.state.max_entries = 0;
+    _ = try ctx.measureText("x", .{});
+    try std.testing.expectEqual(0, ctx.count());
 }
 
 test "lines of text that is only spaces are empty" {
