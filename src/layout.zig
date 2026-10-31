@@ -530,6 +530,7 @@ pub const Context = struct {
     ids: IdMap,
     stack: std.ArrayList(usize),
     ci_buf: []usize,
+    open_children: []usize,
     ci_buf_pos: usize = 0,
     breadth: usize,
     /// scratch buffer for `distributeMainAxis`: a size and a minimum per child
@@ -607,8 +608,11 @@ pub const Context = struct {
         errdefer stack.deinit(allocator);
         try stack.ensureTotalCapacityPrecise(allocator, config.getDepth());
 
-        const ci_buf = try allocator.alloc(usize, config.units * breadth);
+        const ci_buf = try allocator.alloc(usize, config.units);
         errdefer allocator.free(ci_buf);
+
+        const open_children = try allocator.alloc(usize, config.getDepth() * config.max_breadth);
+        errdefer allocator.free(open_children);
 
         const dist_size_scratch_buf = try allocator.alloc(f32, config.max_breadth * 2);
         errdefer allocator.free(dist_size_scratch_buf);
@@ -621,6 +625,7 @@ pub const Context = struct {
             .ids = ids,
             .stack = stack,
             .ci_buf = ci_buf,
+            .open_children = open_children,
             .breadth = breadth,
             .dist_size_scratch_buf = dist_size_scratch_buf,
             .rci_scratch_buf = rci_scratch_buf,
@@ -632,6 +637,7 @@ pub const Context = struct {
         self.stack.deinit(allocator);
         self.ids.deinit(allocator);
         allocator.free(self.ci_buf);
+        allocator.free(self.open_children);
         allocator.free(self.dist_size_scratch_buf);
         allocator.free(self.rci_scratch_buf);
         self.* = undefined;
@@ -659,8 +665,10 @@ pub const Context = struct {
             self.ids.putAssumeCapacityNoClobber(unit_id, self.units.items.len);
         }
 
-        const children = self.ci_buf[self.ci_buf_pos .. self.ci_buf_pos + breadth];
-        self.ci_buf_pos += breadth;
+        // Only open ancestors reserve breadth. Closed adjacency is packed
+        // into one index per tree edge.
+        const start = self.stack.items.len * self.maxBreadth();
+        const children = if (breadth == 0) self.ci_buf[0..0] else self.open_children[start..][0..breadth];
 
         const parent = if (self.stack.items.len > 0) self.stack.getLast() else 0;
         self.units.appendAssumeCapacity(.{
@@ -759,9 +767,7 @@ pub const Context = struct {
         if (opens and self.stack.items.len >= self.stack.capacity) {
             return capacityError("depth", self.stack.capacity, "depth");
         }
-        if (breadth > self.ci_buf.len - self.ci_buf_pos) {
-            return capacityError("children buffer", self.ci_buf.len, "units, or open wide containers with openContainerBreadth and a smaller breadth elsewhere");
-        }
+        std.debug.assert(breadth <= self.maxBreadth());
         const siblings = &self.get(self.stack.getLast()).children;
         if (siblings.items.len >= siblings.capacity) {
             return capacityError("child breadth", siblings.capacity, "breadth, or open the parent with openContainerBreadth");
@@ -777,7 +783,18 @@ pub const Context = struct {
 
     /// Asserts the current unit and closes it. Must be called after a matching `openContainer`.
     pub fn closeContainer(self: *Self, expected_index: usize) void {
-        std.debug.assert(expected_index == self.stack.pop());
+        std.debug.assert(expected_index == self.stack.getLast());
+        self.packChildren(expected_index);
+        _ = self.stack.pop();
+    }
+
+    fn packChildren(self: *Self, index: usize) void {
+        const unit = self.get(index);
+        const adjacency = self.ci_buf[self.ci_buf_pos..][0..unit.children.items.len];
+        @memcpy(adjacency, unit.children.items);
+        self.ci_buf_pos += adjacency.len;
+        unit.children = .initBuffer(adjacency);
+        unit.children.items.len = adjacency.len;
     }
 
     pub fn appendContent(self: *Self, content: *Content) Error!void {
@@ -822,6 +839,7 @@ pub const Context = struct {
     /// Ends a layout. Must be called after `begin`.
     pub fn end(self: *Self) void {
         std.debug.assert(self.stack.items.len == 1);
+        self.packChildren(0);
         _ = self.stack.pop();
     }
 
@@ -2547,4 +2565,24 @@ test "Context.openContainer and appendContent fail with LayoutCapacity at a Conf
     ctx.end();
     try ctx.computeLayout();
     try std.testing.expectEqual(6, ctx.units.items.len);
+}
+
+test "closed adjacency uses one index per edge and reuses open breadth" {
+    var ctx = try Context.init(std.testing.allocator, .{ .units = 100, .depth = 3, .breadth = 32, .max_breadth = 32 });
+    defer ctx.deinit(std.testing.allocator);
+    try std.testing.expectEqual(100, ctx.ci_buf.len);
+    ctx.begin(.{ .sizing = .fixedXY(100, 100) });
+    for (0..20) |_| {
+        const parent = try ctx.openContainer(.{});
+        const child = try ctx.openContainerBreadth(.{}, 0);
+        ctx.closeContainer(child);
+        ctx.closeContainer(parent);
+        try std.testing.expectEqualSlices(usize, &.{child}, ctx.get(parent).children.items);
+    }
+    ctx.end();
+    try std.testing.expectEqual(40, ctx.ci_buf_pos);
+    try std.testing.expectEqual(20, ctx.get(0).children.items.len);
+    for (ctx.get(0).children.items) |parent| {
+        try std.testing.expectEqual(parent + 1, ctx.get(parent).children.items[0]);
+    }
 }
