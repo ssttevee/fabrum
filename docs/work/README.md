@@ -29,3 +29,4 @@ Status values: Planned, In progress, Review, Merged, Blocked.
 | [FW-021](FW-021-appkit-drawn-text-input.md) | Keys and IME for drawn content on AppKit | none | Merged |
 | [FW-022](FW-022-stream-imports.md) | Stream imports | FW-015 | Merged |
 | [FW-023](FW-023-web-inline-text-default.md) | Inline text by default and safe area in the web examples | FW-013 | Merged |
+| [FW-024](FW-024-web-tests-linux.md) | Web tests green on Linux CI | FW-006, FW-012, FW-013, FW-023 | In progress |
