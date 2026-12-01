@@ -619,6 +619,9 @@ Foundation and UniformTypeIdentifiers; the Objective-C half is
   backend reports that width (`Backend.VTable.scrollerWidth`), and the
   content of a vertical scroll view is laid out inside the rest. Text in a
   list then wraps where the user sees it. Overlay scrollers take no width.
+  The width stays reserved when the content is short and the scroller is
+  hidden: this keeps the layout from changing when a scroller shows. The
+  host runs a frame when the system changes the scroller style.
 - **Controls:** the common set, plus `appkit.widgets.levelIndicator`
   (`NSLevelIndicator`). Menu items go in the menu bar (`NSMenu`); alerts
   are `NSAlert` sheets. Toolkit-only controls also require a native runtime

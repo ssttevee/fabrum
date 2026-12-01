@@ -1056,6 +1056,7 @@ static id object(void *handle) {
 }
 
 static FabrumAppDelegate *application_delegate;
+void fabrum_appkit_request_frame(void *context);
 static void prepare_application(void) {
     NSApplication *application = [NSApplication sharedApplication];
     [application setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -1065,6 +1066,15 @@ static void prepare_application(void) {
         application.delegate = application_delegate;
     }
     if (!application.mainMenu) build_menu(NSProcessInfo.processInfo.processName);
+    static dispatch_once_t scroller_style_once;
+    dispatch_once(&scroller_style_once, ^{
+        // a mouse was attached or detached: the scroller width changed, so
+        // every window lays out its scroll views again
+        [NSNotificationCenter.defaultCenter addObserverForName:NSPreferredScrollerStyleDidChangeNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(NSNotification *note) { fabrum_appkit_request_frame(NULL); }];
+    });
 }
 void *fabrum_appkit_open(fabrum_appkit_options options, fabrum_appkit_host callbacks) {
     prepare_application();
