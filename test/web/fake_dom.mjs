@@ -73,6 +73,18 @@ export class FakeElement {
     if (wasActive) doc.activeElement = null;
     return node;
   }
+  /** The text of a text node. */
+  get data() {
+    return this._text;
+  }
+  set data(v) {
+    this._text = String(v);
+  }
+  replaceChild(node, old) {
+    this.insertBefore(node, old);
+    old.remove();
+    return old;
+  }
   detach() {
     if (!this.parentNode) return;
     const siblings = this.parentNode.children;
@@ -207,6 +219,18 @@ export class FakeDocument {
       },
     };
     this.queries = [];
+    this.docListeners = new Map();
+  }
+  addEventListener(type, fn) {
+    if (!this.docListeners.has(type)) this.docListeners.set(type, []);
+    this.docListeners.get(type).push(fn);
+  }
+  removeEventListener(type, fn) {
+    const list = this.docListeners.get(type) ?? [];
+    list.splice(list.indexOf(fn), 1);
+  }
+  listenerCount(type) {
+    return (this.docListeners.get(type) ?? []).length;
   }
   /** The color of a CSS system color name, for the current scheme. */
   colorOf(name) {
@@ -228,5 +252,11 @@ export class FakeDocument {
   }
   createElement(tag) {
     return new FakeElement(this, tag);
+  }
+  createTextNode(data) {
+    const node = new FakeElement(this, "#text");
+    node._text = data;
+    node.isText = true;
+    return node;
   }
 }
