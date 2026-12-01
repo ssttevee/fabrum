@@ -691,7 +691,12 @@ FABRUM_FOCUS_REPORTING
 - (void)fitDocument {
     NSSize visible = self.contentView.bounds.size;
     NSSize size = self.fabrumContentSize;
-    [self.documentView setFrameSize:NSMakeSize(MAX(size.width, visible.width), MAX(size.height, visible.height))];
+    // along an axis that does not scroll the document is as wide as the
+    // view: the classic scroller took some of the width that fabrum
+    // laid the content out against (see `fabrum_appkit_scroller_width`)
+    CGFloat width = self.hasHorizontalScroller ? MAX(size.width, visible.width) : visible.width;
+    CGFloat height = self.hasVerticalScroller ? MAX(size.height, visible.height) : visible.height;
+    [self.documentView setFrameSize:NSMakeSize(width, height)];
 }
 
 - (void)tile {
@@ -1832,6 +1837,15 @@ void fabrum_appkit_set_scroll_axes(void *handle, bool horizontal, bool vertical)
     FabrumScrollView *scroll = object(handle);
     scroll.hasHorizontalScroller = horizontal;
     scroll.hasVerticalScroller = vertical;
+}
+
+// The width that a vertical scroller takes from a scroll view: that of
+// the classic scroller, which shows beside the content, or none for the
+// overlay scroller, which shows over it. fabrum lays the content out
+// inside the rest.
+double fabrum_appkit_scroller_width(void) {
+    if (NSScroller.preferredScrollerStyle != NSScrollerStyleLegacy) return 0;
+    return [NSScroller scrollerWidthForControlSize:NSControlSizeRegular scrollerStyle:NSScrollerStyleLegacy];
 }
 
 // The size of a scroll view's content, which its document covers.

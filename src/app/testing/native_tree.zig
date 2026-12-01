@@ -43,6 +43,9 @@ pub const NativeTree = struct {
     /// or only text fields.
     full_keyboard_access: bool = false,
     look: native.Theme = .{},
+    /// The width that a vertical scroller takes from a scroll view, as
+    /// AppKit's classic scrollers do (`Backend.VTable.scrollerWidth`).
+    scroller_width: f32 = 0,
     /// Whether writes are reported back as events, as GTK's `changed`
     /// signal reports `gtk_editable_set_text`. They arrive while a frame
     /// runs, from inside `setValue`.
@@ -532,6 +535,7 @@ pub const NativeTree = struct {
         .theme = vtTheme,
         .reparent = vtReparent,
         .scrollTo = vtScrollTo,
+        .scrollerWidth = vtScrollerWidth,
     };
 
     fn cast(ptr: *anyopaque) *NativeTree {
@@ -580,6 +584,10 @@ pub const NativeTree = struct {
         const widget = cast(ptr).get(handle);
         widget.frame = frame;
         widget.frames += 1;
+    }
+
+    fn vtScrollerWidth(ptr: *anyopaque) f32 {
+        return cast(ptr).scroller_width;
     }
 
     fn vtScrollTo(ptr: *anyopaque, handle: native.Handle, offset: fabrum.Vec2) void {

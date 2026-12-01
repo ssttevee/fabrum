@@ -529,6 +529,12 @@ pub const Backend = struct {
         /// runtime moves a list's offset this way. A backend that leaves
         /// it null can not show a list that moves its own offset.
         scrollTo: ?*const fn (ptr: *anyopaque, handle: Handle, offset: Vec2) void = null,
+        /// The width that a vertical scroller always takes from the right
+        /// of a scroll view, as the classic scrollers of AppKit do. The
+        /// content is laid out inside the rest. A backend with overlay
+        /// scrollers, or one that lays the content out inside the scroller
+        /// itself, leaves this null.
+        scrollerWidth: ?*const fn (ptr: *anyopaque) f32 = null,
     };
 
     pub fn create(self: Backend, id: Id, spec: *const Spec, value: *const Value, parent: ?Handle) Error!Handle {
@@ -545,6 +551,10 @@ pub const Backend = struct {
     }
     pub fn scrollTo(self: Backend, handle: Handle, offset: Vec2) void {
         if (self.vtable.scrollTo) |f| f(self.ptr, handle, offset);
+    }
+    /// See `VTable.scrollerWidth`: zero if the backend has none.
+    pub fn scrollerWidth(self: Backend) f32 {
+        return if (self.vtable.scrollerWidth) |f| f(self.ptr) else 0;
     }
     pub fn setContentSize(self: Backend, handle: Handle, size: Vec2) void {
         self.vtable.setContentSize(self.ptr, handle, size);

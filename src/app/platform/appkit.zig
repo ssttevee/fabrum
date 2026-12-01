@@ -176,6 +176,7 @@ extern fn fabrum_appkit_set_increment(handle: *anyopaque, step: f64) callconv(.c
 extern fn fabrum_appkit_set_spinner_size(handle: *anyopaque, small: bool) callconv(.c) void;
 extern fn fabrum_appkit_select(handle: *anyopaque, index: c_long) callconv(.c) void;
 extern fn fabrum_appkit_step(handle: *anyopaque, steps: c_long) callconv(.c) void;
+extern fn fabrum_appkit_scroller_width() callconv(.c) f64;
 extern fn fabrum_appkit_scroll_to(handle: *anyopaque, x: f64, y: f64) callconv(.c) void;
 extern fn fabrum_appkit_is_composing(handle: *anyopaque) callconv(.c) bool;
 extern fn fabrum_appkit_can_focus(handle: *anyopaque) callconv(.c) bool;
@@ -246,6 +247,7 @@ pub const Backend = struct {
         .theme = theme,
         .reparent = reparent,
         .scrollTo = vtScrollTo,
+        .scrollerWidth = vtScrollerWidth,
     };
 
     fn kindOf(spec: *const native.Spec) error{NativeCreateFailed}!Kind {
@@ -382,6 +384,10 @@ pub const Backend = struct {
 
     fn destroy(_: *anyopaque, handle: native.Handle) void {
         fabrum_appkit_destroy(ptrOf(handle));
+    }
+
+    fn vtScrollerWidth(_: *anyopaque) f32 {
+        return @floatCast(fabrum_appkit_scroller_width());
     }
 
     fn vtScrollTo(_: *anyopaque, handle: native.Handle, offset: Vec2) void {

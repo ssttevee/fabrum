@@ -335,6 +335,11 @@ pub const Ui = struct {
 
         var config = inside;
         config.sizing = element.sizing;
+        // a classic scroller takes width from the view: lay the content
+        // out inside the rest, so that its text wraps where it is shown
+        if (scroll.vertical) if (core.reconciler.backend) |backend| {
+            config.padding.right += backend.scrollerWidth();
+        };
         const offset = core.reconciler.layoutScroll(native_id);
         const index = try ctx.openContainerId(unit_id, .{
             .layout = config,

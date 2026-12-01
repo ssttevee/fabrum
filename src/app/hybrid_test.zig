@@ -1294,3 +1294,34 @@ test "without services, choosers say so, and the clipboard is the program's own"
     // closing still asks the app, which needs no services
     try testing.expect(try h.requestClose(.quit));
 }
+
+const Gutter = struct {
+    pub const Props = struct {};
+    pub const State = struct {};
+    pub const Msg = union(enum) { none };
+    pub fn update(_: *State, _: Msg, _: *app.Update(Gutter)) void {}
+    pub fn view(ui: *app.Ui, _: *const State, _: Props) !void {
+        try widgets.scrollView(ui, "scroll", .{});
+        defer ui.close();
+        try ui.open("row", .{ .layout = .{ .sizing = .{ .width = .grow(.{}), .height = .fixed(20) } } });
+        ui.close();
+    }
+};
+
+test "a scroller that takes width from a scroll view narrows its content" {
+    var h: app.testing.Harness(.{}, Gutter) = try .init(.{}, .{ .widgets = .native, .viewport = .init(400, 300) });
+    defer h.deinit();
+    h.tree.scroller_width = 15;
+    try h.frame();
+    const row = h.root().element("row");
+    // the view is as wide as ever; its content sits left of the scroller
+    try testing.expectEqual(@as(f32, 400), (try h.expectWidget(h.root().native("scroll"))).frame.?.w);
+    try testing.expectEqual(@as(f32, 385), h.findElement(row).?.bbox.w);
+}
+
+test "a scroll view without a scroller width keeps its content as wide as the view" {
+    var h: app.testing.Harness(.{}, Gutter) = try .init(.{}, .{ .widgets = .native, .viewport = .init(400, 300) });
+    defer h.deinit();
+    try h.frame();
+    try testing.expectEqual(@as(f32, 400), h.findElement(h.root().element("row")).?.bbox.w);
+}
