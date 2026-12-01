@@ -659,6 +659,55 @@ test "a drawn field asks for the system keyboard where there is one" {
     try testing.expectEqualStrings("typed on screen", h.state().editor.text.items);
 }
 
+test "an inline text host gets the focused editor, and no system keyboard is asked for" {
+    var h: Harness = try .init(.{ .field = true }, .{ .viewport = .init(300, 300), .widgets = .drawn, .capabilities = .{ .keyboard = .on_screen, .pointer = .touch, .hover = false, .inline_text = true } });
+    defer h.deinit();
+    try h.frame();
+    try testing.expectEqual(null, h.runtime.textClient());
+    const field = h.root().child(drawn.TextBox, "field").element("field");
+    try h.clickElement(field);
+    try testing.expectEqual(0, h.tree.text_requests.items.len);
+    try h.textInput(.{ .commit = "héllo" });
+    const client = h.runtime.textClient().?;
+    try testing.expectEqualStrings("héllo", client.text);
+    try testing.expectEqual(client.text.len, client.head);
+    try testing.expectEqual(client.text.len, client.anchor);
+    try testing.expect(client.single_line and !client.secure and !client.composing);
+    // the caret is in the viewport, inside the field
+    const unit = h.findElement(field).?;
+    try testing.expect(client.caret.x > unit.bbox.x and client.caret.x < unit.bbox.x + unit.bbox.w);
+    try testing.expect(client.caret.y >= unit.bbox.y and client.caret.y < unit.bbox.y + unit.bbox.h);
+    // a replacement and a selection from the host
+    try h.textInput(.{ .replace = .{ .range = .{ .start = 0, .end = 1 }, .text = "J" } });
+    try h.textInput(.{ .select = .{ .anchor = 3, .head = 0 } });
+    const moved = h.runtime.textClient().?;
+    try testing.expectEqualStrings("Jéllo", moved.text);
+    try testing.expectEqual(3, moved.anchor);
+    try testing.expectEqual(0, moved.head);
+    // a pre-edit shows as composing and stays out of the text
+    try h.textInput(.{ .preedit = .{ .text = "ab" } });
+    try testing.expect(h.runtime.textClient().?.composing);
+    try testing.expectEqualStrings("Jéllo", h.runtime.textClient().?.text);
+}
+
+test "the safe area reaches views, and the focused element is revealed after a resize" {
+    var h = try harness();
+    defer h.deinit();
+    try h.frame();
+    try testing.expectEqual(0, h.runtime.core.safe_area.top);
+    h.runtime.setSafeArea(.init(1, 2, 44, 34));
+    try testing.expect(h.runtime.needsFrame());
+    try h.frame();
+    try testing.expectEqual(44, h.runtime.core.safe_area.top);
+    try testing.expectEqual(34, h.runtime.core.safe_area.bottom);
+    // a smaller viewport and a reveal scroll the focused row into view
+    try h.clickElement(row(&h, 0));
+    h.viewport = .init(300, 60);
+    h.runtime.revealFocus();
+    try h.frame();
+    try testing.expect(!h.runtime.core.reveal_focus);
+}
+
 // Touch pans
 
 /// Two scroll containers, one inside the other: an outer view of 150

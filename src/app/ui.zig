@@ -616,6 +616,14 @@ pub const Ui = struct {
         return self.core.capabilities;
     }
 
+    /// The insets of the window that something else covers (a notch, the
+    /// home indicator, the system bars), in points. Zero on the desktop.
+    /// On the web they come from `env(safe-area-inset-*)`. Pad content by
+    /// them so that it stays visible.
+    pub fn safeArea(self: *const Ui) layout.Padding {
+        return self.core.safe_area;
+    }
+
     /// Draws the scrollbars of the scroll container `id`, which is about
     /// to close, along the axes whose content overflows: a floating thumb
     /// at the container's edge, which the runtime drags.

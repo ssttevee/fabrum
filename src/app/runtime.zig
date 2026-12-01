@@ -53,6 +53,23 @@ const selection_api = @import("selection.zig");
 const FocusEntry = Reconciler.FocusEntry;
 const makeBorrowed = @import("message.zig").makeBorrowed;
 
+/// The focused drawn text editor, for a host that edits in place.
+pub const TextClient = struct {
+    /// The element's layout ID: it tells one editor from another.
+    id: u64,
+    /// The committed text, without an input method's pre-edit.
+    text: []const u8,
+    /// The selection, as byte offsets into `text`. The caret is `head`.
+    anchor: usize,
+    head: usize,
+    single_line: bool,
+    secure: bool,
+    /// A pre-edit is showing.
+    composing: bool,
+    /// The caret, in points from the top left of the viewport.
+    caret: Rect,
+};
+
 /// Hooks into the platform shell hosting the runtime.
 pub const Platform = struct {
     ptr: *anyopaque,
@@ -412,6 +429,31 @@ pub fn Runtime(comptime config: Config) type {
         /// Releases are taken when their press was.
         pub fn key(self: *Self, event: KeyEvent) anyerror!bool {
             return self.core.keyEvent(event);
+        }
+
+        /// Sets the insets of the window that something else covers, in
+        /// points (`Ui.safeArea`). Views run again when they change.
+        pub fn setSafeArea(self: *Self, insets: layout.Padding) void {
+            const old = self.core.safe_area;
+            if (old.left == insets.left and old.right == insets.right and old.top == insets.top and old.bottom == insets.bottom) return;
+            self.core.safe_area = insets;
+            self.core.dirty = true;
+        }
+
+        /// Asks the next frame to scroll the focused drawn element into
+        /// view: for a host that shrank the viewport (the on-screen
+        /// keyboard).
+        pub fn revealFocus(self: *Self) void {
+            self.core.reveal_focus = true;
+            self.core.dirty = true;
+        }
+
+        /// What the focused drawn text editor shows, for a host that edits
+        /// in place (`Capabilities.inline_text`), as of the last frame. Null
+        /// when no drawn text editor has focus. The text is valid until the
+        /// next frame.
+        pub fn textClient(self: *const Self) ?TextClient {
+            return self.core.textClient();
         }
 
         /// Delivers text, a command or a selection to the focused text
@@ -896,6 +938,12 @@ pub const Core = struct {
     /// The element the last text message was made for, for
     /// `Update.textEnv`.
     text_target: ?u64 = null,
+    /// The insets of the window that something else covers (a notch, a
+    /// home indicator), set by the host: `Ui.safeArea`.
+    safe_area: layout.Padding = .{},
+    /// The next frame scrolls the focused element into view, after it
+    /// laid out against a new viewport (the on-screen keyboard shrank it).
+    reveal_focus: bool = false,
     /// A clipboard private to the program, for hosts without one.
     local_clipboard: ?[]u8 = null,
     /// When the user last typed, pressed or focused, for the caret blink.
@@ -1176,7 +1224,16 @@ pub const Core = struct {
         self.sweepGrids();
         try list_api.sweep(self);
         try self.sweepTimers();
-        self.dirty = refocus or clamped;
+        var revealed = false;
+        if (self.reveal_focus) {
+            self.reveal_focus = false;
+            if (self.focus) |focus| if (focus.native == null) {
+                self.dirty = false;
+                self.scrollIntoView(focus.unit);
+                revealed = self.dirty;
+            };
+        }
+        self.dirty = refocus or clamped or revealed;
         if (comptime phase_timings_enabled) self.timings.lap(self.io, .cleanup, &phase_started);
 
         return self.commands;
@@ -2037,6 +2094,29 @@ pub const Core = struct {
         try self.sendText(focus.unit, handler, input);
         try self.processMessages();
         return true;
+    }
+
+    /// The focused drawn text editor as the last frame showed it, with
+    /// its caret in the viewport (points from the top left).
+    pub fn textClient(self: *const Core) ?TextClient {
+        const focus = self.focus orelse return null;
+        if (focus.native != null) return null;
+        const geometry = self.text_geometries.get(focus.unit) orelse return null;
+        const client = geometry.input_client orelse return null;
+        const caret = geometry.input_caret orelse return null;
+        const unit = self.context.getUnitById(.fromInt(focus.unit)) orelse return null;
+        const pad = unit.data.container.layout.padding;
+        const scroll_offset = if (self.scrolls.get(focus.unit)) |v| v.offset else Vec2.zero;
+        return .{
+            .id = focus.unit,
+            .text = client.text,
+            .anchor = client.anchor,
+            .head = client.head,
+            .single_line = client.single_line,
+            .secure = client.secure,
+            .composing = client.composing,
+            .caret = .init(unit.bbox.x + pad.left - scroll_offset.x + caret.x, unit.bbox.y + pad.top - scroll_offset.y + caret.y, caret.w, caret.h),
+        };
     }
 
     /// The geometry a text element recorded this frame.
