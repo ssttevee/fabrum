@@ -643,6 +643,66 @@ test "rich text draws bold, italic, code and a link in one wrapped paragraph" {
     if (getenv("FABRUM_RICH_TEXT_SNAPSHOT")) |path| try writePpm(path, pixels, width, height);
 }
 
+test "grid rows draw on the cell grid: backgrounds, glyphs inside their cells, the cursor" {
+    const gpa = std.testing.allocator;
+    var renderer: Renderer = try .init(gpa);
+    defer renderer.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const grid = fabrum.layout.grid;
+
+    const options: grid.Options = .{ .font_size = 14, .default_fg = .black, .default_bg = .white, .cursor_color = .rgb(0, 0, 255) };
+    const metrics = try grid.cellMetrics(renderer.text_context, options);
+    try std.testing.expect(metrics.width > 4 and metrics.height > 10);
+
+    var cells: [12]grid.Cell = @splat(.{});
+    for ("WWWWWWWWWW", 0..) |c, i| cells[i].codepoint = c;
+    cells[2].bg = .fromRgb(255, 0, 0);
+    cells[3].bg = .fromRgb(255, 0, 0);
+    // a wide glyph of a fallback font must stay in its two columns
+    cells[10] = .{ .codepoint = 0x4e2d, .flags = .{ .wide = true } };
+    cells[11] = .{ .flags = .{ .spacer = true } };
+    const width: f32 = metrics.width * 12;
+    const laid = try grid.layoutRow(arena.allocator(), &cells, 0, metrics, options, .{ .col = 5, .shape = .block }, width, 1);
+
+    const w: usize = @as(usize, @intFromFloat(@ceil(width))) + 10;
+    const h: usize = @as(usize, @intFromFloat(@ceil(metrics.height))) + 10;
+    const pixels = try arena.allocator().alloc(u8, w * h * 4);
+    @memset(pixels, 0);
+    const space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB) orelse return error.NoColorSpace;
+    defer CGColorSpaceRelease(space);
+    const cg = CGBitmapContextCreate(pixels.ptr, w, h, 8, w * 4, space, 1) orelse return error.NoContext;
+    defer CGContextRelease(cg);
+    cg.flipCanvas(@floatFromInt(h));
+    const commands = [_]RenderCommand{
+        .{ .bbox = .init(0, 0, @floatFromInt(w), @floatFromInt(h)), .data = .{ .rectangle = .{ .color = .white, .corner_radius = .{} } } },
+        .{ .bbox = .init(5, 5, width, metrics.height), .data = .{ .rich_text = &laid } },
+    };
+    try fabrum.layout.draw(&renderer, &commands, .cg_context, cg, null);
+
+    // count the pixels of each kind per column
+    var red_min: usize = w;
+    var red_max: usize = 0;
+    var blue: usize = 0;
+    var ink_right: usize = 0;
+    for (0..h) |y| for (0..w) |x| {
+        const p = pixels[(y * w + x) * 4 ..][0..4];
+        if (p[0] > 200 and p[1] < 40 and p[2] < 40) {
+            red_min = @min(red_min, x);
+            red_max = @max(red_max, x);
+        }
+        if (p[2] > 200 and p[0] < 40 and p[1] < 40) blue += 1;
+        if (p[0] < 128 and p[1] < 128 and p[2] < 128) ink_right = @max(ink_right, x);
+    };
+    // the red run covers two cells, from the left edge of the third cell
+    try std.testing.expect(@abs(@as(f32, @floatFromInt(red_min)) - (5 + metrics.width * 2)) <= 1.5);
+    try std.testing.expect(@abs(@as(f32, @floatFromInt(red_max + 1)) - (5 + metrics.width * 4)) <= 1.5);
+    // the cursor is one block of a cell, minus the glyph in it
+    try std.testing.expect(@as(f32, @floatFromInt(blue)) > metrics.width * metrics.height * 0.25);
+    // no ink beyond the last column
+    try std.testing.expect(@as(f32, @floatFromInt(ink_right)) <= 5 + width + 1);
+}
+
 test "a 2000 word paragraph lays out from the measurement cache" {
     const gpa = std.testing.allocator;
     var renderer: Renderer = try .init(gpa);
