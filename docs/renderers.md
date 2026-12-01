@@ -184,6 +184,15 @@ What a renderer must do:
   Give the text `Context` an optional `fontAscent(self, style) !f32` so that
   runs of different fonts share a baseline, and honor `Style.italic` in
   both measuring and drawing.
+- **Grid.** A grid is a column of `rich_text` commands, one for each row (see
+  [layout.md](layout.md#grid)). A renderer that draws rich text draws a grid.
+  Draw each fragment at its position: the grid puts every non-ASCII cell in
+  its own fragment, so a fallback font cannot move the other cells. Do not
+  trim, kern or ligate across fragments. A renderer that applies ligatures to
+  a monospace run, such as `->` in some fonts, shows the grid wrong: turn them
+  off for these fonts. Give the text `Context` a `fontAscent` so that the
+  baseline of a row is the same in every run. A `cellSize(style)` on the
+  context is optional: the grid measures ten `M` characters without it.
 - **Rectangles and borders** with their corner radii (`CornerRadius.fitted`
   scales radii that would overlap); borders are drawn inside the box, with
   `between_children` dividers arriving as plain rectangles.

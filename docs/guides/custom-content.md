@@ -218,6 +218,52 @@ does not remove candidates clipped by their ancestors. If the app needs
 runtime focus, capture, bubbling and clipping behavior, use the runtime
 rather than rebuilding that behavior from raw hover candidates.
 
+## Draw a terminal screen
+
+Use `layout.grid` for a screen of cells, such as the output of a terminal
+emulator, and not one box for each cell. The app keeps its cells. It gives
+the grid a `fill_row` function and, if it can, a fingerprint for each row:
+
+```zig
+const Screen = struct {
+    terminal: *Terminal,
+    pub fn fillRow(self: *const Screen, row: u32, out: []layout.grid.Cell) void {
+        // write self.terminal's row into `out`, one Cell for each column
+    }
+    pub fn rowFingerprint(self: *const Screen, row: u32) u64 {
+        return self.terminal.rowVersion(row);
+    }
+};
+
+// in a view
+const screen = try ui.arena().create(Screen);
+screen.* = .{ .terminal = state.terminal };
+try ui.grid("screen", .{
+    .style = .{ .font_size = 14 },
+    .on_key = on.handler(.key),       // every key, raw: Tab, Escape, Control keys, releases
+    .on_text = on.handler(.text),     // text from an input method
+    .on_resize = on.handler(.resize), // Handler(layout.grid.Size): the columns and rows that fit
+}, .init(Screen, screen, state.rows, state.cols, state.cursor));
+```
+
+`on_resize` tells the app how many columns and rows fit the box, on the
+first frame and each time that changes. Resize the terminal from it. Do not
+change the size of the view in the same frame: use the size of the last
+report.
+
+A grid with `on_key` is in raw key mode (`app.Focus.raw`). The grid gets every
+key, even Tab, Escape and keys with Control or Command held. It gets the
+modifier keys and the key releases too. The keymap and the shortcuts do not
+see these keys, and `on_text` does not get the text of a key: the text is in
+`KeyEvent.text`, and `on_text` only gets what an input method commits. On
+AppKit and GTK the system menu and the input method can still take a key
+before the runtime sees it. See [app.md](../app.md#focus-and-keys).
+
+The commands are one for each row, so a changed row is the only thing drawn
+again. See [layout.md](../layout.md#grid) for the cell fields, the cursor and
+the rules for the fingerprint, and `examples/grid.zig` for a complete
+program.
+
 ## Make damage follow changes
 
 `fingerprint` must hash everything that changes the drawn pixels inside

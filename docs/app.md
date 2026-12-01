@@ -175,6 +175,24 @@ selected for the drawing. Selection of text uses these. The view is valid
 until the next frame is built, so read what you need before you call
 `frame` again.
 
+### Grid
+
+`ui.grid(key, options, view)` appends a screen of cells, as a terminal
+draws (see [layout.md](layout.md#grid)). It is a container with the key that
+grows to fill its parent, with the default background of the grid, and it
+takes focus on a press. The options are:
+
+| Option | Meaning |
+|---|---|
+| `style` | `layout.grid.Options`: font, size, default colors, cursor color. `focused` is set by the runtime. |
+| `on_key` | `Handler(KeyEvent)`: every key, in raw key mode. |
+| `on_text` | `Handler(TextInput)`: text from an input method. |
+| `on_resize` | `Handler(layout.grid.Size)`: the columns and rows that fit, on the first frame and when they change. |
+| `on_focus`, `on_pointer`, `cursor`, `sizing` | As for a container. |
+
+The runtime keeps the laid out rows of each grid by its key. It frees them
+when a frame does not declare the grid.
+
 ### Selecting text
 
 The user can select drawn text and rich text across blocks and across the
@@ -751,6 +769,14 @@ copy, select all and Escape when there is a scope to act on.
 The last enabled default in the active modal scope wins (or in the window
 when there is no modal). A focused button or multiline text input consumes
 Return before this fallback. Disabled defaults do not respond.
+
+**Raw keys.** `Focus.raw = true` makes `on_key` take every key before
+anything else, whatever `keys` says: Tab, Escape, keys with Control or
+Command held, modifier keys and unknown keys, and also the releases. The
+keymap, the shortcuts, the ancestors and the runtime's own keys do not see
+them. `KeyEvent.text` is only a hint: it is not also committed to `on_text`,
+which gets only the text of an input method. `Ui.grid` sets it. Use it for a
+terminal, or any element that must see all keys.
 
 **Shortcuts.** `try ui.shortcut(.{ .key = .{ .char = 's' }, .shortcut = true },
 on.bind(.save))` declares one for the frame; `shortcut` means the platform's

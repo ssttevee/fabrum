@@ -94,6 +94,27 @@ makes the list call `key` for each of the 10,000 rows and build the sums
 again. The three cases without a change of `count` stay near 0.02 to
 0.03 ms.
 
+## Frame cost of a grid
+
+`bench/grid.zig` (also run by `zig build bench`) shows a grid of 200 x 60
+cells (`Ui.grid`) in a viewport of 1700 x 900, with the heuristic text
+measure. One row changes in each frame, as a progress line does at 60 Hz.
+There are 600 frames. Times are `frame` plus `damage`. A render command is
+one row.
+
+| Case | Median (ms) | Min (ms) | Render commands | Rows read | Rows laid out | Damage regions | Damaged area |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| row fingerprints | 0.008 | 0.008 | 63 | 1 | 1 | 1 | 2.1 % |
+| no fingerprints | 0.304 | 0.286 | 63 | 60 | 1 | 1 | 2.1 % |
+
+With row fingerprints, the grid reads and lays out only the changed row.
+The frame costs about as much as a frame with one text. Without them, the
+grid reads and hashes all 60 rows in each frame, but lays out only the row
+that changed. In both cases `Damage` reports one region, the changed row
+(2 % of the grid with the margin), and the renderer draws only the commands
+that touch it. The numbers do not include a renderer: they are the cost of
+the layout and the damage.
+
 ## Where the time goes
 
 Average time of each phase for each frame, in ms, "after" run, busy machine.
