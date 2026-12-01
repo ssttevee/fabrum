@@ -370,7 +370,7 @@ describes the jobs and the Linux container that runs them on a Mac.
 
 ## Known gaps
 
-The full list is in [docs/roadmap.md](docs/roadmap.md#14-known-gaps-and-follow-ups).
+The full list is in [docs/roadmap.md](docs/roadmap.md#13-known-gaps-and-follow-ups).
 These are the main ones:
 
 - **No real-device checks yet** for a real iPhone or Android phone, the macOS

@@ -133,7 +133,7 @@ platform, rich text, long lists, validated platforms and accessibility.
   (`NSAccessibilityElement`). Tab leaves the app at the ends of the focus
   chain.
 - The Linux and Windows bridges: see the "Known gaps" in
-  [docs/roadmap.md](docs/roadmap.md#14-known-gaps-and-follow-ups).
+  [docs/roadmap.md](docs/roadmap.md#13-known-gaps-and-follow-ups).
 
 #### Process
 
