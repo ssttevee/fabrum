@@ -28,4 +28,4 @@ Status values: Planned, In progress, Review, Merged, Blocked.
 | [FW-020](FW-020-windows-ci-tests.md) | Windows desktop tests in CI | FW-011 | Merged |
 | [FW-021](FW-021-appkit-drawn-text-input.md) | Keys and IME for drawn content on AppKit | none | Merged |
 | [FW-022](FW-022-stream-imports.md) | Stream imports | FW-015 | In progress |
-| [FW-023](FW-023-web-inline-text-default.md) | Inline text by default and safe area in the web examples | FW-013 | In progress |
+| [FW-023](FW-023-web-inline-text-default.md) | Inline text by default and safe area in the web examples | FW-013 | Merged |

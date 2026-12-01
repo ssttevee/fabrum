@@ -1,6 +1,6 @@
 # FW-023: Inline text by default and safe area in the web examples
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** FW-013
 - **Branch:** `fw/023-web-inline-text-default`
 
@@ -32,6 +32,7 @@ Give drawn text editors an input method in desktop browsers too, and make the we
 - 2026-12-01: Docs updated (`platforms.md`, `app.md`, `development.md`).
 - 2026-12-01: Review by a Codex child. One finding: an Alt+letter shortcut never reached the module while the mirror had focus. Fixed in part: `mirrorOwnsKey` now gives Alt plus a letter or digit to the module when the key value stays the plain letter (Windows, Linux). Option on a Mac makes another character, so the mirror keeps it as text. A full fix needs the shortcut list of the module in JS.
 - 2026-12-01: Tests: `zig build test`, `zig build test-web-node`, `zig build test-web` pass in Chromium, Firefox and WebKit.
+- 2026-12-01: Merged into `trunk` (a conflict in the Tab handling of `fabrum.js`; the orchestrator kept the FW-014 code, which covers the mirror too). All checks pass, with the new desktop text tests in three engines. Orchestrator answers: a press on empty drawn space keeps the drawn focus for now (follow-up, all platforms); Tab without the mirror already leaves at the chain ends (FW-014).
 
 ## Follow-ups
 
