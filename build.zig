@@ -383,6 +383,7 @@ fn addExamples(b: *std.Build, test_step: *std.Build.Step, mod: *std.Build.Module
         .{ .name = "counter", .source = "examples/counter.zig", .needs_window = true },
         .{ .name = "windows", .source = "examples/windows.zig", .needs_window = true },
         .{ .name = "overlay", .source = "examples/overlay.zig", .needs_window = true },
+        .{ .name = "long-list", .source = "examples/long_list.zig", .needs_window = true },
         .{ .name = "tasks", .source = "examples/tasks.zig" },
         .{ .name = "headless", .source = "examples/headless.zig" },
         .{ .name = "layout-only", .source = "examples/layout_only.zig" },
@@ -623,16 +624,23 @@ fn addBench(b: *std.Build, features: Features, target: std.Build.ResolvedTarget)
     mod.addOptions("fabrum_options", features.options(b));
     features.addSources(b, mod);
     addSegmentation(b, mod, target, optimize);
-    const exe = b.addExecutable(.{
-        .name = "bench-long-list",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("bench/long_list.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "fabrum", .module = mod }},
-        }),
-    });
-    const run = b.addRunArtifact(exe);
-    run.has_side_effects = true;
-    b.step("bench", "Measure the frame cost of long lists (ReleaseFast; add -Dphase_timings=true for phases)").dependOn(&run.step);
+    const step = b.step("bench", "Measure the frame cost of long lists and virtual lists (ReleaseFast; add -Dphase_timings=true for phases)");
+    // one after the other, so that they do not disturb each other's times
+    var previous: ?*std.Build.Step = null;
+    inline for (.{ .{ "bench-long-list", "bench/long_list.zig" }, .{ "bench-virtual-list", "bench/virtual_list.zig" } }) |bench| {
+        const exe = b.addExecutable(.{
+            .name = bench[0],
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(bench[1]),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "fabrum", .module = mod }},
+            }),
+        });
+        const run = b.addRunArtifact(exe);
+        run.has_side_effects = true;
+        if (previous) |p| run.step.dependOn(p);
+        previous = &run.step;
+        step.dependOn(&run.step);
+    }
 }
