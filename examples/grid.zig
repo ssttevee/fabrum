@@ -6,6 +6,9 @@
 //!
 //!     zig build run-grid
 //!
+//! Set `FABRUM_GRID_SNAPSHOT=/path/shot.png` on AppKit to write a picture
+//! of the window after about two seconds and quit.
+//!
 //! The grid reports how many columns and rows fit its box, as a terminal
 //! needs to resize its pty. The app keeps no cells: it makes the cells of a
 //! row when the grid asks for them, and gives a fingerprint for each row,
@@ -59,11 +62,20 @@ pub const Terminal = struct {
         resize: grid.Size,
         focus: bool,
     };
-    pub const Props = struct {};
+    pub const Props = struct {
+        /// A PNG to write on AppKit, for checks without a screen.
+        snapshot: ?[:0]const u8 = null,
+    };
 
-    pub fn update(state: *State, msg: Msg, _: *app.Update(Terminal)) void {
+    pub fn update(state: *State, msg: Msg, ctx: *app.Update(Terminal)) void {
         switch (msg) {
-            .frame => state.ticks += 1,
+            .frame => {
+                state.ticks += 1;
+                if (ctx.props.snapshot) |path| if (state.ticks == 120 and app.platform.kind == .appkit) {
+                    app.platform.appkit.automation.snapshot(path, null) catch |err| std.log.err("snapshot: {t}", .{err});
+                    app.platform.appkit.automation.quit();
+                };
+            },
             .second => {
                 var line: [line_max]u8 = undefined;
                 const text = std.fmt.bufPrint(&line, "{d:0>5} INFO  worker {d} finished a batch in {d} ms", .{ state.log_count, state.log_count % 7, 20 + state.log_count * 37 % 90 }) catch "";
@@ -118,6 +130,11 @@ pub const Terminal = struct {
             });
         }
 
+        /// East Asian wide codepoints, roughly: a real app asks its terminal library.
+        fn isWide(cp: u21) bool {
+            return (cp >= 0x1100 and cp <= 0x115f) or (cp >= 0x2e80 and cp <= 0xa4cf) or (cp >= 0xff00 and cp <= 0xff60);
+        }
+
         fn put(out: []grid.Cell, col: usize, text: []const u8, template: grid.Cell) usize {
             var i = col;
             var it = std.unicode.Utf8View.initUnchecked(text).iterator();
@@ -128,7 +145,7 @@ pub const Terminal = struct {
                 out[i] = cell;
                 i += 1;
                 // wide characters take the next cell too
-                if (cp >= 0x1100 and cp < 0xa000 and i < out.len) {
+                if (isWide(cp) and i < out.len) {
                     out[i - 1].flags.wide = true;
                     out[i] = .{ .bg = template.bg, .flags = .{ .spacer = true } };
                     i += 1;
@@ -259,9 +276,10 @@ const Gui = switch (app.platform.kind) {
 };
 
 pub fn main(init: std.process.Init) !void {
+    const snapshot: ?[:0]const u8 = if (init.environ_map.get("FABRUM_GRID_SNAPSHOT")) |path| try init.gpa.dupeSentinel(u8, path, 0) else null;
     // `run` never returns, so the app lives as long as the process
     const gui = try init.gpa.create(Gui);
-    try gui.init(init.gpa, init.io, .{}, .{ .title = "Grid", .width = 900, .height = 600 }, .{});
+    try gui.init(init.gpa, init.io, .{ .snapshot = snapshot }, .{ .title = "Grid", .width = 900, .height = 600 }, .{});
     gui.run();
 }
 

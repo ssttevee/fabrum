@@ -357,7 +357,9 @@ pub fn layoutRow(
 
         // shapes drawn as rectangles
         if (!cell.flags.invisible and cell.extra.len == 0 and cell.codepoint >= 0x2500 and cell.codepoint <= 0x259f) {
+            const first = decorations.items.len;
             if (try boxShape(arena, &decorations, cell.codepoint, x, cw, ch, resolved.fg, resolved.bg, cell.flags.bold)) {
+                for (decorations.items[first..]) |*fill| fill.rect = bleed(fill.rect, x, cw, ch);
                 if (run_open) {
                     try Flush.flush(arena, &fragments, &text, run_start, run_text_start, run_len_cells, run_style, metrics);
                     run_open = false;
@@ -515,6 +517,27 @@ fn decorate(arena: Allocator, out: *std.ArrayList(rich.Fill), cell: Cell, resolv
     _ = options;
 }
 
+/// How far a shape that reaches the edge of its cell goes past it, so
+/// that neighbors overlap: rectangles that only touch at a fractional
+/// pixel edge leave a visible seam.
+const seam_bleed = 0.5;
+
+fn bleed(rect: Rect, x: f32, cw: f32, ch: f32) Rect {
+    var r = rect;
+    const eps = 0.01;
+    if (r.x <= x + eps) {
+        r.x -= seam_bleed;
+        r.w += seam_bleed;
+    }
+    if (rect.x + rect.w >= x + cw - eps) r.w += seam_bleed;
+    if (rect.y <= eps) {
+        r.y -= seam_bleed;
+        r.h += seam_bleed;
+    }
+    if (rect.y + rect.h >= ch - eps) r.h += seam_bleed;
+    return r;
+}
+
 /// Block elements and box-drawing lines as rectangles. Returns whether
 /// the codepoint was drawn this way.
 fn boxShape(arena: Allocator, out: *std.ArrayList(rich.Fill), cp: u21, x: f32, cw: f32, ch: f32, fg: Color, bg: Color, bold: bool) Allocator.Error!bool {
@@ -583,10 +606,11 @@ fn boxShape(arena: Allocator, out: *std.ArrayList(rich.Fill), cp: u21, x: f32, c
     // each arm reaches past the center, to cover the corner of the other arm
     const half_x = @max(t[arms[1]], t[arms[3]]) / 2;
     const half_y = @max(t[arms[0]], t[arms[2]]) / 2;
-    if (arms[0] != 0) try out.append(arena, .{ .rect = .init(cx - t[arms[0]] / 2, 0, t[arms[0]], cy + half_x), .color = fg });
-    if (arms[2] != 0) try out.append(arena, .{ .rect = .init(cx - t[arms[2]] / 2, cy - half_x, t[arms[2]], ch - cy + half_x), .color = fg });
-    if (arms[3] != 0) try out.append(arena, .{ .rect = .init(x, cy - t[arms[3]] / 2, cw / 2 + half_y, t[arms[3]]), .color = fg });
-    if (arms[1] != 0) try out.append(arena, .{ .rect = .init(cx - half_y, cy - t[arms[1]] / 2, cw / 2 + half_y, t[arms[1]]), .color = fg });
+    const o = seam_bleed;
+    if (arms[0] != 0) try out.append(arena, .{ .rect = .init(cx - t[arms[0]] / 2, 0, t[arms[0]], cy + half_x + o), .color = fg });
+    if (arms[2] != 0) try out.append(arena, .{ .rect = .init(cx - t[arms[2]] / 2, cy - half_x - o, t[arms[2]], ch - cy + half_x + o), .color = fg });
+    if (arms[3] != 0) try out.append(arena, .{ .rect = .init(x, cy - t[arms[3]] / 2, cw / 2 + half_y + o, t[arms[3]]), .color = fg });
+    if (arms[1] != 0) try out.append(arena, .{ .rect = .init(cx - half_y - o, cy - t[arms[1]] / 2, cw / 2 + half_y + o, t[arms[1]]), .color = fg });
     return true;
 }
 
@@ -1003,11 +1027,12 @@ test "block elements and box-drawing lines are rectangles of the cell" {
     cells[2].codepoint = 0x2502; // vertical line
     cells[3].codepoint = 0x253c - 1; // not in the table: left to the font
     const laid = try layoutRow(arena.allocator(), &cells, 0, test_metrics, .{}, .{ .visible = false }, 32, 1);
-    try testing.expectEqual(Rect.init(0, 0, 8, 16), laid.decorations[0].rect);
-    try testing.expectEqual(Rect.init(8, 8, 8, 8), laid.decorations[1].rect);
+    // a shape that reaches the edge of its cell goes half a point past it, so that neighbors overlap
+    try testing.expectEqual(Rect.init(-0.5, -0.5, 9, 17), laid.decorations[0].rect);
+    try testing.expectEqual(Rect.init(7.5, 8, 9, 8.5), laid.decorations[1].rect);
     // the vertical line is centered, in two arms that meet at the middle
-    try testing.expectEqual(8, laid.decorations[2].rect.h);
-    try testing.expectEqual(8, laid.decorations[3].rect.y);
+    try testing.expectEqual(9, laid.decorations[2].rect.h);
+    try testing.expectEqual(7.5, laid.decorations[3].rect.y);
     try testing.expectEqual(1, laid.fragments.len);
 }
 
