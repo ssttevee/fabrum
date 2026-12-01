@@ -507,6 +507,11 @@ pub fn Runtime(comptime config: Config) type {
             return selection_api.selectedText(&self.core, gpa);
         }
 
+        /// Whether some text of the last frame is selected.
+        pub fn hasTextSelection(self: *const Self) bool {
+            return selection_api.hasSelection(&self.core);
+        }
+
         /// Clears the text selection. Returns whether there was one.
         pub fn clearSelection(self: *Self) bool {
             return selection_api.clear(&self.core);
