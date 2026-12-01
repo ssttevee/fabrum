@@ -225,7 +225,7 @@ test("rows outside the view are not in the DOM, and scrolling brings others", as
   scroll.scrollTop = 5000;
   scroll.dispatchEvent(new FakeEvent("scroll", { bubbles: false }));
   t.settle();
-  assert.notEqual(paragraphs(t)[0].textContent, firstBefore + "x");
+  assert.notEqual(paragraphs(t)[0].textContent, firstBefore);
   assert.ok(paragraphs(t).length < 60);
 });
 

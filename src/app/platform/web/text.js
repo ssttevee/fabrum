@@ -255,6 +255,8 @@ function measureRich(ctl, sizeKey, spec, maxWidth, maxHeight) {
   if (!probe) {
     const stub = { handle: 0, idLo: 0, idHi: 0 };
     probe = richTextBuilder({ doc: ctl.doc, emit() {} }, stub, { link: 9 });
+    // the probe is not text of the page: not for a copy, nor a selection
+    probe.el.removeAttribute("data-fabrum-text");
     ctl.richProbe = probe;
     ctl.probeRoot.appendChild(probe.el);
   }

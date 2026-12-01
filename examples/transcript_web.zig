@@ -44,6 +44,8 @@ pub const Transcript = struct {
             .link => |id| {
                 state.link = id;
                 state.links += 1;
+                // the browser tests read the console
+                std.log.info("transcript link {d}", .{id});
             },
         }
     }
