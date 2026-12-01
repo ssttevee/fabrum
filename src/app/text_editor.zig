@@ -769,9 +769,6 @@ pub const TextEditor = struct {
         const text = self.text.items;
         const head = self.selection.head;
         const back = direction == .backward;
-        // The lines are from the last frame. Text that came in since then
-        // (fast typing) has other line breaks: moves by line use no lines.
-        const geometry: ?*const TextGeometry = if (env.geometry) |g| (if (std.mem.eql(u8, g.text, text)) g else null) else null;
         switch (unit) {
             .grapheme => return .{ .offset = if (back) seg.previousGrapheme(text, head) else seg.nextGrapheme(text, head), .affinity = .downstream },
             .word_start => return .{ .offset = if (back) seg.previousWordStart(text, head) else seg.nextWordStart(text, head), .affinity = .downstream },
@@ -782,7 +779,10 @@ pub const TextEditor = struct {
             },
             .document => return .{ .offset = if (back) 0 else text.len, .affinity = .downstream },
             .visual_line_edge => {
-                const g = geometry orelse {
+                // The lines are from the last frame. Text that came in since then (fast
+                // typing) has other line breaks: use the paragraph, not the old lines.
+                const current: ?*const TextGeometry = if (env.geometry) |g| (if (std.mem.eql(u8, g.text, text)) g else null) else null;
+                const g = current orelse {
                     const p = paragraphOf(text, head);
                     return .{ .offset = if (back) p.start else p.end, .affinity = if (back) .downstream else .upstream };
                 };
@@ -791,7 +791,7 @@ pub const TextEditor = struct {
                 return .{ .offset = if (back) line.start else line.end, .affinity = if (back) .downstream else .upstream };
             },
             .visual_line, .page => {
-                const g = geometry orelse {
+                const g = env.geometry orelse {
                     // no lines known: the start or the end
                     return .{ .offset = if (back) 0 else text.len, .affinity = .downstream };
                 };

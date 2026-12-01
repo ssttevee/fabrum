@@ -37,8 +37,8 @@ Make `zig build test-web` pass on the Linux CI runner in Chromium, Firefox and W
     the last frame. Playwright types and presses `End` faster than the
     frames. The lines were of "hell" and the text was "hello", so the caret
     went to byte 4 and the paste landed in the middle. Fix: `moveTarget` in
-    `src/app/text_editor.zig` ignores a geometry whose text differs from the
-    editor text. A unit test covers it. macOS passed by luck of timing.
+    `src/app/text_editor.zig` ignores, for Home and End, a geometry whose
+    text differs from the editor text. A unit test covers it. macOS passed by luck of timing.
   - "copy and paste work through the drawn editor" (desktop text, Chromium):
     the same bug, and the phone example did not log the text of a paste. The
     example logs it now (`examples/phone_web.zig`).
@@ -51,14 +51,22 @@ Make `zig build test-web` pass on the Linux CI runner in Chromium, Firefox and W
   - "a selection across rows..." (WebKit): the test compared the copied
     text (source text of whole rows) with `Selection.toString()`, which are
     two forms. WebKit on Linux also moves the range ends to rows that stay,
-    so the selection grows. The test now checks that the text of the rows
-    that left is not selected.
+    so the selection grows. The test now checks that no removed paragraph is
+    in the selection.
   - "a page with unsaved text asks before it unloads" (flaky in WebKit): the
     test waited 100 ms for a frame. It polls now.
 - Results: Linux container (arm64), 5 of 6 full `zig build test-web` runs
   pass after the last fix; the failed run was a Firefox `page.goto` timeout
   of 30 s in `text_browser_test.mjs` (a browser hang, not a test or code
   fault). macOS (all three engines, Chromium included): pass.
+- Review (Codex, role review) found three points, all accepted:
+  - The stale-geometry check also hit Up, Down and the page keys, which
+    would jump to the document edge after an edit. The check is now only in
+    the Home and End case.
+  - The check compared the whole text for every move. It runs only for Home
+    and End now.
+  - The selection test did not prove its claim. It uses `containsNode` on the
+    removed paragraphs now.
 - Not done: no run on x86_64 Ubuntu 24.04. CI must confirm.
 
 ## Follow-ups
