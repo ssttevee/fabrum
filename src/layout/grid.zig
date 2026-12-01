@@ -139,7 +139,8 @@ pub const SliceSource = struct {
     }
 
     pub fn view(self: *const SliceSource, cursor: Cursor) View {
-        return .init(SliceSource, self, @intCast(self.cells.len / self.cols), self.cols, cursor);
+        const rows: u32 = if (self.cols == 0) 0 else @intCast(self.cells.len / self.cols);
+        return .init(SliceSource, self, rows, self.cols, cursor);
     }
 };
 
@@ -267,7 +268,9 @@ pub fn layoutRow(
 ) Allocator.Error!rich.Laid {
     const cw = metrics.width;
     const ch = metrics.height;
-    const base_style = textStyle(options);
+    var base_style = textStyle(options);
+    // the cache keeps the row after the frame that gave the family string
+    if (base_style.font_family) |family| base_style.font_family = try arena.dupeSentinel(u8, family, 0);
 
     var backgrounds: std.ArrayList(rich.Fill) = .empty;
     var decorations: std.ArrayList(rich.Fill) = .empty;
@@ -1147,4 +1150,17 @@ test "the cursor moving damages the old row and the new row" {
         last = try damage.update(testing.allocator, try commandsOf(arena.allocator(), &ctx), .init(100, 100));
     }
     try testing.expectEqual(2, last.len);
+}
+
+test "a row keeps its own copy of the font family, and an empty slice source has no rows" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const family = try testing.allocator.dupeSentinel(u8, "Some Mono", 0);
+    var cells = rowCells(2, "ab");
+    const laid = try layoutRow(arena.allocator(), &cells, 0, test_metrics, .{ .font_family = family }, .{ .visible = false }, 16, 1);
+    @memset(@constCast(family[0..family.len]), 'x');
+    testing.allocator.free(family);
+    try testing.expectEqualStrings("Some Mono", laid.fragments[0].style.font_family.?);
+    const none: SliceSource = .{ .cells = &.{}, .cols = 0 };
+    try testing.expectEqual(0, none.view(.{}).rows);
 }

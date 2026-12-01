@@ -332,7 +332,9 @@ pub const Focus = struct {
     /// Escape, keys with Control or Command held, modifier keys and the
     /// releases, so the keymap, the shortcuts and the focus keys never take
     /// one. A key's `text` is only a hint: it is not also committed to
-    /// `on_text`, which gets the text of an input method alone.
+    /// `on_text`, which gets the text of an input method alone. A release
+    /// goes to the element that has focus then: an element that loses
+    /// focus (`on_focus`) with a key down should forget that key.
     raw: bool = false,
 };
 

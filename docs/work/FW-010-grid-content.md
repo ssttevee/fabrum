@@ -73,7 +73,14 @@ Draw a cell grid (a terminal screen) on all built-in renderers, with damage by r
   median (60 rows read and hashed, 1 laid out). Added to `docs/performance.md`.
 - 2026-12-01: Merged `trunk` (FW-012, FW-019 and FW-021 work). Conflicts in
   `build.zig` and `docs/examples.md` only; both sides kept.
-REVIEWLOG
+- 2026-12-01: Codex review (gpt-6.1-terra) found three points.
+  - Fixed: the cached row kept the borrowed `font_family` pointer. The row now
+    copies it into its own arena (test added).
+  - Fixed: `SliceSource.view` divided by zero for zero columns. It gives zero rows.
+  - Rejected: a release goes to the raw element that has focus at release time,
+    not to the one that got the press. A terminal app tolerates an unmatched
+    release, and tracking the recipient adds state to the runtime. `Focus.raw`
+    now says that an element that loses focus should forget its held keys.
 
 ## Follow-ups
 
