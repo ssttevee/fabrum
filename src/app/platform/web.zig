@@ -358,6 +358,8 @@ pub fn App(comptime RootComponent: type) type {
         /// negative if none is (the page waits for input), zero if one is
         /// due now.
         pub fn nextFrame(self: *Self) f64 {
+            // a hidden or collapsed host draws nothing: wait for a resize
+            if (self.viewport.x <= 0 or self.viewport.y <= 0) return -1;
             if (self.full_redraw or self.runtime.needsFrame()) return 0;
             const due = self.runtime.nextFrame() orelse return -1;
             const ms: f64 = @as(f64, @floatFromInt(due.nanoseconds)) / std.time.ns_per_ms;
@@ -392,13 +394,16 @@ pub fn App(comptime RootComponent: type) type {
             return pressed;
         }
 
+        /// For a wheel event, the result is whether a scroll container took the
+        /// scroll, so the page keeps its own scroll otherwise.
         fn mouse(self: *Self, event: input.MouseEvent) bool {
-            const taken = self.runtime.mouse(event) catch |err| {
+            const result = self.runtime.mouseResult(event) catch |err| {
                 std.log.err("fabrum: pointer failed: {t}", .{err});
                 return false;
             };
             self.updateCursor();
-            return taken;
+            const scrolling = event.scroll_delta.x != 0 or event.scroll_delta.y != 0;
+            return if (scrolling) result.scrolled else result.handled;
         }
 
         /// The page lost the pointer: a press under way is cancelled.

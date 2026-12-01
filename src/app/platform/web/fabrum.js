@@ -312,11 +312,13 @@ export class Fabrum {
         ctx.strokeRect(x + half, y + half, w - left, h - left);
       }
     } else {
+      // four rectangles that do not overlap, so a translucent color is drawn once
       ctx.fillStyle = color;
+      const middle = Math.max(0, h - top - bottom);
       if (top > 0) ctx.fillRect(x, y, w, top);
       if (bottom > 0) ctx.fillRect(x, y + h - bottom, w, bottom);
-      if (left > 0) ctx.fillRect(x, y, left, h);
-      if (right > 0) ctx.fillRect(x + w - right, y, right, h);
+      if (left > 0) ctx.fillRect(x, y + top, left, middle);
+      if (right > 0) ctx.fillRect(x + w - right, y + top, right, middle);
     }
   }
 
@@ -700,10 +702,11 @@ function attachInput(fabrum, host, size) {
   );
 
   // ---- keyboard ----
+  // Shift-Tab into the host starts on another element, so the direction is read in the capture phase
   let lastShift = false;
+  host.ownerDocument.addEventListener("keydown", (event) => (lastShift = event.shiftKey), true);
   host.addEventListener("keydown", (event) => {
     if (event.isComposing || event.keyCode === 229) return;
-    lastShift = event.shiftKey;
     if (fabrum.key(event.repeat ? 1 : 0, modifiersOf(event), event.key, event.code)) event.preventDefault();
   });
   host.addEventListener("keyup", (event) => {

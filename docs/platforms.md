@@ -751,6 +751,8 @@ script gives it `position: relative` if it is not positioned, and it sets
   of drawn widgets) and an Apple device (macOS editing keys). The script
   reads them once at start.
 
+Letter spacing needs the canvas `letterSpacing` property (not all browsers have it). Without it, the script places each character, which loses kerning and shaping.
+
 Not done yet: input method composition (`isComposing` events are ignored),
 the clipboard, dialogs and file choosers (FW-006), tasks (FW-015) and
 images.

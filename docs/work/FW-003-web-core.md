@@ -65,6 +65,19 @@ Run a fabrum app in the browser: `.web` platform, wasm32 build, JS host, frame l
   - Dark color scheme gives the dark theme and background.
   - Safari.app itself was not driven (no automation permission). The WebKit build is the
     stand-in. Open question for the reviewer: do a manual pass in Safari.app.
+- 2026-12-01: Review by a Codex child (gpt-6.1-terra, high). Fixed:
+  - A zero-size host made `nextFrame` report a frame for ever. It now reports idle until a resize.
+  - A wheel event told the page to block its scroll for any painted element. It now uses
+    `mouseResult().scrolled`.
+  - Shift-Tab into the host focused the first element. The Shift state is now read in the
+    capture phase of the document.
+  - Borders with unequal widths drew corner overlaps twice with a translucent color. The four
+    rectangles no longer overlap.
+  Not fixed, with reason:
+  - Unequal borders ignore corner radii. Quartz does the same; a path with outer and inner
+    shapes is a follow-up.
+  - Letter spacing without the canvas property draws per character. It is a rare fallback; the
+    docs say so.
 
 ## Follow-ups
 
