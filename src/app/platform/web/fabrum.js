@@ -1029,8 +1029,8 @@ function attachInput(fabrum, host, size, isFocusingHost) {
       const forward = !event.shiftKey;
       if (fabrum.focusWraps(forward)) {
         fabrum.blurFocus();
-        exitFocus(host, forward);
-        event.preventDefault();
+        // with no element to go to, the browser's own Tab goes on from here
+        if (exitFocus(host, forward)) event.preventDefault();
         return;
       }
     }

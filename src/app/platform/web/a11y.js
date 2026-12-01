@@ -373,7 +373,11 @@ export class A11yMirror {
     el.addEventListener("click", (event) => {
       if (!(entry.node.actions & (1 << ACTIONS.press))) return;
       // a real click never gets here: the elements take no pointer events
-      if (act(ACTIONS.press)) event.preventDefault();
+      if (act(ACTIONS.press)) {
+        event.preventDefault();
+        // the element that pressed has done it: an element around it does not press too
+        event.stopPropagation();
+      }
     });
     el.addEventListener("focusin", (event) => {
       if (this.syncing || !entry.node.focusable) return;
@@ -412,10 +416,10 @@ export class A11yMirror {
  * Elements inside the host are not asked.
  */
 function tabbable(el) {
+  if (el.disabled || el.hidden) return false;
+  if (el.getAttribute?.("aria-hidden") === "true" || el.getAttribute?.("inert") !== null && el.getAttribute?.("inert") !== undefined) return false;
   const tab = el.getAttribute?.("tabindex");
   if (tab !== null && tab !== undefined && tab !== "") return Number(tab) >= 0;
-  if (el.disabled) return false;
-  if (el.getAttribute?.("aria-hidden") === "true") return false;
   switch (el.tagName) {
     case "BUTTON":
     case "SELECT":
@@ -434,7 +438,8 @@ function tabbable(el) {
  * Gives the keyboard to what is around the host: the next element after
  * it that Tab reaches (or the one before it, for Shift-Tab), as the browser
  * would if the host were one element. If there is none, focus leaves the
- * page's elements. Used when drawn focus is at the end of the Tab order
+ * page's elements and the browser's own Tab goes on. Returns whether focus
+ * moved to an element. Used when drawn focus is at the end of the Tab order
  * (`Runtime.focusWraps`).
  */
 export function exitFocus(host, forward) {
@@ -453,10 +458,12 @@ export function exitFocus(host, forward) {
     }
   };
   walk(doc.body ?? doc.documentElement ?? doc.root);
-  const target = forward ? after[0] : before[before.length - 1];
-  if (target) {
+  // the first element that takes focus: one that does not (it is hidden, or inside
+  // something inert) is passed over
+  const candidates = forward ? after : before.reverse();
+  for (const target of candidates) {
     target.focus();
-    return true;
+    if (doc.activeElement === target) return true;
   }
   doc.activeElement?.blur?.();
   return false;

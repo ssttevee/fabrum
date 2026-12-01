@@ -666,6 +666,27 @@ pub fn build(core: *Core) Allocator.Error!void {
         if (decl.kind == .rich) try links(core, arena, &nodes, index, decl, unit, node.id, node.frame, @intCast(i), owner);
     }
 
+    // focus can be on an element that is inside another one that swallows its
+    // content (the arrows of a stepper): the node that holds it has the focus
+    var any_focused = false;
+    for (nodes.items) |node| any_focused = any_focused or node.focused;
+    if (!any_focused) if (focus) |f| if (f.native == null) {
+        if (core.context.getUnitById(.fromInt(f.unit))) |unit| {
+            var up = unit.parent;
+            var guard: usize = 0;
+            while (up < units.len and guard < units.len) : (guard += 1) {
+                const ancestor = &units[up];
+                if (ancestor.id != 0) if (index.get(ancestor.id)) |at| {
+                    nodes.items[at].focused = true;
+                    nodes.items[at].focusable = true;
+                    break;
+                };
+                if (up == 0) break;
+                up = ancestor.parent;
+            }
+        }
+    };
+
     var tree: Tree = .{ .nodes = nodes.items, .focused = 0, .viewport = core.viewport };
     for (nodes.items) |node| if (node.focused) {
         tree.focused = node.id;

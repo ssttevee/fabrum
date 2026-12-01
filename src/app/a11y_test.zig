@@ -298,3 +298,36 @@ test "a list in a native scroll view has its rows and their texts" {
     try testing.expectEqual(list.id, row.parent);
     try testing.expectEqual(list.native.?, text.owner);
 }
+
+const Stepper = struct {
+    pub const State = struct { value: f64 = 3 };
+    pub const Msg = union(enum) { value: f64 };
+    pub const Props = struct {};
+
+    pub fn update(state: *State, msg: Msg, _: *Update(Stepper)) void {
+        switch (msg) {
+            .value => |v| state.value = v,
+        }
+    }
+
+    pub fn view(ui: *Ui, state: *const State, _: Props) !void {
+        try drawn.stepper(ui, "count", .{ .label = "Count", .value = state.value, .min = 0, .max = 10, .on_change = ui.messages(Stepper).handler(.value) });
+    }
+};
+
+test "a stepper is one node, and its inner arrows hold its focus" {
+    var h: app.testing.Harness(.{}, Stepper) = try .init(.{}, .{ .widgets = .drawn, .theme = .{ .full_keyboard_access = true } });
+    defer h.deinit();
+    try h.frame();
+    const stepper = try h.expectRole(.spin_button, "Count");
+    try testing.expectEqual(3, stepper.value.number.now);
+    // the text and the arrows are inside it, and not nodes
+    try testing.expectEqual(1, h.a11yTree().nodes.len);
+    try h.tab();
+    try testing.expect(h.a11yTree().focused != 0);
+    try testing.expectEqual(stepper.id, h.a11yTree().focused);
+    try h.a11yAction(stepper, .increment, null);
+    try testing.expectEqual(4, h.state().value);
+    try h.a11yAction(try h.expectRole(.spin_button, "Count"), .decrement, null);
+    try testing.expectEqual(3, h.state().value);
+}

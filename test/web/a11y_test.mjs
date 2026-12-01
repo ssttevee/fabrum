@@ -209,6 +209,17 @@ test("changes update an element in place, removals take it out, and order follow
   assert.equal(t.mirror.element(4n).getAttribute("aria-checked"), null);
 });
 
+test("a press on a nested element does not press the element around it", () => {
+  const t = mirrorOnly();
+  t.mirror.apply(batch({ nodes: [{ id: 1n, role: "group", label: "row", actions: 1 }, { id: 2n, parent: 1n, role: "button", label: "inner", actions: 1 }] }));
+  t.mirror.element(2n).dispatchEvent(new FakeEvent("click"));
+  assert.deepEqual(t.calls.map((c) => c[0]), [2n]);
+  // a click on text inside a button presses the button
+  t.mirror.apply(batch({ nodes: [{ id: 3n, parent: 1n, prev: 2n, role: "text", label: "x" }] }));
+  t.mirror.element(3n).dispatchEvent(new FakeEvent("click"));
+  assert.deepEqual(t.calls.map((c) => c[0]), [2n, 1n]);
+});
+
 test("a click on an element is a press action, a disabled or inert one is not", () => {
   const t = mirrorOnly();
   t.mirror.apply(batch({ nodes: [{ id: 0x1_0000_0001n, role: "button", label: "Go", actions: 1 }, { id: 2n, role: "text", label: "x" }] }));
@@ -251,7 +262,15 @@ test("exitFocus gives the keyboard to the page around the host", () => {
   assert.equal(doc.activeElement, after);
   assert.equal(exitFocus(host, false), true);
   assert.equal(doc.activeElement, before);
+  // an element that cannot take focus is passed over
+  const off = doc.createElement("button");
+  off.disabled = true;
+  off.setAttribute("tabindex", "0");
+  doc.body.insertBefore(off, after);
+  assert.equal(exitFocus(host, true), true);
+  assert.equal(doc.activeElement, after, "the disabled button is passed over");
   after.remove();
+  off.remove();
   doc.activeElement = inside;
   assert.equal(exitFocus(host, true), false, "nothing after the host");
   assert.equal(doc.activeElement, null);
