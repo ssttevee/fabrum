@@ -556,6 +556,111 @@ extern fn CGColorSpaceRelease(space: *CGColorSpace) callconv(.c) void;
 extern fn CGBitmapContextCreate(data: ?*anyopaque, width: usize, height: usize, bits_per_component: usize, bytes_per_row: usize, space: *CGColorSpace, info: u32) callconv(.c) ?*CGContext;
 extern fn CGContextRelease(context: *CGContext) callconv(.c) void;
 
+const RichText = fabrum.layout.rich_text.Content(content.Text.Context);
+
+extern fn getenv(name: [*:0]const u8) callconv(.c) ?[*:0]const u8;
+extern fn fopen(path: [*:0]const u8, mode: [*:0]const u8) callconv(.c) ?*anyopaque;
+extern fn fwrite(data: [*]const u8, size: usize, count: usize, file: *anyopaque) callconv(.c) usize;
+extern fn fclose(file: *anyopaque) callconv(.c) c_int;
+
+/// Writes premultiplied RGBA `pixels` over white as a PPM, for a manual look.
+fn writePpm(path: [*:0]const u8, pixels: []const u8, width: usize, height: usize) !void {
+    const file = fopen(path, "wb") orelse return error.WriteFailed;
+    defer _ = fclose(file);
+    var header: [32]u8 = undefined;
+    const head = try std.fmt.bufPrint(&header, "P6\n{d} {d}\n255\n", .{ width, height });
+    _ = fwrite(head.ptr, 1, head.len, file);
+    for (0..width * height) |i| {
+        const p = pixels[i * 4 ..][0..4];
+        const rgb = [3]u8{ p[0] +| (255 - p[3]), p[1] +| (255 - p[3]), p[2] +| (255 - p[3]) };
+        _ = fwrite(&rgb, 1, 3, file);
+    }
+}
+
+test "rich text draws bold, italic, code and a link in one wrapped paragraph" {
+    const gpa = std.testing.allocator;
+    var renderer: Renderer = try .init(gpa);
+    defer renderer.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+
+    const gray: Color = .rgb(225, 225, 230);
+    const link_color = fabrum.layout.rich_text.default_link_style.color.?;
+    const joined = try fabrum.layout.rich_text.join(arena.allocator(), &.{
+        .{ .text = "Rich text wraps across runs: plain, " },
+        .{ .text = "bold", .style = .{ .font_weight = .bold } },
+        .{ .text = ", " },
+        .{ .text = "italic", .style = .{ .italic = true } },
+        .{ .text = ", " },
+        .{ .text = "zig build", .style = .{ .monospace = true, .background = gray } },
+        .{ .text = " and a link to " },
+        .{ .text = "the docs", .link = 1 },
+        .{ .text = ", with " },
+        .{ .text = "strike", .style = .{ .strikethrough = true, .color = .rgb(200, 0, 0) } },
+        .{ .text = "." },
+    });
+    var rich: RichText = .initContext(arena.allocator(), joined.text, joined.runs, .{ .font_size = 15 }, renderer.text_context);
+    const width = 280;
+    const size = try rich.content.measure(.init(width - 20, null));
+    const laid = try rich.layoutAt(width - 20);
+    try std.testing.expect(laid.lines.len >= 3);
+    try std.testing.expectEqual(1, laid.backgrounds.len);
+    try std.testing.expectEqual(2, laid.decorations.len);
+
+    const height: usize = @intFromFloat(@ceil(size.y) + 20);
+    const pixels = try arena.allocator().alloc(u8, width * height * 4);
+    @memset(pixels, 0);
+    const space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB) orelse return error.NoColorSpace;
+    defer CGColorSpaceRelease(space);
+    const cg = CGBitmapContextCreate(pixels.ptr, width, height, 8, width * 4, space, 1) orelse return error.NoContext;
+    defer CGContextRelease(cg);
+    cg.flipCanvas(@floatFromInt(height));
+    const commands = [_]RenderCommand{
+        .{ .bbox = .init(0, 0, width, @floatFromInt(height)), .data = .{ .rectangle = .{ .color = .white, .corner_radius = .{} } } },
+        .{ .bbox = .init(10, 10, width - 20, size.y), .data = .{ .rich_text = laid } },
+    };
+    try fabrum.layout.draw(&renderer, &commands, .cg_context, cg, null);
+
+    var gray_pixels: usize = 0;
+    var link_pixels: usize = 0;
+    var red_pixels: usize = 0;
+    var dark_pixels: usize = 0;
+    for (0..width * height) |i| {
+        const p = pixels[i * 4 ..][0..4];
+        if (p[3] != 255) continue;
+        if (p[0] == gray.r and p[1] == gray.g and p[2] == gray.b) gray_pixels += 1;
+        if (p[0] == link_color.r and p[1] == link_color.g and p[2] == link_color.b) link_pixels += 1;
+        if (p[0] > 180 and p[1] < 60 and p[2] < 60) red_pixels += 1;
+        if (p[0] < 60 and p[1] < 60 and p[2] < 60) dark_pixels += 1;
+    }
+    // the code background is a box, the link's underline and glyphs are
+    // blue, the strike-through is red and the rest is black ink
+    try std.testing.expect(gray_pixels > 200);
+    try std.testing.expect(link_pixels > 30);
+    try std.testing.expect(red_pixels > 10);
+    try std.testing.expect(dark_pixels > 200);
+
+    if (getenv("FABRUM_RICH_TEXT_SNAPSHOT")) |path| try writePpm(path, pixels, width, height);
+}
+
+test "an italic run is drawn in an italic face" {
+    const gpa = std.testing.allocator;
+    var renderer: Renderer = try .init(gpa);
+    defer renderer.deinit();
+    var images: [2][40 * 24 * 4]u8 = undefined;
+    for ([_]bool{ false, true }, &images) |italic, *pixels| {
+        @memset(pixels, 0);
+        const space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB) orelse return error.NoColorSpace;
+        defer CGColorSpaceRelease(space);
+        const cg = CGBitmapContextCreate(pixels, 40, 24, 8, 40 * 4, space, 1) orelse return error.NoContext;
+        defer CGContextRelease(cg);
+        cg.flipCanvas(24);
+        var label = renderer.text("Hlf", .{ .font_size = 18, .italic = italic });
+        try fabrum.layout.draw(&renderer, &.{.{ .bbox = .init(2, 2, 36, 20), .data = .{ .content = &label.content } }}, .cg_context, cg, null);
+    }
+    try std.testing.expect(!std.mem.eql(u8, &images[0], &images[1]));
+}
+
 test "scissors preserve the unrestricted axis and restore nested clips" {
     var renderer: Renderer = try .init(std.testing.allocator);
     defer renderer.deinit();
