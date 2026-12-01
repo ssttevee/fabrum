@@ -1183,6 +1183,12 @@ const ChatList = struct {
 };
 // end-guide-snippet
 
+// docs/guides/virtual-lists.md, "Let the user select and copy text"
+fn rowText(state: *const ChatList.State, index: usize) []const u8 {
+    return state.messages.items[index];
+}
+// end-guide-snippet
+
 // docs/guides/virtual-lists.md, "Test it"
 test "the transcript stays at the end until the user scrolls up" {
     var h: app.testing.Harness(.{}, ChatList) = try .init(.{}, .{ .widgets = .drawn, .viewport = .init(300, 200) });
