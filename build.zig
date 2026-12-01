@@ -244,6 +244,20 @@ pub fn build(b: *std.Build) void {
             drawn_scroll_run.step.dependOn(previous);
             previous = &drawn_scroll_run.step;
             b.step("test-win32-drawn-scroll", "Run Win32 drawn/native canvas wheel bubbling regression (requires a desktop)").dependOn(&drawn_scroll_run.step);
+            const a11y_test = b.addExecutable(.{
+                .name = "native-win32-a11y-tests",
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path("test/native_win32_a11y.zig"),
+                    .target = target,
+                    .optimize = optimize,
+                    .imports = &.{.{ .name = "fabrum", .module = mod }},
+                }),
+                .win32_manifest = b.path("src/app/platform/win32/windows.manifest"),
+            });
+            a11y_test.root_module.addCSourceFiles(.{ .files = &.{"test/win32_a11y_probe.cpp"}, .language = .cpp, .flags = &.{"-std=c++17"} });
+            a11y_test.root_module.linkSystemLibrary("uiautomationcore", .{ .use_pkg_config = .no });
+            b.step("build-win32-a11y", "Compile the UI Automation client test of drawn content without opening windows").dependOn(&a11y_test.step);
+            b.step("test-win32-a11y", "Run the UI Automation client test of drawn content (requires a desktop)").dependOn(&b.addRunArtifact(a11y_test).step);
             const services_test = b.addExecutable(.{
                 .name = "native-win32-services-tests",
                 .root_module = b.createModule(.{

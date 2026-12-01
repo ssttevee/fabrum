@@ -883,8 +883,8 @@ technology can step or set a number), `index` and `count`.
   not nodes. A list takes a `label` option.
 
 The runtime builds the tree after each frame, only while a platform turns it on
-(`Runtime.setAccessibility`). The web platform turns it on at start, and AppKit
-when a client asks. `Runtime.accessibilityTree` gives the nodes in document
+(`Runtime.setAccessibility`). The web platform turns it on at start. AppKit, GTK
+and Win32 turn it on when a client asks. `Runtime.accessibilityTree` gives the nodes in document
 order: for each, an ID, the parent, the role, the label, the value, the
 states, the actions and the frame in window points. A native element is a
 `native` placeholder. `Runtime.accessibilityDiff` gives the nodes that were

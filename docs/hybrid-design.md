@@ -783,7 +783,7 @@ app built this way with `.platform = .none`, as its own package, from the render
   (§21). GTK redraws a changed layer whole (`gtk_widget_queue_draw`).
 - **Hit regions** are rectangles.
 - **Accessibility:** native controls are accessible for free. Drawn content has semantics
-  and a tree (§23). The web and AppKit bridges are done. GTK and Win32 are FW-016.
+  and a tree (§23). The web, AppKit, GTK and Win32 bridges are done.
 - **Measurement with constraints:** labels honour `max_width` (§11); other native views
   still ignore the constraints, as they don't wrap.
 - **Two sources of truth for focus:** fabrum's `focus` and the first responder are kept
@@ -1517,7 +1517,7 @@ input method (the shell sent only Tab, Space and Return), and a wrapping label i
 frame overflowed it. A one-line label already ended with an ellipsis, and the label font
 equals the button font. `fabrum_gtk_damage_layer` stays a whole-layer redraw: a draw of the
 fixture costs about 0.2 ms. Still open: a real IME (Anthy, Pinyin) and a real desktop,
-accessible names for text fields and sliders, and AT-SPI for drawn content (FW-016).
+and accessible names for text fields and sliders.
 
 The separate `zig-fabrum-renderer-quartz` repo can be retired: nothing depends on it any
 more (the Kitchen uses `fabrum.render.Quartz`, which carries its history).
@@ -1707,5 +1707,21 @@ This section gives the decisions.
   elements of a list row have `accessibilityIndex` and a help text of the form "8 of
   100". AppKit has no standard row count attribute for a plain list. A text field made
   by `widgets.textField` keeps the accessibility of its `NSTextField`, with no label.
-  GTK and Win32 are FW-016.
+- **GTK (FW-016).** GTK 4.14 gives the AT-SPI Action interface to widgets only, so each
+  node is a small widget that draws nothing (`FabrumNode`), a child of its parent node
+  or of the base canvas (`FabrumCanvas`). GTK makes the AT-SPI objects. A node has the
+  `fabrum.press`, `fabrum.focus`, `fabrum.increment`, `fabrum.decrement` and
+  `fabrum.scroll-into-view` GActions; text nodes implement `GtkAccessibleText` and
+  numbers `GtkAccessibleRange`. The first query of a client on the canvas turns the tree
+  on. GTK 4.14 has no public call to send a focus change for a custom accessible, so the
+  focused node takes real GTK focus. The place in a set is a description ("3 of 200"),
+  because 4.14 does not export it. Native widgets stay after the canvas in the order.
+- **Win32 (FW-016).** The base canvas answers `WM_GETOBJECT` with a UI Automation fragment
+  root (`win32/a11y.cpp`, C++ COM). A node is a fragment with Invoke, Toggle, Value,
+  RangeValue, SelectionItem, ExpandCollapse and ScrollItem as its role needs. The
+  provider keeps a copy of the tree and asks for COM threading, so calls run on the UI
+  thread. It raises structure, property and focus events from the diff. Native child
+  windows are siblings found through the window hierarchy. There is no Text pattern yet.
+- **Open (FW-016).** Orca, Narrator and Accessibility Insights are not checked by a
+  person yet. The Win32 provider is cross compiled and has not run on Windows.
 

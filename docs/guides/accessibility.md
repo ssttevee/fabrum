@@ -68,11 +68,17 @@ On macOS, start VoiceOver (Command-F5). Press Control-Option-Right to move to
 each element. Check that it says the role and the name, and that
 Control-Option-Space presses a button. On the web, do the same in Safari.
 
+On Linux, start Orca (`orca`). On Windows, start Narrator (Windows key,
+Control, Enter) and Accessibility Insights for Windows.
+
 ## What each platform does
 
 - The web platform keeps a hidden DOM mirror of the tree (`web/a11y.js`).
 - AppKit gives `NSAccessibilityElement` objects to the host view.
-- GTK and Windows do not have a bridge yet.
+- GTK makes a small widget for each node, so Orca and other AT-SPI clients see
+  them (`gtk/shell.c`).
+- Windows keeps a UI Automation fragment for each node, so Narrator and
+  Accessibility Insights see them (`win32/a11y.cpp`).
 
 See [Accessibility](../app.md#accessibility) in the app reference and
 section 23 of [the design record](../hybrid-design.md).
