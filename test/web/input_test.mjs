@@ -303,7 +303,8 @@ test("the safe area and the visual viewport", () => {
   const doc = new FakeDocument();
   const host = doc.createElement("div");
   doc.body.append(host);
-  host.style.height = "";
+  // the host fills the window
+  host.style.height = "800px";
   host.style.transform = "";
   const listeners = new Map();
   const vv = { height: 800, offsetTop: 0, scale: 1, addEventListener: (t, f) => listeners.set(t, f), removeEventListener: () => {} };
@@ -328,7 +329,7 @@ test("the safe area and the visual viewport", () => {
   // a pinch zoom is not a keyboard
   vv.scale = 2;
   listeners.get("resize")();
-  assert.equal(host.style.height, "");
+  assert.equal(host.style.height, "800px");
   assert.equal(watch.inset, 0);
   vv.scale = 1;
   // iOS pans the visual viewport over the page
@@ -341,12 +342,79 @@ test("the safe area and the visual viewport", () => {
   vv.height = 800;
   vv.offsetTop = 0;
   listeners.get("resize")();
-  assert.equal(host.style.height, "");
+  assert.equal(host.style.height, "800px");
   assert.equal(host.style.transform, "");
   assert.deepEqual(calls.pop(), [47, 0, 34, 0]);
   // a small difference is the toolbar of the browser
   vv.height = 760;
   listeners.get("resize")();
-  assert.equal(host.style.height, "");
+  assert.equal(host.style.height, "800px");
   watch.dispose();
+});
+
+test("a host inside a page keeps its size and place when the keyboard shows", () => {
+  const doc = new FakeDocument();
+  const host = doc.createElement("div");
+  doc.body.append(host);
+  host.style.top = "100px";
+  host.style.height = "300px";
+  host.style.transform = "scale(1)";
+  const listeners = new Map();
+  const vv = { height: 800, offsetTop: 0, scale: 1, addEventListener: (t, f) => listeners.set(t, f), removeEventListener: () => {} };
+  const win = {
+    innerHeight: 800,
+    visualViewport: vv,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    getComputedStyle: () => ({ paddingTop: "0px", paddingRight: "0px", paddingBottom: "0px", paddingLeft: "0px" }),
+  };
+  watchViewport({ fabrum: { setSafeArea: () => {} }, host, win });
+  vv.height = 400;
+  listeners.get("resize")();
+  assert.equal(host.style.height, "300px");
+  assert.equal(host.style.transform, "scale(1)");
+});
+
+test("a transform of a full window host stays when the page pans", () => {
+  const doc = new FakeDocument();
+  const host = doc.createElement("div");
+  doc.body.append(host);
+  host.style.height = "800px";
+  host.style.transform = "scale(1)";
+  const listeners = new Map();
+  const vv = { height: 800, offsetTop: 0, scale: 1, addEventListener: (t, f) => listeners.set(t, f), removeEventListener: () => {} };
+  const win = {
+    innerHeight: 800,
+    visualViewport: vv,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    getComputedStyle: () => ({ paddingTop: "0px", paddingRight: "0px", paddingBottom: "0px", paddingLeft: "0px" }),
+  };
+  watchViewport({ fabrum: { setSafeArea: () => {} }, host, win });
+  vv.height = 450;
+  vv.offsetTop = 40;
+  listeners.get("scroll")();
+  assert.equal(host.style.transform, "scale(1) translateY(40px)");
+  vv.height = 800;
+  vv.offsetTop = 0;
+  listeners.get("resize")();
+  assert.equal(host.style.transform, "scale(1)");
+  assert.equal(host.style.height, "800px");
+});
+
+test("a composition does not carry over to another editor", () => {
+  const t = setup();
+  t.frame({ id: 1, text: "ab", anchor: 2 });
+  const m = t.input.mirror;
+  t.fire("compositionstart");
+  m.userEdit("abn");
+  t.fire("compositionupdate", { data: "n" });
+  t.edits();
+  // a tap on another editor: the old composition ends without a commit
+  t.frame({ id: 2, text: "xyz", anchor: 3 });
+  assert.deepEqual(t.edits(), [["preedit", 0xffffffff, 0xffffffff, ""]]);
+  assert.equal(t.input.composing, false);
+  assert.equal(t.input.mirror.value, "xyz");
+  t.fire("compositionend", { data: "n" });
+  assert.deepEqual(t.edits(), []);
 });

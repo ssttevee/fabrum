@@ -1481,8 +1481,10 @@ content by them, as `examples/phone_web.zig` does.
 The page follows `visualViewport` (`resize` and `scroll`). When the keyboard
 covers more than 80 points of the layout viewport, the host element gets the
 height of the visible part, so the runtime lays out in the part that the
-keyboard leaves. The host should be positioned (`position: fixed` with
-`inset: 0`, as the examples have). On iOS, where the visual viewport pans over the
+keyboard leaves. This is for a host that fills the window down to its bottom
+edge and is positioned (`position: fixed` with `inset: 0`, as the examples
+have). A host inside a page keeps its size: the page can follow
+`visualViewport` itself. On iOS, where the visual viewport pans over the
 page, the host also moves by `offsetTop`. Pinch zoom is not a keyboard: the
 page ignores the visual viewport while its scale is not 1. The bottom inset
 is zero while the keyboard shows, because the keyboard covers the home

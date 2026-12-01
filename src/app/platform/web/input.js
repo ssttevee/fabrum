@@ -241,6 +241,11 @@ export class InlineText {
       return;
     }
     const changedEditor = !this.client || this.client.id !== client.id;
+    // a composition belongs to the editor that began it: end it before another editor shows
+    if (changedEditor && this.composing) {
+      this.endComposition(false);
+      if (this.mirror) this.mirror.blur?.();
+    }
     this.client = client;
     if (changedEditor) {
       this.released = this.released === client.id ? client.id : null;
@@ -460,6 +465,9 @@ export function watchViewport({ fabrum, host, win = host.ownerDocument.defaultVi
   const original = { height: host.style.height, transform: host.style.transform };
   let keyboard = false;
   let inset = 0;
+  // only a host that fills the window to its bottom edge follows the keyboard: one inside
+  // a page keeps its own size (the page can use `visualViewport` itself)
+  let fills = true;
 
   const number = (v) => {
     const n = parseFloat(v);
@@ -475,11 +483,15 @@ export function watchViewport({ fabrum, host, win = host.ownerDocument.defaultVi
       covered = Math.max(0, layoutHeight - vv.height - vv.offsetTop);
       top = vv.offsetTop;
     }
+    if (!keyboard) {
+      const rect = host.getBoundingClientRect();
+      fills = rect.top <= 2 && rect.bottom >= win.innerHeight - 2;
+    }
     // a small difference is a toolbar of the browser, not a keyboard
-    const shown = covered > 80 || (covered > 0 && top > 0);
+    const shown = fills && (covered > 80 || (covered > 0 && top > 0));
     if (shown) {
       host.style.height = `${Math.max(0, win.visualViewport.height)}px`;
-      host.style.transform = top > 0 ? `translateY(${top}px)` : original.transform;
+      host.style.transform = top > 0 ? `${original.transform ? `${original.transform} ` : ""}translateY(${top}px)` : original.transform;
     } else if (keyboard) {
       host.style.height = original.height;
       host.style.transform = original.transform;
