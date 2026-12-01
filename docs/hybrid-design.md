@@ -782,9 +782,8 @@ app built this way with `.platform = .none`, as its own package, from the render
 - **Redraws:** a present redraws only the canvas layers that changed, and only where
   (§21). GTK redraws a changed layer whole (`gtk_widget_queue_draw`).
 - **Hit regions** are rectangles.
-- **Accessibility:** native controls are accessible for free. Drawn content needs the
-  canvas to expose `NSAccessibilityElement` children from fabrum's element IDs (§13 of
-  the old design). The mixed tree's order must follow fabrum's paint order.
+- **Accessibility:** native controls are accessible for free. Drawn content has semantics
+  and a tree (§23). The web and AppKit bridges are done. GTK and Win32 are FW-016.
 - **Measurement with constraints:** labels honour `max_width` (§11); other native views
   still ignore the constraints, as they don't wrap.
 - **Two sources of truth for focus:** fabrum's `focus` and the first responder are kept
@@ -1604,8 +1603,7 @@ elements. The module and the page script share one wire format
   does not let the host's own `focus` handler move focus again. `focus(.none)` blurs the
   active control. Tab and Shift-Tab in a control call `Runtime.focusMove`, except at the ends of the chain
   (`Runtime.focusWraps`, false in a modal scope): there the browser moves focus on, so the
-  keyboard can leave the app. Tab from a drawn element still wraps until FW-014 sets the
-  policy.
+  keyboard can leave the app. Tab from a drawn element follows the same policy (§23).
 - **Theme (§8).** The script reads CSS system colors (`Canvas`, `CanvasText`, `AccentColor`,
   `Field`) through a hidden probe, and the metrics through a probe button. The runtime reads
   the theme each frame, so a change of `prefers-color-scheme` needs only a cache reset
@@ -1615,3 +1613,71 @@ elements. The module and the page script share one wire format
   `scrollTop`. The browser reports the new offset as a scroll event.
 - **Limits.** Menu items, alerts and catalogue widgets have a handle and no element (FW-006).
   The measure of a control runs before web fonts load.
+
+## 23. Accessibility of drawn content (FW-014)
+
+Native controls are accessible through their toolkit. DOM controls on the web are
+accessible through the browser. Drawn content has no object that assistive technology can
+see. fabrum gives each drawn element semantics, builds a tree from them, and gives the
+tree to the platform. `docs/app.md` ("Accessibility") shows how a view declares semantics.
+This section gives the decisions.
+
+- **Semantics are in the declaration.** `Ui.Container.a11y` is an `a11y.Semantics`: a
+  role, a label, a value (text, or a number with its range), states and a handler for
+  number changes. `Ui.textAs` and `RichTextOptions.a11y` set the semantics of a text. A
+  container with `on_click` and no `a11y` is a button. Drawn widgets set their own.
+- **The tree is platform-neutral** (`src/app/a11y.zig`). While `Runtime.setAccessibility`
+  is on, each `Ui` call records a declaration in the frame arena. After the layout,
+  `a11y.build` makes the nodes in document order, with frames in window points. A
+  scroll container clips the frame of the nodes in it. A container without semantics has
+  no node. A native element is a `native` placeholder, so that a platform can put the
+  native object in its place. A node has `owner`: the nearest native element that holds
+  it, so a platform can find the view in which a drawn row lives.
+- **Identity.** A keyed element uses its layout ID. A text, a rich text without a key and
+  an anonymous container get an ID made from the ID of the parent node and their place
+  among its children. A link of rich text gets an ID made from its paragraph and its link
+  ID. IDs are stable while the view keeps the same structure.
+- **The diff.** `build` keeps the last tree in a second arena and compares node by node.
+  `Diff` has the indexes of added and changed nodes and the IDs of removed ones. A node
+  that moved (a different `prev` sibling or parent) or changed its frame is changed.
+  The platform reads the tree and the diff after each frame (a pull model). There is
+  no vtable on `native.Backend`, because the tree has nothing to do with native
+  elements, and a `none` host can read it too.
+- **Cost.** A frame with the tree off does nothing more than a flag test in each `Ui`
+  call. With the tree on, the cost follows the declared nodes, not the list count
+  (`docs/performance.md`). The platform decides when to turn it on: the web does at
+  start, AppKit when a client asks.
+- **Virtual lists.** The list node has the row count. Only the declared rows are nodes.
+  Each row has its index and the count. A list in a native scroll view is a placeholder
+  with the role `list`.
+- **Actions** go back through `Runtime.accessibilityAction`. A press queues the element's
+  `on_click`, or the `on_link` of a link with the link ID. Increment, decrement and set
+  value call the handler of the number, with the value clamped to the range. Focus
+  uses the focus chain, and scroll into view uses `Core.scrollBoxIntoView`. Messages
+  are queued as for a click, so `update` cannot tell a click from a press. A disabled
+  node refuses all actions but scroll into view.
+- **Focus.** `Tree.focused` is the node of the drawn focus (or the placeholder of the
+  native focus). A platform gives its focus to the node when it changes
+  (`Diff.focus_changed`), and a platform focus request calls the `focus` action.
+- **Web.** `web/a11y.js` keeps a DOM mirror in the host: visually hidden elements
+  (transparent, not `display:none`), nested as the tree, at the frames of the nodes, with
+  ARIA roles and states. A focusable node has a `tabindex="-1"` element that gets DOM
+  focus when the drawn focus moves. A click on a mirror element is a press. A native
+  placeholder `aria-owns` the DOM control. `isDomOwned(id)` marks the units that the page
+  shows as DOM (rich text, after FW-012), and the mirror makes no element for them. Tab
+  at the end of the Tab order leaves the app (`Runtime.focusWraps`), to the next element
+  of the page that Tab reaches, and drawn focus is cleared.
+- **AppKit.** `FabrumAXElement` is an `NSAccessibilityElement` kept by node ID, so VoiceOver
+  sees one object while the node lives. The host view and the document view of each native
+  scroll view return the elements of their level from `accessibilityChildren`, with the
+  native view where the tree has its placeholder. The host view also answers
+  `accessibilityHitTest:` and `accessibilityFocusedUIElement:`. The shell posts
+  `AXLayoutChanged` when nodes come or go, `AXValueChanged` for a changed node and
+  `AXFocusedUIElementChanged` for focus. The first accessibility query from a client turns
+  the tree on, and the window is built again with it on the next frame.
+- **Open.** VoiceOver is not checked by a person yet (see the work item log). The
+  elements of a list row have `accessibilityIndex` and a help text of the form "8 of
+  100". AppKit has no standard row count attribute for a plain list. A text field made
+  by `widgets.textField` keeps the accessibility of its `NSTextField`, with no label.
+  GTK and Win32 are FW-016.
+
