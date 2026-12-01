@@ -256,6 +256,8 @@ pub const inline_size = message.inline_size;
 pub const inline_align = message.inline_align;
 pub const Update = message.Update;
 pub const Task = @import("app/task.zig").Task;
+/// The answer of an async import: see `Update.runImport`.
+pub const ImportReply = @import("app/task.zig").Reply;
 pub const Poster = message.Poster;
 
 pub const Ui = ui.Ui;
@@ -306,6 +308,7 @@ test {
     _ = @import("app/platform/web/wire.zig");
     _ = @import("app/hybrid_test.zig");
     _ = @import("app/list_test.zig");
+    _ = @import("app/import_test.zig");
     _ = @import("app/host_test.zig");
     _ = @import("app/input_test.zig");
     _ = @import("app/rich_text_test.zig");

@@ -164,11 +164,100 @@ pub const Record = struct {
     started: bool = false,
     reclaimed: bool = false,
     function: component.TypeTag,
+    /// Set for an async import: there is no thread, and the back end answers.
+    import: ?ImportHooks = null,
     run: *const fn (*Record) void,
     launch: *const fn (*Record) anyerror!void,
     destroy: *const fn (*Record) void,
     complete: *const fn (*Record, component.TypeTag, *const anyopaque) anyerror!void,
 };
+
+/// The answer of an async import: the bytes of a good result, or the
+/// message of a failure. Both slices borrow the task arena until the
+/// message is delivered; an update copies what it keeps.
+pub const Reply = union(enum) {
+    ok: []const u8,
+    failed: []const u8,
+};
+
+/// Whoever performs async imports outside the runtime's threads: on the web,
+/// the page script. A back end must not call into the runtime from inside
+/// `start` or `cancel`. It answers later, with `Manager.completeImport`. It
+/// posts nothing for an import that was canceled.
+pub const ImportBackend = struct {
+    ptr: ?*anyopaque = null,
+    vtable: *const VTable,
+
+    pub const VTable = struct {
+        /// Starts the import with `id`. `name` and `arg` are only valid during the call.
+        start: *const fn (ptr: ?*anyopaque, id: u64, name: []const u8, arg: []const u8) anyerror!void,
+        /// Drops the import with `id`.
+        cancel: *const fn (ptr: ?*anyopaque, id: u64) void,
+    };
+};
+
+const ImportHooks = struct {
+    finish: *const fn (*Record, Reply) anyerror!void,
+    abort: *const fn (*Record) void,
+};
+
+/// The task function that runs an import operation on a thread.
+fn NativeImport(comptime Op: type) type {
+    return struct {
+        fn run(task: *Task, arg: []const u8) Reply {
+            if (comptime @hasDecl(Op, "run")) return Op.run(task, arg);
+            return .{ .failed = "this platform has no implementation of the import" };
+        }
+    };
+}
+
+fn ImportWrapper(comptime Op: type) type {
+    return struct {
+        record: Record,
+        arg: []const u8,
+        handler: message.Handler(Reply),
+        const Self = @This();
+
+        fn launch(record: *Record) !void {
+            const self: *Self = @fieldParentPtr("record", record);
+            try record.core.imports.?.vtable.start(record.core.imports.?.ptr, record.id, Op.name, self.arg);
+            record.started = true;
+        }
+
+        /// The harness starts queued imports here.
+        fn run(record: *Record) void {
+            launch(record) catch |err| {
+                std.log.err("app task: import {s} did not start: {t}", .{ Op.name, err });
+                record.started = true;
+                finish(record, .{ .failed = "the import did not start" }) catch {};
+            };
+        }
+
+        fn finish(record: *Record, reply: Reply) !void {
+            const self: *Self = @fieldParentPtr("record", record);
+            defer {
+                record.done.store(true, .release);
+                if (record.core.platform) |p| p.requestFrame();
+            }
+            const stored = (try copy(record.arena.allocator(), reply)).value;
+            var task: Task = .{ .io = record.core.io, .gpa = record.arena.allocator(), .record = record };
+            try task.post(self.handler, stored);
+        }
+
+        fn abort(record: *Record) void {
+            record.core.imports.?.vtable.cancel(record.core.imports.?.ptr, record.id);
+        }
+
+        fn complete(_: *Record, _: component.TypeTag, _: *const anyopaque) !void {
+            return error.TaskResultTypeMismatch;
+        }
+
+        fn destroy(record: *Record) void {
+            record.arena.deinit();
+            record.core.gpa.destroy(@as(*Self, @fieldParentPtr("record", record)));
+        }
+    };
+}
 
 pub const Manager = struct {
     records: std.ArrayList(*Record) = .empty,
@@ -181,17 +270,7 @@ pub const Manager = struct {
         self.mutex.lockUncancelable(core.io);
         defer self.mutex.unlock(core.io);
         if (key) |k| {
-            for (self.records.items) |record| {
-                if (record.owner == owner and record.key == k and !record.canceled.load(.acquire)) {
-                    if (declared) {
-                        if (!record.declared or record.seen) return error.DuplicateTaskKey;
-                        if (record.function != component.typeTag(Wrapper(function, @TypeOf(handler)))) return error.TaskFunctionChanged;
-                        record.seen = true;
-                        if (record.restart == restart) return;
-                    }
-                }
-            }
-            try self.cancelKey(core, owner, k);
+            if (try self.reuse(core, owner, k, declared, restart, component.typeTag(Wrapper(function, @TypeOf(handler))))) return;
         }
         const W = Wrapper(function, @TypeOf(handler));
         if (@typeInfo(@TypeOf(args)).@"struct".field_names.len + 1 != @typeInfo(W.Args).@"struct".field_names.len)
@@ -227,6 +306,77 @@ pub const Manager = struct {
         self.records.appendAssumeCapacity(&stored.record);
     }
 
+    /// Checks the tasks with this key. Returns true if a declared task is
+    /// still right and nothing starts. Cancels the others.
+    fn reuse(self: *Manager, core: *Core, owner: component.InstanceId, key: u64, declared: bool, restart: u64, tag: component.TypeTag) !bool {
+        for (self.records.items) |record| {
+            if (record.owner == owner and record.key == key and !record.canceled.load(.acquire)) {
+                if (declared) {
+                    if (!record.declared or record.seen) return error.DuplicateTaskKey;
+                    if (record.function != tag) return error.TaskFunctionChanged;
+                    record.seen = true;
+                    if (record.restart == restart) return true;
+                }
+            }
+        }
+        try self.cancelKey(core, owner, key);
+        return false;
+    }
+
+    /// Starts an async import: see `Update.runImport`. With no back end in
+    /// the core, the operation's own function runs on a task thread.
+    pub fn startImport(self: *Manager, core: *Core, owner: component.InstanceId, key: ?u64, declared: bool, restart: u64, comptime Op: type, arg: []const u8, handler: message.Handler(Reply)) !void {
+        if (core.imports == null) {
+            return self.start(core, owner, key, declared, restart, NativeImport(Op).run, .{arg}, handler);
+        }
+        self.mutex.lockUncancelable(core.io);
+        defer self.mutex.unlock(core.io);
+        const W = ImportWrapper(Op);
+        if (key) |k| {
+            if (try self.reuse(core, owner, k, declared, restart, component.typeTag(W))) return;
+        }
+        self.next_id = try std.math.add(u64, self.next_id, 1);
+        const stored = try core.gpa.create(W);
+        stored.* = .{
+            .record = .{
+                .core = core,
+                .id = self.next_id,
+                .owner = owner,
+                .key = key,
+                .declared = declared,
+                .restart = restart,
+                .arena = .init(core.gpa),
+                .function = component.typeTag(W),
+                .import = .{ .finish = W.finish, .abort = W.abort },
+                .run = W.run,
+                .launch = W.launch,
+                .destroy = W.destroy,
+                .complete = W.complete,
+            },
+            .arg = &.{},
+            .handler = handler,
+        };
+        errdefer W.destroy(&stored.record);
+        stored.arg = (try copy(stored.record.arena.allocator(), arg)).value;
+        try self.records.ensureUnusedCapacity(core.gpa, 1);
+        if (!self.queued and !declared and !self.blocked(&stored.record)) try W.launch(&stored.record);
+        self.records.appendAssumeCapacity(&stored.record);
+    }
+
+    /// The back end's answer for the import with this ID. Unknown, canceled
+    /// and finished imports are ignored. The reply is copied before this returns.
+    pub fn completeImport(self: *Manager, core: *Core, id: u64, reply: Reply) void {
+        self.mutex.lockUncancelable(core.io);
+        defer self.mutex.unlock(core.io);
+        for (self.records.items) |record| {
+            if (record.id != id) continue;
+            const hooks = record.import orelse return;
+            if (record.canceled.load(.acquire) or record.done.load(.acquire) or !record.started) return;
+            hooks.finish(record, reply) catch |err| std.log.err("app task: dropped import result: {t}", .{err});
+            return;
+        }
+    }
+
     pub fn cancel(self: *Manager, core: *Core, owner: component.InstanceId, key: u64) !void {
         self.mutex.lockUncancelable(core.io);
         defer self.mutex.unlock(core.io);
@@ -242,6 +392,13 @@ pub const Manager = struct {
     fn cancelRecord(self: *Manager, core: *Core, record: *Record) !void {
         _ = self;
         record.canceled.store(true, .release);
+        if (record.import) |hooks| {
+            // no thread: the back end drops the work, and nothing is posted
+            if (record.started and !record.done.load(.acquire)) hooks.abort(record);
+            record.done.store(true, .release);
+            if (core.platform) |p| p.requestFrame();
+            return;
+        }
         if (!record.started) record.done.store(true, .release);
         if (record.started and !record.done.load(.acquire) and !record.reaping) {
             // Group.cancel waits: only this worker performs that wait.
@@ -309,6 +466,10 @@ pub const Manager = struct {
 
     pub fn deinit(self: *Manager, core: *Core) void {
         for (self.records.items) |record| record.canceled.store(true, .release);
+        for (self.records.items) |record| if (record.import) |hooks| {
+            if (record.started and !record.done.load(.acquire)) hooks.abort(record);
+            record.done.store(true, .release);
+        };
         for (self.records.items) |record| record.reaper.await(core.io) catch {};
         for (self.records.items) |record| record.group.cancel(core.io);
         // Messages must be discarded before destroying their task arenas.

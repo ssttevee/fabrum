@@ -105,6 +105,16 @@ pub const Ui = struct {
         try self.core.tasks.start(self.core, self.scope, component.elementKey(self.scope, key), true, restart, function, args, handler);
     }
 
+    /// `task` for an async import (`Update.runImport`): declared once per key
+    /// and restart value, with the same rules.
+    pub fn taskImport(self: *Ui, key: anytype, options: anytype, comptime Op: type, arg: []const u8, handler: message.Handler(@import("task.zig").Reply)) !void {
+        inline for (@typeInfo(@TypeOf(options)).@"struct".field_names) |name| {
+            if (!comptime std.mem.eql(u8, name, "restart")) @compileError("ui.taskImport: unknown option " ++ name);
+        }
+        const restart = if (@hasField(@TypeOf(options), "restart")) component.elementKey(0, options.restart) else component.elementKey(0, {});
+        try self.core.tasks.startImport(self.core, self.scope, component.elementKey(self.scope, key), true, restart, Op, arg, handler);
+    }
+
     /// The frame arena. Everything allocated from it is freed at the
     /// start of the next frame.
     pub fn arena(self: *const Ui) Allocator {

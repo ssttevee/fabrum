@@ -191,6 +191,9 @@ pub fn Runtime(comptime config: Config) type {
             text_context: ?Text.Context = null,
             /// Notified when messages are posted.
             platform: ?Platform = null,
+            /// Who performs async imports (`Update.runImport`). Without one,
+            /// the operation's own function runs on a task thread.
+            imports: ?@import("task.zig").ImportBackend = null,
             /// Values seen by every component, such as services, as in
             /// `.provide = &.{ .of(&services), .of(&icons) }`. The values
             /// must outlive the runtime; the slice is copied.
@@ -269,6 +272,7 @@ pub fn Runtime(comptime config: Config) type {
                     .watchdog_ms = options.watchdog_ms,
                     .timings = if (phase_timings_enabled) .{ .enabled = options.measure_phases } else {},
                     .platform = options.platform,
+                    .imports = options.imports,
                     .arena = .init(gpa),
                     .context = try .init(gpa, options.context),
                     .make_text = makeText,
@@ -755,6 +759,8 @@ test "view watchdog excludes a slow child from every ancestor" {
 /// handlers don't either.
 pub const Core = struct {
     tasks: @import("task.zig").Manager = .{},
+    /// The back end of async imports; null runs them on task threads.
+    imports: ?@import("task.zig").ImportBackend = null,
     watchdog_ms: ?u32 = 16,
     timings: if (phase_timings_enabled) PhaseTimings else void = if (phase_timings_enabled) .{} else {},
     view_watch: ?*ViewWatch = null,
