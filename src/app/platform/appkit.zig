@@ -249,6 +249,7 @@ pub const Backend = struct {
     fn kindOf(spec: *const native.Spec) error{NativeCreateFailed}!Kind {
         return switch (spec.*) {
             .extension => |e| if (e.class == &widgets.level_indicator_class) .level_indicator else error.NativeCreateFailed,
+            .rich_text => error.NativeCreateFailed,
             // the common kinds share their names with shell.m's
             inline else => |_, tag| @field(Kind, @tagName(tag)),
         };
@@ -354,6 +355,8 @@ pub const Backend = struct {
                 for (a.buttons) |button| fabrum_appkit_add_button(made, button.ptr, button.len);
             },
             .scroll_view => |v| fabrum_appkit_set_scroll_axes(made, v.horizontal, v.vertical),
+            // the platform's text is for backends that ask for it (`dom_text`)
+            .rich_text => {},
             .extension => |e| {
                 const level = native.ExtensionClass.propsOf(widgets.LevelIndicator, e);
                 fabrum_appkit_set_range(made, level.min, level.max);

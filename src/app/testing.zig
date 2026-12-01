@@ -66,6 +66,9 @@ pub const Widgets = enum {
     /// As native widgets, in a fake tree (`Harness.tree`) that tests drive
     /// with `clickNative`, `typeText` and the like.
     native,
+    /// Native, and rich text too is the platform's own text
+    /// (`Spec.rich_text`), as on the web.
+    native_dom_text,
     /// Drawn by fabrum, as on the `none` platform, and clicked like any
     /// drawn element.
     drawn,
@@ -148,6 +151,7 @@ pub fn Harness(comptime config: Config, comptime Root: type) type {
                     .context = options.context,
                     .native = switch (options.widgets) {
                         .native => tree.backend(),
+                        .native_dom_text => tree.domTextBackend(),
                         .drawn => null,
                     },
                     .theme = options.theme,
