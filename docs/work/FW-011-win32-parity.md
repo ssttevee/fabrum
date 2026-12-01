@@ -59,6 +59,12 @@ Bring Win32 to parity with AppKit and GTK: per-monitor DPI, IME and the widget s
   (`CreateTextFormat` with the italic style) and the measure and ascent code. I
   found no clear bug. It matches the Cairo path. I added a test that draws a
   fragment, a background and a decoration. It has not run on Windows.
+- 2026-12-01: Code review (Codex child). Two findings, both fixed. (1) Focus
+  went to the clear button of a search field, because `focusHwnd` used the
+  first part of every compound control. (2) The clear button could go stale
+  after an IME commit or `EM_REPLACESEL`. It now updates on `EN_CHANGE`. The
+  review found nothing in the switch, spinner, DPI, `IMR_QUERYCHARPOSITION`
+  and test code. No finding was rejected.
 - 2026-12-01: Checks run here: `zig build build-win32-*` for every step with
   `-Dtarget=x86_64-windows` (all compile), and `zig build test` on the host.
   The new desktop test and the Direct2D test have not run: no Windows machine.

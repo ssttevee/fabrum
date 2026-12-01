@@ -466,6 +466,8 @@ fn windowProc(hwnd: c.HWND, msg: c.UINT, wp: c.WPARAM, lp: c.LPARAM) callconv(.w
                         else => emit(o, .activate, 0),
                     }
                 } else if (code == c.EN_CHANGE) {
+                    // Every text change reaches here, also by IME and EM_REPLACESEL.
+                    if (o.kind == .search_field) updateClear(o);
                     if (o.kind != .label and !o.writing and !o.composing) textEvent(o);
                 } else if (code == c.CBN_SELCHANGE) emit(o, .select, @floatFromInt(send(child, c.CB_GETCURSEL, 0, 0)));
             };
@@ -2367,7 +2369,8 @@ fn replaceString(target: *[]const u8, value: []const u8) void {
     target.* = owned;
 }
 fn focusHwnd(o: *Control) c.HWND {
-    if (o.parts.items.len > 0) {
+    // The part of a search field is its clear button. Focus belongs to the edit.
+    if (o.parts.items.len > 0 and o.kind != .search_field) {
         const index: usize = if (o.kind == .radio_group and o.selection >= 0) @intCast(o.selection) else 0;
         return o.parts.items[index];
     }
