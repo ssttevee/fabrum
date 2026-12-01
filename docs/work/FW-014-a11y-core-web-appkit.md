@@ -120,6 +120,15 @@ Make drawn content accessible: semantics, an accessibility tree, and bridges for
     `zig build test-windows`, `zig build test-appkit-a11y`, `zig build web test-web-node`,
     `FABRUM_WEB_ENGINES=firefox,webkit zig build test-web` (34 + 18 tests). Chromium was not
     run, as agreed.
+- 2026-12-01: Merged `trunk` again (7f20618: FW-013, FW-015, FW-018). The accessibility start
+  flag is now 64 (inline text has 32). The a11y calls in `ui.zig` use the shown text of
+  `makeRich`. The review confirmed that a cached rich text entry stays valid until
+  `a11y.build` in the same frame. The mirror takes DOM focus only from the body, the host and
+  its own elements, so the hidden text input of a drawn editor (`input.js`) keeps the keyboard.
+  Tests: a Node test with a foreign textarea in the host, and a Chromium check of the phone
+  example with `inlineText: true` (tap, type, the textarea keeps focus and gets the text). All
+  pass: `zig build test` (also `-Dplatform=gtk`), `test-windows`, `web test-web-node`, and
+  `test-web` in Chromium, Firefox and WebKit. The merge review found no defect.
 - Manual checks that are open (they need a person with VoiceOver):
   1. macOS app: build the AppKit accessibility test window (`zig build run` of an
      example with drawn widgets, or `zig build test-appkit-a11y` and stop it at the
