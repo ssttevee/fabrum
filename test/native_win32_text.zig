@@ -169,6 +169,8 @@ const Probe = struct {
                         return;
                     };
                     _ = window.runtime.rootState(Root) orelse return;
+                    // the second window may not have run its first frame yet
+                    _ = b.runtime.rootState(Root) orelse return;
                     self.before = replies;
                     self.a_before = window.runtime.rootState(Root).?.replies;
                     self.b_before = b.runtime.rootState(Root).?.replies;

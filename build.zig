@@ -778,9 +778,12 @@ const Features = struct {
 /// linking needs.
 fn linkPkgConfig(b: *std.Build, mod: *std.Build.Module, package: []const u8) void {
     var code: u8 = 0;
-    const output = b.runAllowFail(&.{ "pkg-config", "--cflags", "--libs", package }, &code, .inherit) catch |err| {
-        std.log.err("pkg-config could not describe '{s}' ({t}); install its development package", .{ package, err });
-        std.process.exit(1);
+    const output = b.runAllowFail(&.{ "pkg-config", "--cflags", "--libs", package }, &code, .ignore) catch {
+        // Without the package, leave the error to the steps that need it:
+        // Zig's own pkg-config link fails only when such a step is built, so
+        // `zig build web` works on a machine with no GTK.
+        mod.linkSystemLibrary(package, .{ .use_pkg_config = .force });
+        return;
     };
     var words = std.mem.splitScalar(u8, output, ' ');
     var flags: std.ArrayList([]const u8) = .empty;
