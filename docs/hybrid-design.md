@@ -1544,3 +1544,46 @@ fixed here:
   error comes out of `frame` through `Ui.open`, `text` and `print`; `Ui.spacer` and
   `Ui.content` keep returning nothing, so the runtime notes their failure and fails the
   frame with it after the view. The next frame starts over, as a failed view's does.
+
+## 22. The web platform: DOM controls (FW-005)
+
+The web platform (`fabrum.app.platform.web`) implements the contract of §2 with DOM
+elements. The module and the page script share one wire format
+(`platform/web/wire.zig`), and the script (`platform/web/controls.js`) owns the elements.
+`docs/platforms.md` lists the elements and the imports. This section gives the decisions.
+
+- **Handles.** A handle is a number from the script, never a pointer. A native event
+  carries the 64-bit element ID in two halves. The script keeps the ID, so the module
+  keeps no table.
+- **Controlled values (§4).** The reconciler decides what to write. The script adds two
+  guards. It writes a text only when `input.value` differs, so the caret stays. It reports
+  a text only when it differs from the last one that it reported or wrote. DOM writes fire
+  no `input` or `change` event, so there is no echo to suppress.
+- **Composition.** `composing` is true between `compositionstart` and `compositionend`.
+  The commit is reported once, then `composition_end`. Browsers differ in the order of the
+  last `input` and `compositionend`: the report is the same in all of them, because a repeat
+  of the same text is dropped. A Return that ends a composition is not a submit.
+- **Stacking (§5).** The scene's slots are the order of the DOM children of the host (or of
+  a container's content), each with `z-index` equal to its slot. A frame moves only the
+  nodes that are out of place, because moving a focused node blurs it. A canvas layer is
+  `pointer-events: none`. The page decides in the capture phase who gets a press: if a layer
+  above the control has drawn content at the point (`Layer.hits`, through
+  `fabrum_layer_hits`), the module gets the gesture and the control sees none of it. The
+  `layer_offset` of a container layer makes commands draw in the content's coordinates.
+- **Long containers.** A canvas has a size limit, and a virtual list is 500,000 px long.
+  A container's layer is a `<div>` of the content's size with canvas tiles of at most
+  2048 px near the visible part. A scroll that makes a tile makes every layer draw whole once.
+- **Focus (§6).** `canFocus` is true for an enabled interactive control (the theme says
+  `full_keyboard_access`, as for a browser on a PC). `focus(.canvas)` focuses the host and
+  does not let the host's own `focus` handler move focus again. `focus(.none)` blurs the
+  active control. Tab and Shift-Tab in a control call `Runtime.focusMove`. The page does not
+  give Tab to the browser, so the host is a keyboard trap until FW-014 sets the exit policy.
+- **Theme (§8).** The script reads CSS system colors (`Canvas`, `CanvasText`, `AccentColor`,
+  `Field`) through a hidden probe, and the metrics through a probe button. The runtime reads
+  the theme each frame, so a change of `prefers-color-scheme` needs only a cache reset
+  and a frame. Unlike AppKit (§8), the web platform does ask for that frame.
+- **Containers (§9).** A scroll view is a scrolling `<div>` with a content `<div>`.
+  `setContentSize` sizes the content, and `scrollTo` (FW-007) sets `scrollLeft` and
+  `scrollTop`. The browser reports the new offset as a scroll event.
+- **Limits.** Menu items, alerts and catalogue widgets have a handle and no element (FW-006).
+  The measure of a control runs before web fonts load.
