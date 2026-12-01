@@ -6,10 +6,10 @@ Status values: Planned, In progress, Review, Merged, Blocked.
 
 | Item | Title | Depends on | Status |
 |---|---|---|---|
-| [FW-001](FW-001-ci-linux-container.md) | CI and a Linux container | none | Planned |
-| [FW-002](FW-002-layout-breadth-bench.md) | Layout breadth without a hard limit, and a benchmark | none | Planned |
-| [FW-003](FW-003-web-core.md) | Web platform core | none | Planned |
-| [FW-004](FW-004-rich-text-layout.md) | Rich text layout | none | Planned |
+| [FW-001](FW-001-ci-linux-container.md) | CI and a Linux container | none | In progress |
+| [FW-002](FW-002-layout-breadth-bench.md) | Layout breadth without a hard limit, and a benchmark | none | In progress |
+| [FW-003](FW-003-web-core.md) | Web platform core | none | In progress |
+| [FW-004](FW-004-rich-text-layout.md) | Rich text layout | none | In progress |
 | [FW-005](FW-005-web-dom-controls.md) | Web DOM controls | FW-003 | Planned |
 | [FW-006](FW-006-web-services-pwa.md) | Web services, PWA and browser tests | FW-003 | Planned |
 | [FW-007](FW-007-virtual-list.md) | Virtual list | FW-002 | Planned |
