@@ -19,11 +19,11 @@ Status values: Planned, In progress, Review, Merged, Blocked.
 | [FW-011](FW-011-win32-parity.md) | Win32 beyond initial | FW-001 | Merged |
 | [FW-012](FW-012-web-rich-text.md) | Rich text and selection on the web | FW-004, FW-005 | In progress |
 | [FW-013](FW-013-touch-text-entry.md) | Inline text entry on touch devices | FW-005, FW-006 | Planned |
-| [FW-014](FW-014-a11y-core-web-appkit.md) | Accessibility of drawn content: core, web and AppKit | FW-004, FW-005 | Planned |
+| [FW-014](FW-014-a11y-core-web-appkit.md) | Accessibility of drawn content: core, web and AppKit | FW-004, FW-005 | In progress |
 | [FW-015](FW-015-web-tasks-interop.md) | Web tasks and app JS imports | FW-003 | Planned |
 | [FW-016](FW-016-a11y-gtk-win32.md) | Accessibility of drawn content: GTK and Win32 | FW-014, FW-008, FW-011 | Planned |
 | [FW-017](FW-017-release-0-1.md) | Release 0.1 | all other items | Planned |
 | [FW-018](FW-018-rich-text-cache.md) | Rich text layout cache | FW-004, FW-007 | Planned |
 | [FW-019](FW-019-host-timed-frames.md) | Timed frames on AppKit and GTK | none | Merged |
 | [FW-020](FW-020-windows-ci-tests.md) | Windows desktop tests in CI | FW-011 | Planned |
-| [FW-021](FW-021-appkit-drawn-text-input.md) | Keys and IME for drawn content on AppKit | none | In progress |
+| [FW-021](FW-021-appkit-drawn-text-input.md) | Keys and IME for drawn content on AppKit | none | Merged |

@@ -1,6 +1,6 @@
 # FW-021: Keys and IME for drawn content on AppKit
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** none
 - **Branch:** `fw/021-appkit-drawn-text-input`
 
@@ -49,6 +49,7 @@ Give drawn content on AppKit the same key and text input path as GTK and Win32: 
   - **Fixed:** Select All was off before any text was selected, so the menu item did not start a selection. It is now on while the canvas has focus. The test checks it.
   - **Rejected:** printable keys do not reach `Focus.on_key` and `Ui.shortcut` while a drawn editor has focus. The input method must see them first, as in GTK (`GtkIMContext` first). Keys with Command or Control, and named keys, do reach the runtime first.
 - Open (manual): the check with the Japanese IME (Kotoeri). The steps are in `docs/platforms.md`, "AppKit", "Keys and input methods". Nobody ran them: the agent cannot see the screen.
+- 2026-12-01: Merged into `trunk` (a conflict in `build.zig` with the FW-019 test step; the window tests now run in a chain). Orchestrator answers: FW-010 decides on a raw key mode, with `Focus.on_key` as the first choice. Printable keys that go to the input method first are accepted, as on GTK. The manual Kotoeri check goes on the release checklist (FW-017).
 
 ## Follow-ups
 
