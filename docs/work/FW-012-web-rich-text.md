@@ -1,7 +1,7 @@
 # FW-012: Rich text and selection on the web
 
 - **Status:** Planned
-- **Depends on:** FW-004, FW-005, Q1
+- **Depends on:** FW-004, FW-005
 - **Branch:** `fw/012-web-rich-text`
 
 ## Goal
@@ -10,8 +10,10 @@ Show rich text on the web with selection and copy.
 
 ## Scope
 
-- If Q1 is DOM text: rich text paragraphs as DOM elements, measured by the browser, with browser selection and copy; links as elements.
-- If Q1 is canvas text: `rich_text` in the Canvas2D renderer and fabrum's selection (FW-009).
+- Rich text paragraphs as DOM elements (a `<div>` with `<span>` runs), measured by the browser, with browser selection and copy (Q1: DOM text).
+- Links as elements that send `on_link`.
+- A selection scope maps to a DOM subtree, so a browser selection can cross blocks and list rows.
+- `rich_text` in the Canvas2D renderer only for rich text inside drawn widgets, if needed.
 - Document the choice in `docs/platforms.md`.
 
 ## Acceptance criteria

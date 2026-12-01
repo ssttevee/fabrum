@@ -13,7 +13,7 @@ Bring Win32 to parity with AppKit and GTK: per-monitor DPI, IME and the widget s
 - A parity table of widget kinds and services for AppKit, GTK, Win32 and web in `docs/platforms.md`.
 - The missing widget kinds on Win32.
 - Per-monitor DPI v2: `WM_DPICHANGED` relayout of native controls, canvas scale and fonts.
-- Real installed IME checks (Japanese and Pinyin) if a Windows machine exists (question Q2).
+- Real installed IME checks (Japanese and Pinyin) and multi-monitor DPI checks wait for a Windows machine (Q2). Prepare a checklist for them.
 - Windows CI runs the headless tests and as many desktop tests as the runner allows.
 
 ## Acceptance criteria

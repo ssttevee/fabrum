@@ -141,7 +141,7 @@ build slot is free (at most about 4 builds at once).
 
 ### 4.6 Text on the web (FW-012)
 
-**Open question Q1.** Recommended: on the web, rich text paragraphs are DOM
+**Decided (Q1): DOM text.** On the web, rich text paragraphs are DOM
 elements (a `<div>` with `<span>` runs), measured by the browser. This gives
 browser selection, touch selection handles, find in page, copy, and
 accessibility. Drawn text (canvas) stays for text inside drawn widgets. The
@@ -257,7 +257,7 @@ try widgets.list(ui, "transcript", .{
   different scale), the missing widget kinds (for example `switch`,
   `search_field`, `spinner`), a real installed IME (Microsoft Japanese IME and
   Pinyin) and a parity table for AppKit, GTK, Win32 and web. The real-IME and
-  multi-monitor checks need a Windows machine (question Q2).
+  multi-monitor checks wait for a Windows machine (Q2).
 
 ## 8. Grid content (FW-010)
 
@@ -337,18 +337,21 @@ UI. The list says where each part should come from.
 | Open a URL, notifications | Platform services | `window.open`, `Notification` | Add to `Services` (follow-up). |
 | App JS calls on the web | No | Custom imports | FW-015: an app can add its own imports to the same wasm module. |
 
-## 12. Open questions
+## 12. Questions and answers
 
-- **Q1 (user).** Web rich text: DOM text (recommended) or canvas text? See
-  section 4.6.
-- **Q2 (user).** Is there a Windows machine or VM for real IME and
-  multi-monitor DPI checks? The Parallels VMs on this Mac show `invalid`.
-  Without one, FW-011 uses CI and synthetic messages only.
-- **Q3 (user).** CI runs only after a push to GitHub. May the orchestrator
-  push `trunk` (or work branches) to `origin` to run CI, and publish the web
-  example on GitHub Pages?
-- **Q4 (user).** Is the Linux container on this Mac (aarch64, Xvfb and Weston
-  headless) enough for "validated on X11 and Wayland", or do you want a run on
-  a real Linux desktop too?
+Answers from the user on 2026-12-01:
+
+- **Q1.** Web rich text uses DOM text: browser selection, touch handles,
+  find in page and accessibility. Canvas text stays for drawn widgets.
+- **Q2.** A Windows machine is available, but not now. FW-011 does the
+  code, CI and synthetic checks first. The real IME and multi-monitor DPI
+  checks wait for the machine.
+- **Q3.** The orchestrator may push `trunk` to `origin` to run CI, and may
+  publish the web example on GitHub Pages.
+- **Q4.** The Linux container on this Mac is enough for now. A run on a real
+  Linux desktop can come later.
+
+Open:
+
 - **Q5 (app port).** Should the portable HTTP and WebSocket package live in
   the fabrum organization (for example `fabrum-net`) or in the app?

@@ -17,7 +17,7 @@ Status values: Planned, In progress, Review, Merged, Blocked.
 | [FW-009](FW-009-text-selection.md) | Selection and copy across text | FW-004, FW-007 | Planned |
 | [FW-010](FW-010-grid-content.md) | Grid content for terminals | FW-003 | Planned |
 | [FW-011](FW-011-win32-parity.md) | Win32 beyond initial | FW-001 | Planned |
-| [FW-012](FW-012-web-rich-text.md) | Rich text and selection on the web | FW-004, FW-005, Q1 | Planned |
+| [FW-012](FW-012-web-rich-text.md) | Rich text and selection on the web | FW-004, FW-005 | Planned |
 | [FW-013](FW-013-touch-text-entry.md) | Inline text entry on touch devices | FW-005, FW-006 | Planned |
 | [FW-014](FW-014-a11y-core-web-appkit.md) | Accessibility of drawn content: core, web and AppKit | FW-004, FW-005 | Planned |
 | [FW-015](FW-015-web-tasks-interop.md) | Web tasks and app JS imports | FW-003 | Planned |

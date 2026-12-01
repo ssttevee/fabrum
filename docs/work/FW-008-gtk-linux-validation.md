@@ -29,4 +29,5 @@ Show that the GTK platform works on Linux on X11 and Wayland, with IME, HiDPI an
 
 ## Follow-ups
 
+- A run on a real Linux desktop (Q4: the container is enough for now).
 - Accessibility of drawn content on GTK: FW-016.
