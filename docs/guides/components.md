@@ -195,8 +195,10 @@ There is no transaction: state changes before the error remain, the failing
 message is consumed, and later queued messages wait for the next delivery
 call. Catch a domain error inside update when the UI should show it; let
 allocation or unrecoverable errors reach the host's error policy. A view
-that fills layout capacity gives `error.LayoutCapacity`; increase
-`Runtime.Options.context` rather than silently dropping controls.
+that reaches a layout limit gives `error.LayoutCapacity`: the tree is
+deeper than `depth`, a container has more children than `max_breadth`, or
+memory ran out. Change `Runtime.Options.context` rather than silently
+dropping controls.
 
 Avoid blocking work in either function. Debug builds log a component and
 method exceeding the default 16 ms watchdog budget. Move that work into

@@ -73,9 +73,9 @@ fn declare(ctx: *layout.Context, title: *Text, body: *Text) !void {
     }
 ```
 
-The lifecycle: `Context.init(gpa, config)` allocates once for up to
-`config.units` units (`depth` and `breadth` are estimated from it unless
-given; `max_breadth` is 256). Each frame, `begin(root_config)` starts a
+The lifecycle: `Context.init(gpa, config)` allocates room for
+`config.units` units. It estimates `depth` and `breadth` from `units` unless
+you give them. Each frame, `begin(root_config)` starts a
 layout whose root must have fixed width and height supplied by the caller.
 `openContainer`/`closeContainer`
 and `appendContent` declare the tree, `end()` finishes it, `computeLayout()`
@@ -87,15 +87,32 @@ topmost first; it does not filter ancestor clips as the app runtime does.
 The render-command iterator borrows the context's scratch buffer: finish
 consuming it before creating another, and do not call its `deinit`.
 
-Running out of room (`units`, `depth`, `breadth` or the children buffer)
-fails the declaration with `error.LayoutCapacity`, logging which limit to
-raise; the layout under way is unusable and the next `begin` starts over.
-`openContainerBreadth` opens a container with a breadth of its own, for a
-long list or a leaf. Any breadth, including the root's (`beginBreadth`),
-must not exceed `max_breadth`; exceeding that is an assertion failure,
-not `error.LayoutCapacity`. `computeLayout()` can return
+The storage grows on demand. `units` and `breadth` are the room that the
+context makes at first, not limits. A layout can have more units, and a
+container can have any number of children, for example 10,000 rows in one
+column. The first frame that needs more room allocates it. The context
+keeps the room, so the next frames of the same size allocate nothing.
+Growth moves the units in memory: a `*Unit` from `get` is valid only until
+the next declaration or the next `begin`. Use the unit index to keep a
+reference.
+
+These cases fail the declaration with `error.LayoutCapacity`:
+
+- The allocator cannot give more memory.
+- The tree is deeper than `depth`. `depth` is a fixed limit.
+- A container has more children than `max_breadth`. This limit is off
+  (`null`) unless you set it.
+
+The log names the limit. The layout under way is unusable and the next
+`begin` starts over. `openContainerBreadth` opens a container with a breadth
+hint of its own: the number of children to make room for. A hint
+does not limit the container. `computeLayout()` can also return
+`error.LayoutCapacity` when it cannot allocate scratch memory,
 `error.MeasureFailed` from content or `error.FloatingTargetNotFound` for a
 missing floating target.
+
+Each unit still costs layout time. A frame with 10,000 rows takes
+about 9 ms on the test machine; see [performance.md](performance.md).
 
 ## Units and declarations
 

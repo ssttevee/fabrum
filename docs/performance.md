@@ -1,0 +1,88 @@
+# Performance
+
+This page gives the cost of a frame and the method to measure it. Run the
+benchmark again after a change to the layout or to the runtime.
+
+## Method
+
+`zig build bench` builds `bench/long_list.zig` and runs it. The step is not
+part of `zig build test`.
+
+- The build is always `ReleaseFast`, whatever `-Doptimize` says.
+- A headless runtime (`fabrum.app.Runtime`) with a viewport of 736 x 900.
+- The runtime uses the default `Options.context` and the heuristic text
+  measure (`layout.text.HeuristicContent`). No font and no renderer is used.
+- Each row is a box with two texts. Both texts wrap.
+- The row counts are 100, 500, 2,000 and 10,000.
+- Three frames warm the caches. Then the program runs 20 or more frames,
+  about 2,000,000 divided by the row count.
+- The state does not change between the frames of the `static` case.
+- In the `streaming` case, the text of the last row gets one byte longer
+  at each frame.
+- The program measures `frame` plus `damage` for each frame with
+  `std.Io.Clock.awake`. It prints the average, the median and the minimum,
+  and the number of render commands of the last frame.
+
+Run `zig build bench -Dplatform=none -Dphase_timings=true` to add a table of
+the average time of each phase (see [phase-timings.md](phase-timings.md)).
+
+Read the median or the minimum, not the average. Other work on the machine
+adds time to single frames. This raises the average and leaves the median
+almost unchanged.
+
+## Machine
+
+- Apple M1 Pro, 10 cores, 32 GB, macOS.
+- Zig 0.17.0, `-Dplatform=none`.
+- The machine was busy: other builds ran at the same time (a load average
+  of 90 to 120). Times can differ by a few percent between runs.
+
+## Frame cost of long lists
+
+Times are the median of `frame` plus `damage`, in ms. "Before" is the
+commit before FW-002. It could not run 500 or more rows with the default
+config, so the "before" run set `units`, `breadth` and `max_breadth` for the
+row count. The "after" run uses the default config.
+
+| Case | Rows | Before (ms) | After (ms) | Render commands |
+|---|---:|---:|---:|---:|
+| static | 100 | 0.075 | 0.075 | 300 |
+| static | 500 | 0.387 | 0.386 | 1,500 |
+| static | 2,000 | 1.572 | 1.566 | 6,000 |
+| static | 10,000 | 8.51 | 8.55 | 30,000 |
+| streaming | 100 | 0.135 | 0.129 | 300 |
+| streaming | 500 | 0.397 | 0.398 | 1,500 |
+| streaming | 2,000 | 1.582 | 1.593 | 6,000 |
+| streaming | 10,000 | 8.85 | 8.64 | 30,000 |
+
+The cost grows in line with the row count: about 0.85 µs for each unit.
+The change to the layout storage did not change the cost at 100 rows.
+With the default config, "before" fails at 257 children in one container.
+"After" lays out 10,000 rows.
+
+The `streaming` case at 100 rows is slower than `static` at the start of the
+list: the text of one row gets longer, up to 20 KB.
+
+## Where the time goes
+
+Average time of each phase for each frame, in ms, "after" run, busy machine.
+`frame` includes the other phases.
+
+| Case | Rows | frame | views | layout | commands | reconcile | damage |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| static | 100 | 0.078 | 0.010 | 0.063 | 0.004 | 0.000 | 0.002 |
+| static | 500 | 0.508 | 0.066 | 0.399 | 0.035 | 0.008 | 0.008 |
+| static | 2,000 | 2.258 | 0.332 | 1.812 | 0.093 | 0.020 | 0.027 |
+| static | 10,000 | 11.894 | 1.525 | 9.706 | 0.436 | 0.226 | 0.109 |
+| streaming | 10,000 | 12.403 | 1.324 | 10.098 | 0.655 | 0.325 | 0.301 |
+
+About 80 % of the frame is `layout`, which includes the measure of the text.
+The views take about 13 %. A frame does not skip the layout when nothing
+changed: each frame runs the views again and lays out the whole tree.
+
+## Limits that stay
+
+- The depth of the tree is fixed by `Context.Config.depth`.
+- Growth allocates on the first frame that needs more room. Make room for
+  the usual size with `Options.context` if the first frame must not allocate.
+- There is no virtual list yet. Every row is a unit.
