@@ -11,7 +11,8 @@ the release work item.
 ## Before you start
 
 1. Merge `trunk` into the release branch. Push it.
-2. Wait for CI. All required jobs must be green on the commit that you tag:
+2. Merge FW-024 (the web tests on Linux CI), or the `web` job stays red.
+   Wait for CI. All required jobs must be green on the commit that you tag:
    `linux`, `linux-input`, `web`, `macos` and `windows`.
 3. Run these commands on the Mac. Zig 0.17.0 is required.
 

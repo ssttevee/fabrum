@@ -415,6 +415,10 @@ that a later item finished is not here. The manual checks are in the
 
 ### CI and validation
 
+- The CI `web` job fails on Linux in four browser tests that pass on macOS
+  (WebKit touch focus, a WebKit selection across rows, a typing and copy test in
+  Chromium and Firefox, and the wheel scroll of the long list in Chromium). FW-024
+  finds the causes. The tag waits for it.
 - Windows desktop tests: the `windows-desktop` job (`test-windows` and
   `test-win32-services`) still fails on the runner, because
   `native_directory_select` uses real COM dialogs. After three green runs, move
