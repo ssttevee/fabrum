@@ -25,11 +25,13 @@
 // Memory can grow in any call, so no view of it is kept across calls.
 
 import { Controls, Reader } from "./controls.js";
+import { A11yMirror, ACTIONS, exitFocus, readBatch } from "./a11y.js";
 import { Services } from "./services.js";
 import { Tasks, mergeImports } from "./tasks.js";
 import { InlineText, watchViewport } from "./input.js";
 
 export { Controls, EVENTS } from "./controls.js";
+export { A11yMirror, ACTIONS, exitFocus, readBatch } from "./a11y.js";
 
 const MAGIC = 0x32524246;
 const VERSION = 1;
@@ -41,7 +43,7 @@ const OP_CLIP_START = 4;
 const OP_CLIP_END = 5;
 
 /** Flags of `fabrum_start`: what the device is. */
-export const FLAGS = { coarsePointer: 1, reducedMotion: 2, dark: 4, apple: 8, nativeControls: 16, inlineText: 32 };
+export const FLAGS = { coarsePointer: 1, reducedMotion: 2, dark: 4, apple: 8, nativeControls: 16, inlineText: 32, accessibility: 64 };
 
 /** Bits of the modifier argument of input calls. */
 export const MODIFIERS = { shift: 1, control: 2, alt: 4, super: 8, capsLock: 16 };
@@ -83,6 +85,8 @@ export class Fabrum {
     this.measureFont = null;
     /** The DOM controls (a `Controls`), or null: widgets are then drawn. */
     this.controls = null;
+    /** The accessibility mirror (an `A11yMirror`), or null: drawn content is not exposed. */
+    this.a11y = null;
     /** Frames that the page ran: a page without work runs none. */
     this.framesRun = 0;
     /** Async imports (`Update.runImport`): the functions are `env.tasks`. */
@@ -132,6 +136,7 @@ export class Fabrum {
         view.setFloat32(out, width, true);
         view.setFloat32(out + 4, height, true);
       },
+      a11y_update: (ptr, len) => this.a11y?.apply(readBatch(new DataView(this.memory.buffer, ptr, len), this.decoder)),
       draw: (layer, ptr, len, offsetX, offsetY) => this.draw(layer, new DataView(this.memory.buffer, ptr, len), offsetX, offsetY),
       ...this.nativeImports(),
       ...this.serviceImports(),
@@ -484,6 +489,7 @@ export class Fabrum {
     this.dpr = dpr;
     for (const layer of this.layers) layer?.resize(width, height, dpr);
     if (this.controls) flags |= FLAGS.nativeControls;
+    if (this.a11y) flags |= FLAGS.accessibility;
     return this.enter((x) => x.fabrum_start(width, height, flags)) === 0;
   }
 
@@ -565,6 +571,24 @@ export class Fabrum {
 
   focusMove(forward) {
     this.enter((e) => e.fabrum_focus_move(forward ? 1 : 0));
+  }
+
+  /**
+   * Does `action` (see `ACTIONS`) on the accessibility node with ID `idLo | idHi << 32`, as
+   * assistive technology asks. Returns whether the node did it.
+   */
+  a11yAction(idLo, idHi, action, argument = 0) {
+    return this.enter((e) => e.fabrum_a11y_action(idLo, idHi, action, argument)) !== 0;
+  }
+
+  /** Takes drawn focus away: Tab left the app. */
+  blurFocus() {
+    this.enter((e) => e.fabrum_blur());
+  }
+
+  /** Asks for the whole accessibility tree in the next frame. */
+  resyncAccessibility() {
+    this.enter((e) => e.fabrum_a11y_resync());
   }
 
   /** Whether Tab (forward) or Shift-Tab would wrap around the focus chain. */
@@ -676,6 +700,7 @@ export class Fabrum {
     this.viewport?.dispose();
     this.controls?.dispose();
     this.env.services?.dispose();
+    this.a11y?.dispose();
     this.tasks.dispose();
   }
 
@@ -907,6 +932,9 @@ export async function start(source, options = {}) {
   if (options.controls !== false) {
     fabrum.controls = new Controls({ doc, host, fabrum, focusHost, setBackground: env.setBackground, now: env.now, win: doc.defaultView });
   }
+  if (options.accessibility !== false) {
+    fabrum.a11y = new A11yMirror({ doc, host, fabrum, controls: fabrum.controls, isDomOwned: options.isDomOwned });
+  }
   await fabrum.load(source);
   const size = () => {
     const rect = host.getBoundingClientRect();
@@ -1111,6 +1139,16 @@ function attachInput(fabrum, host, size, isFocusingHost) {
       controlKey(event, control);
       return;
     }
+    // Tab at the end of the Tab order leaves the app, to the page around it
+    if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      const forward = !event.shiftKey;
+      if (fabrum.focusWraps(forward)) {
+        fabrum.blurFocus();
+        // with no element to go to, the browser's own Tab goes on from here
+        if (exitFocus(host, forward)) event.preventDefault();
+        return;
+      }
+    }
     if (fabrum.key(event.repeat ? 1 : 0, modifiersOf(event), event.key, event.code)) event.preventDefault();
   });
   host.addEventListener("keyup", (event) => {
@@ -1152,7 +1190,10 @@ function attachInput(fabrum, host, size, isFocusingHost) {
     // Not when the module gave the host focus itself.
     if (!isFocusingHost() && !fabrum.env.services?.restoringFocus && host.matches(":focus-visible")) fabrum.focusMove(!lastShift);
   });
-  host.addEventListener("blur", () => {
+  host.addEventListener("blur", (event) => {
+    // focus that moves to an element inside the host (a mirror element that follows
+    // drawn focus, a control) does not end a press
+    if (event.relatedTarget && host.contains(event.relatedTarget)) return;
     clearLongPress();
     fabrum.pointerCancel();
   });

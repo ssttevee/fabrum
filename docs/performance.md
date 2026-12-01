@@ -94,6 +94,32 @@ makes the list call `key` for each of the 10,000 rows and build the sums
 again. The three cases without a change of `count` stay near 0.02 to
 0.03 ms.
 
+## Frame cost of the accessibility tree
+
+`bench/accessibility.zig` (also run by `zig build bench`) measures `frame`
+plus `damage` with `Runtime.setAccessibility` off and on, for two views:
+
+- a virtual list of 10,000 rows, each with two texts (as `bench/virtual_list.zig`)
+- a form of 8 sections of drawn widgets (a heading, a checkbox, a slider, a
+  button and two texts each)
+
+The viewport is 736 x 900. Times are the median and the minimum over 300
+frames, in ms. Nothing changes between the frames, so the tree has no diff
+to send. The cost of a frame that changes the tree is the same, plus the
+copy of the changed nodes by the platform.
+
+| View | Tree | Median (ms) | Min (ms) | Nodes |
+|---|---|---:|---:|---:|
+| virtual list, 10,000 rows | off | 0.022 | 0.021 | 0 |
+| virtual list, 10,000 rows | on | 0.030 | 0.029 | 85 |
+| form of drawn widgets | off | 0.019 | 0.019 | 0 |
+| form of drawn widgets | on | 0.023 | 0.023 | 41 |
+
+The tree adds about 0.1 µs for each node, that is 0.004 ms for the form
+and 0.008 ms for the list. The cost follows the declared nodes, not the
+row count. With the tree off, a frame pays only for a flag test in each `Ui`
+call.
+
 ## Frame cost of a virtual list of rich text
 
 `bench/rich_list.zig` (also run by `zig build bench`) shows 10,000 rows in

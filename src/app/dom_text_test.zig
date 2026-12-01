@@ -138,3 +138,20 @@ test "a changed text updates the same element, and unkeyed paragraphs keep their
     const w = h.widget(h.root().native("intro")).?;
     try testing.expectEqualStrings("Hello, world docs", w.spec.rich_text.text);
 }
+
+test "text that the platform shows as DOM text is a placeholder marked dom_text, and drawn text is not" {
+    var h: Harness = try .init(.{}, .{ .widgets = .native_dom_text, .viewport = .init(300, 300) });
+    defer h.deinit();
+    try h.frame();
+    var marked: usize = 0;
+    for (h.a11yTree().nodes) |node| {
+        if (node.dom_text) {
+            marked += 1;
+            try testing.expectEqual(app.a11y.Role.native, node.role);
+        }
+    }
+    // the intro, the three paragraphs of the scope
+    try testing.expectEqual(4, marked);
+    // the text in a clickable element stays drawn, and is part of its button
+    try testing.expect(h.findRole(.button, "drawn") != null);
+}

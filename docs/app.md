@@ -841,6 +841,69 @@ which edit commands and which modifier shortcuts use; the target OS's by
 default, or `Runtime.Options.keymap`. GTK's `App` selects `.linux` even
 when built on another OS.
 
+## Accessibility
+
+Native widgets are accessible through their toolkit. Drawn content is not,
+unless the view says what it is. fabrum builds a tree from these
+declarations and gives it to assistive technology (VoiceOver on AppKit, the
+browser's accessibility tree on the web).
+
+Drawn widgets (`app.drawn`) set their own role, label, value and states.
+Their options take a `label` where the widget has none (a slider, a switch,
+a progress bar, a field). A native widget has the label of its toolkit. A
+container with an `on_click` and no `a11y` is a button, labelled by the text
+inside it.
+
+For your own elements, set `a11y` on the container:
+
+```zig
+try ui.open("star", .{
+    .on_click = on.bind(.star),
+    .a11y = .{ .role = .checkbox, .label = "Star", .checked = state.starred },
+});
+```
+
+`a11y.Semantics` has `role`, `label`, `value` (`.text` or `.number` with
+its range), `level` (of a heading), `checked`, `selected`, `expanded`,
+`disabled`, `busy`, `on_set_value` (a `Handler(f64)`, so that assistive
+technology can step or set a number), `index` and `count`.
+
+- A role such as `button`, `link`, `checkbox` or `heading` takes its label from
+  the text inside it, unless `label` is set. The texts are not nodes of their own.
+- A role such as `text_input`, `slider` or `image` is a leaf: what is inside
+  it is not in the tree.
+- `role = .none` hides the element and everything in it, as for a
+  decorative image. An image has `.role = .image` and the alt text as `label`.
+- Text is a `text` node with its string. `ui.textAs(string, style, .{ .role =
+  .heading, .level = 2 })` makes a heading. `RichTextOptions.a11y` does the same
+  for a paragraph. With `on_link`, each link of rich text is a `link` node
+  with its text. Pressing it calls `on_link` with the link ID.
+- A virtual list (`widgets.list`) has the role `list` and the row count. Each
+  declared row is a `list_item` with its index. Rows that are not declared are
+  not nodes. A list takes a `label` option.
+
+The runtime builds the tree after each frame, only while a platform turns it on
+(`Runtime.setAccessibility`). The web platform turns it on at start, and AppKit
+when a client asks. `Runtime.accessibilityTree` gives the nodes in document
+order: for each, an ID, the parent, the role, the label, the value, the
+states, the actions and the frame in window points. A native element is a
+`native` placeholder. `Runtime.accessibilityDiff` gives the nodes that were
+added, changed and removed since the last frame. A platform sends actions back with
+`Runtime.accessibilityAction(id, action, argument)`: `press`, `focus`,
+`increment`, `decrement`, `set_value` and `scroll_into_view`. They reach `update`
+as the same messages that a click or a key gives.
+
+In tests, `Harness` has the tree on. Use `h.findRole(.button, "Save")`,
+`h.expectRole`, `h.findLabel`, `h.a11yTree()` and `h.a11yDiff()`, and
+`h.a11yAction(node, .press, null)` to do what assistive technology does.
+
+A grid (`ui.grid`) is a focusable `text_input` node with its `label` option. Its
+cells are not text nodes. Text that the web platform shows as DOM text is read by the
+browser, so the tree has only a `native` placeholder, marked `dom_text`, for it.
+
+Tab at the end of the Tab order leaves the app on the web, to the page around it
+(`Runtime.focusWraps`). The Tab order is the order of the focusable elements.
+
 ## Scrolling
 
 A drawn scroll container is `Ui.Container.scroll`, an `app.Scroll`: `x`,

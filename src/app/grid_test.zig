@@ -53,6 +53,7 @@ const Terminal = struct {
         const screen = try ui.arena().create(Screen);
         screen.* = .{ .reads = @constCast(&state.reads) };
         try ui.grid("screen", .{
+            .label = "Terminal",
             .style = .{ .font_size = 10, .line_height = 1.0 },
             .on_key = on.handler(.key),
             .on_text = on.handler(.text),
@@ -120,4 +121,15 @@ test "rows with a fingerprint are read once, not each frame" {
     try h.frame();
     try h.frame();
     try testing.expectEqual(first, h.state().reads);
+}
+
+test "a grid is a focusable text input to assistive technology, with its label" {
+    var h: H = try .init(.{}, .{ .viewport = .init(300, 200) });
+    defer h.deinit();
+    try h.frame();
+    const node = try h.expectRole(.text_input, "Terminal");
+    try testing.expect(node.focusable);
+    try testing.expect(node.actions.contains(.focus));
+    try h.a11yAction(node, .focus, null);
+    try testing.expectEqual(node.id, h.a11yTree().focused);
 }

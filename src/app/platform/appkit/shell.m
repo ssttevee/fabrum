@@ -84,6 +84,13 @@ typedef struct {
     // Whether the window may close (`quit` 0) or the app quit (1) now.
     bool (*should_close)(void *ctx, int quit);
     void (*will_terminate)(void *ctx);
+    // Assistive technology asked for the accessibility tree (1), or no
+    // longer needs it (0): the module builds the tree while it is on.
+    void (*ax_state)(void *ctx, int enabled);
+    // Assistive technology did an action to node `id`: an index of
+    // `a11y.ActionKind`. `argument` is the number of a set value. Returns
+    // whether the node did it.
+    bool (*ax_action)(void *ctx, uint64_t id, int action, double argument);
 } fabrum_appkit_host;
 
 // Called with text, or NULL for none, valid for the call.
@@ -200,6 +207,15 @@ enum {
 @property(nonatomic) BOOL ready;
 @property(nonatomic) BOOL neverActivate;
 @property(nonatomic) BOOL visible;
+// Accessibility: whether assistive technology asked for the tree, the
+// elements by node ID, in document order, the children of each native level
+// (0 is the host), the focused node and the notifications posted.
+@property(nonatomic) BOOL axEnabled;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, id> *axElements;
+@property(nonatomic, strong) NSArray *axOrder;
+@property(nonatomic, strong) NSDictionary<NSNumber *, NSArray *> *axLevels;
+@property(nonatomic) uint64_t axFocused;
+@property(nonatomic, strong) NSMutableArray<NSString *> *axLog;
 @end
 // Pointer wire modifiers share the flags word with the primary button.
 static unsigned pointer_modifiers(NSEvent *event) {
@@ -212,6 +228,10 @@ static unsigned pointer_modifiers(NSEvent *event) {
 }
 
 @implementation FabrumWindowContext
+- (NSMutableArray<NSString *> *)axLog {
+    if (!_axLog) _axLog = [NSMutableArray array];
+    return _axLog;
+}
 @end
 static NSMutableArray<FabrumWindowContext *> *windows;
 static char owner_key;
@@ -689,6 +709,445 @@ FABRUM_FOCUS_REPORTING
 @synthesize fabrumId = _fabrumId;
 @end
 
+// ---- Accessibility of drawn content ----
+//
+// The module builds a tree of drawn elements (and placeholders for native
+// views) once assistive technology asks for it. `fabrum_appkit_ax_update`
+// gives the whole tree after a frame that changed it. An element is a
+// `FabrumAXElement`, kept by node ID so that its identity lasts while the
+// node does. The host view, and the document view of each native scroll
+// view, return the elements of their level from `accessibilityChildren`,
+// with a native view where the tree has its placeholder, so that the order
+// is the document's.
+
+// One node of the tree, as appkit.zig's `CAxNode`.
+typedef struct {
+    uint64_t id, parent, owner, native;
+    int role;
+    unsigned flags, actions, level;
+    double x, y, w, h;
+    long index, count;
+    const char *label;
+    size_t label_len;
+    int value_kind;
+    const char *text;
+    size_t text_len;
+    double now, min, max;
+} fabrum_appkit_ax_node;
+
+// Roles, as in `a11y.Role`.
+enum {
+    AX_NONE, AX_GROUP, AX_TEXT, AX_HEADING, AX_IMAGE, AX_BUTTON, AX_LINK, AX_CHECKBOX, AX_SWITCH, AX_RADIO, AX_SLIDER,
+    AX_PROGRESS, AX_TEXT_INPUT, AX_SPIN_BUTTON, AX_POPUP_BUTTON, AX_LIST, AX_LIST_ITEM, AX_TAB, AX_DIALOG, AX_MENU,
+    AX_MENU_ITEM, AX_NATIVE,
+};
+// Bits of a node's flags, as in `a11y.NodeFlag`.
+enum {
+    AXF_CHECKED_PRESENT = 1u << 0, AXF_CHECKED = 1u << 1, AXF_SELECTED_PRESENT = 1u << 2, AXF_SELECTED = 1u << 3,
+    AXF_EXPANDED_PRESENT = 1u << 4, AXF_EXPANDED = 1u << 5, AXF_DISABLED = 1u << 6, AXF_BUSY = 1u << 7,
+    AXF_FOCUSABLE = 1u << 8, AXF_FOCUSED = 1u << 9,
+};
+// Actions, as in `a11y.ActionKind`.
+enum { AXA_PRESS, AXA_FOCUS, AXA_INCREMENT, AXA_DECREMENT, AXA_SET_VALUE, AXA_SCROLL };
+
+static void ax_notify(FabrumWindowContext *owner, id element, NSAccessibilityNotificationName name) {
+    if (!owner || owner.closed || !element) return;
+    [owner.axLog addObject:name];
+    if (owner.axLog.count > 64) [owner.axLog removeObjectAtIndex:0];
+    NSAccessibilityPostNotification(element, name);
+}
+
+@interface FabrumAXElement : NSAccessibilityElement
+@property(nonatomic) uint64_t nodeId;
+@property(nonatomic, weak) FabrumWindowContext *owner;
+@property(nonatomic) fabrum_appkit_ax_node node;
+@property(nonatomic, copy) NSString *label;
+@property(nonatomic, copy) NSString *valueText;
+@property(nonatomic, weak) id axParent;
+@property(nonatomic, copy) NSArray *axChildren;
+- (BOOL)updateFrom:(const fabrum_appkit_ax_node *)n;
+@end
+
+@implementation FabrumAXElement
+
+- (BOOL)updateFrom:(const fabrum_appkit_ax_node *)n {
+    NSString *label = [[NSString alloc] initWithBytes:n->label length:n->label_len encoding:NSUTF8StringEncoding] ?: @"";
+    NSString *value = n->value_kind == 1 ? ([[NSString alloc] initWithBytes:n->text length:n->text_len encoding:NSUTF8StringEncoding] ?: @"") : nil;
+    fabrum_appkit_ax_node old = self.node;
+    BOOL fresh = self.label == nil;
+    BOOL changed = fresh || ![label isEqualToString:self.label] || (value != self.valueText && ![value isEqualToString:self.valueText]) ||
+                   old.flags != n->flags || old.actions != n->actions || old.role != n->role || old.level != n->level ||
+                   old.now != n->now || old.min != n->min || old.max != n->max || old.value_kind != n->value_kind ||
+                   old.x != n->x || old.y != n->y || old.w != n->w || old.h != n->h || old.index != n->index || old.count != n->count;
+    // pointers of the node are valid for the call only
+    fabrum_appkit_ax_node copy = *n;
+    copy.label = NULL;
+    copy.text = NULL;
+    self.node = copy;
+    self.nodeId = n->id;
+    self.label = label;
+    self.valueText = value;
+    return changed;
+}
+
+- (BOOL)isAccessibilityElement {
+    return YES;
+}
+
+- (NSAccessibilityRole)accessibilityRole {
+    switch (self.node.role) {
+    case AX_TEXT: return NSAccessibilityStaticTextRole;
+    case AX_HEADING: return @"AXHeading";
+    case AX_IMAGE: return NSAccessibilityImageRole;
+    case AX_BUTTON: return NSAccessibilityButtonRole;
+    case AX_LINK: return @"AXLink";
+    case AX_CHECKBOX: case AX_SWITCH: return NSAccessibilityCheckBoxRole;
+    case AX_RADIO: case AX_TAB: return NSAccessibilityRadioButtonRole;
+    case AX_SLIDER: return NSAccessibilitySliderRole;
+    case AX_PROGRESS: return NSAccessibilityProgressIndicatorRole;
+    case AX_TEXT_INPUT: return NSAccessibilityTextFieldRole;
+    case AX_SPIN_BUTTON: return NSAccessibilityIncrementorRole;
+    case AX_POPUP_BUTTON: return NSAccessibilityPopUpButtonRole;
+    case AX_LIST: return NSAccessibilityListRole;
+    case AX_MENU: return NSAccessibilityMenuRole;
+    case AX_MENU_ITEM: return NSAccessibilityMenuItemRole;
+    default: return NSAccessibilityGroupRole;
+    }
+}
+
+- (NSAccessibilitySubrole)accessibilitySubrole {
+    switch (self.node.role) {
+    case AX_SWITCH: return NSAccessibilitySwitchSubrole;
+    case AX_TAB: return @"AXTabButton";
+    case AX_DIALOG: return @"AXDialog";
+    case AX_LIST_ITEM: return @"AXListItem";
+    default: return nil;
+    }
+}
+
+- (NSString *)accessibilityLabel {
+    // a text reads as its value
+    if (self.node.role == AX_TEXT || self.node.role == AX_HEADING) return nil;
+    return self.label.length > 0 ? self.label : nil;
+}
+
+- (id)accessibilityValue {
+    fabrum_appkit_ax_node n = self.node;
+    switch (n.role) {
+    case AX_TEXT: return self.label;
+    case AX_HEADING: return @(n.level > 0 ? n.level : 2);
+    case AX_CHECKBOX: case AX_SWITCH: case AX_RADIO: return @((n.flags & AXF_CHECKED) ? 1 : 0);
+    case AX_TAB: return @((n.flags & AXF_SELECTED) ? 1 : 0);
+    case AX_SLIDER: case AX_SPIN_BUTTON: return n.value_kind == 2 ? @(n.now) : nil;
+    case AX_PROGRESS: return n.value_kind == 2 ? @(n.now) : nil;
+    case AX_TEXT_INPUT: case AX_POPUP_BUTTON: return self.valueText ?: @"";
+    default: return nil;
+    }
+}
+
+- (id)accessibilityMinValue {
+    return self.node.value_kind == 2 ? @(self.node.min) : nil;
+}
+
+- (id)accessibilityMaxValue {
+    return self.node.value_kind == 2 ? @(self.node.max) : nil;
+}
+
+- (NSString *)accessibilityTitle {
+    return self.node.role == AX_HEADING && self.label.length > 0 ? self.label : nil;
+}
+
+- (NSString *)accessibilityIdentifier {
+    return [NSString stringWithFormat:@"fabrum-%llx", self.nodeId];
+}
+
+// Where the row is in its list, and how many rows the list has, declared
+// or not.
+- (NSInteger)accessibilityIndex {
+    return self.node.index >= 0 ? self.node.index : NSNotFound;
+}
+
+- (NSInteger)accessibilityRowCount {
+    return self.node.count >= 0 ? self.node.count : 0;
+}
+
+- (NSString *)accessibilityHelp {
+    fabrum_appkit_ax_node n = self.node;
+    if (n.role == AX_LIST_ITEM && n.index >= 0 && n.count >= 0) return [NSString stringWithFormat:@"%ld of %ld", n.index + 1, n.count];
+    return nil;
+}
+
+- (BOOL)isAccessibilityEnabled {
+    return !(self.node.flags & AXF_DISABLED);
+}
+
+- (BOOL)isAccessibilityFocused {
+    return (self.node.flags & AXF_FOCUSED) != 0;
+}
+
+- (BOOL)isAccessibilitySelected {
+    return (self.node.flags & AXF_SELECTED) != 0;
+}
+
+- (BOOL)isAccessibilityExpanded {
+    return (self.node.flags & AXF_EXPANDED) != 0;
+}
+
+- (id)accessibilityParent {
+    return self.axParent;
+}
+
+- (NSArray *)accessibilityChildren {
+    return self.axChildren ?: @[];
+}
+
+- (NSRect)accessibilityFrame {
+    FabrumWindowContext *owner = self.owner;
+    NSView *host = owner.hostView;
+    NSWindow *window = host.window;
+    if (!host || !window) return NSZeroRect;
+    fabrum_appkit_ax_node n = self.node;
+    // the host view is flipped: layout points are its own
+    NSRect inHost = NSMakeRect(n.x, n.y, n.w, n.h);
+    NSRect inWindow = [host convertRect:inHost toView:nil];
+    return [window convertRectToScreen:inWindow];
+}
+
+- (BOOL)act:(int)action argument:(double)argument {
+    FabrumWindowContext *owner = self.owner;
+    if (!owner || owner.closed) return NO;
+    return owner.host.ax_action(owner.host.ctx, self.nodeId, action, argument);
+}
+
+- (BOOL)accessibilityPerformPress {
+    return [self act:AXA_PRESS argument:0];
+}
+
+- (BOOL)accessibilityPerformIncrement {
+    return [self act:AXA_INCREMENT argument:0];
+}
+
+- (BOOL)accessibilityPerformDecrement {
+    return [self act:AXA_DECREMENT argument:0];
+}
+
+- (void)setAccessibilityFocused:(BOOL)focused {
+    if (focused) [self act:AXA_FOCUS argument:0];
+}
+
+- (void)setAccessibilityValue:(id)value {
+    if ([value isKindOfClass:[NSNumber class]]) [self act:AXA_SET_VALUE argument:[value doubleValue]];
+}
+
+@end
+
+static void ax_activate(FabrumWindowContext *owner) {
+    if (!owner || owner.closed || owner.axEnabled) return;
+    owner.axEnabled = YES;
+    owner.host.ax_state(owner.host.ctx, 1);
+}
+
+// The AppKit view of a native element, or nil.
+static NSView *ax_view_for_id(NSView *root, uint64_t wanted) {
+    for (NSView *view in root.subviews) {
+        if ([view conformsToProtocol:@protocol(FabrumElement)] && ((id<FabrumElement>)view).fabrumId == wanted) return view;
+        NSView *found = ax_view_for_id(view, wanted);
+        if (found) return found;
+    }
+    return nil;
+}
+
+// The elements of one level of the tree: the host's (0) or a native
+// scroll view's.
+static NSArray *ax_level(FabrumWindowContext *owner, uint64_t level_id) {
+    if (!owner.axEnabled) return nil;
+    return owner.axLevels[@(level_id)];
+}
+
+// The deepest element at a point of the host view, last declared first.
+static FabrumAXElement *ax_element_at(FabrumWindowContext *owner, NSPoint point) {
+    for (FabrumAXElement *element in [owner.axOrder reverseObjectEnumerator]) {
+        fabrum_appkit_ax_node n = element.node;
+        if (n.w <= 0 || n.h <= 0) continue;
+        if (NSPointInRect(point, NSMakeRect(n.x, n.y, n.w, n.h))) return element;
+    }
+    return nil;
+}
+
+// Replaces the tree. Elements keep their identity by node ID. Posts the
+// notifications for what changed: the layout when nodes came or went, a
+// value change for a node that changed, and the focus.
+void fabrum_appkit_ax_update(void *context, const fabrum_appkit_ax_node *nodes, size_t count, uint64_t focused) {
+    FabrumWindowContext *owner = (__bridge FabrumWindowContext *)context;
+    if (!owner || owner.closed || !owner.axEnabled || !owner.hostView) return;
+    NSMutableDictionary<NSNumber *, id> *old = owner.axElements ?: [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSNumber *, id> *now = [NSMutableDictionary dictionaryWithCapacity:count];
+    NSMutableArray<FabrumAXElement *> *order = [NSMutableArray arrayWithCapacity:count];
+    NSMutableArray<FabrumAXElement *> *changed = [NSMutableArray array];
+    BOOL structure = NO;
+    NSMutableSet<NSNumber *> *natives = [NSMutableSet set];
+    for (size_t i = 0; i < count; i++) {
+        const fabrum_appkit_ax_node *n = &nodes[i];
+        if (n->native && n->role == AX_NATIVE) {
+            [natives addObject:@(n->id)];
+            continue;
+        }
+        FabrumAXElement *element = old[@(n->id)];
+        BOOL fresh = element == nil;
+        if (fresh) {
+            element = [[FabrumAXElement alloc] init];
+            element.owner = owner;
+            structure = YES;
+        }
+        if ([element updateFrom:n] && !fresh) [changed addObject:element];
+        now[@(n->id)] = element;
+        [order addObject:element];
+    }
+    for (NSNumber *key in old) if (!now[key]) structure = YES;
+
+    NSMutableDictionary<NSNumber *, NSMutableArray *> *levels = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSNumber *, NSMutableArray *> *kids = [NSMutableDictionary dictionary];
+    for (size_t i = 0; i < count; i++) {
+        const fabrum_appkit_ax_node *n = &nodes[i];
+        id object = (n->native && n->role == AX_NATIVE) ? ax_view_for_id(owner.hostView, n->native) : now[@(n->id)];
+        if (!object) continue;
+        BOOL top = n->parent == 0 || [natives containsObject:@(n->parent)];
+        // the object a node hangs from: its native container's document, or the host
+        id parent;
+        NSMutableArray *list;
+        if (top) {
+            parent = owner.hostView;
+            if (n->owner != 0) {
+                NSView *container = ax_view_for_id(owner.hostView, n->owner);
+                if ([container isKindOfClass:[NSScrollView class]]) parent = ((NSScrollView *)container).documentView;
+            }
+            list = levels[@(n->owner)];
+            if (!list) levels[@(n->owner)] = list = [NSMutableArray array];
+        } else {
+            parent = now[@(n->parent)];
+            list = kids[@(n->parent)];
+            if (!list) kids[@(n->parent)] = list = [NSMutableArray array];
+        }
+        [list addObject:object];
+        if ([object isKindOfClass:[FabrumAXElement class]]) ((FabrumAXElement *)object).axParent = parent;
+    }
+    for (FabrumAXElement *element in order) element.axChildren = kids[@(element.nodeId)] ?: @[];
+    for (NSNumber *key in old) if (!now[key]) ((FabrumAXElement *)old[key]).axParent = nil;
+    owner.axElements = now;
+    owner.axOrder = order;
+    owner.axLevels = levels;
+
+    if (structure) ax_notify(owner, owner.hostView, NSAccessibilityLayoutChangedNotification);
+    for (FabrumAXElement *element in changed) ax_notify(owner, element, NSAccessibilityValueChangedNotification);
+    if (focused != owner.axFocused) {
+        owner.axFocused = focused;
+        FabrumAXElement *element = focused ? now[@(focused)] : nil;
+        if (element) ax_notify(owner, element, NSAccessibilityFocusedUIElementChangedNotification);
+    }
+}
+
+// What the accessibility API of the host view reports, for tests: one line
+// for each object, depth first, with its role, subrole, label, value and
+// frame in screen points, as `NSAccessibility` gives them.
+static void ax_dump_object(id object, int depth, NSMutableString *out) {
+    if (depth > 12) return;
+    NSString *role = [object accessibilityRole] ?: @"";
+    NSString *sub = [object respondsToSelector:@selector(accessibilitySubrole)] ? ([object accessibilitySubrole] ?: @"") : @"";
+    NSString *label = [object accessibilityLabel] ?: @"";
+    id value = [object accessibilityValue];
+    NSRect frame = [object accessibilityFrame];
+    BOOL enabled = [object isAccessibilityEnabled];
+    BOOL focused = [object isAccessibilityFocused];
+    BOOL element = [object isAccessibilityElement];
+    if (element || [object isKindOfClass:[FabrumAXElement class]]) {
+        [out appendFormat:@"%*s%@|%@|%@|%@|%.0f,%.0f,%.0f,%.0f|%d%d\n", depth * 2, "", role, sub, label, value ?: @"", frame.origin.x,
+                          frame.origin.y, frame.size.width, frame.size.height, enabled, focused];
+    }
+    for (id child in [object accessibilityChildren] ?: @[]) ax_dump_object(child, depth + (element ? 1 : 0), out);
+}
+
+// Copies a string to `out`, cut at `cap`. Returns the length written.
+static size_t ax_copy(NSString *text, char *out, size_t cap) {
+    const char *utf8 = text.UTF8String;
+    size_t n = strlen(utf8);
+    if (n > cap) n = cap;
+    memcpy(out, utf8, n);
+    return n;
+}
+
+size_t fabrum_appkit_ax_dump(void *context, char *out, size_t cap) {
+    FabrumWindowContext *owner = context ? (__bridge FabrumWindowContext *)context : active_owner();
+    NSMutableString *text = [NSMutableString string];
+    ax_dump_object(owner.hostView, 0, text);
+    return ax_copy(text, out, cap);
+}
+
+// Finds the object with a role and a label through the accessibility API,
+// depth first.
+static id ax_find(id object, NSString *role, NSString *label, int depth) {
+    if (depth > 12) return nil;
+    if ([[object accessibilityRole] isEqualToString:role] && [([object accessibilityLabel] ?: @"") isEqualToString:label]) return object;
+    for (id child in [object accessibilityChildren] ?: @[]) {
+        id found = ax_find(child, role, label, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+// Does an action (an AXA value) to the object with a role and a label,
+// through the accessibility API, as VoiceOver would. Returns whether it
+// found one and it did it.
+bool fabrum_appkit_ax_perform(void *context, const char *role, const char *label, int action, double argument) {
+    FabrumWindowContext *owner = context ? (__bridge FabrumWindowContext *)context : active_owner();
+    id object = ax_find(owner.hostView, @(role), @(label), 0);
+    if (!object) return false;
+    switch (action) {
+    case AXA_PRESS: return [object accessibilityPerformPress];
+    case AXA_INCREMENT: return [object accessibilityPerformIncrement];
+    case AXA_DECREMENT: return [object accessibilityPerformDecrement];
+    case AXA_FOCUS: [object setAccessibilityFocused:YES]; return true;
+    case AXA_SET_VALUE: [object setAccessibilityValue:@(argument)]; return true;
+    default: return false;
+    }
+}
+
+// The role and label of what accessibilityHitTest: gives at a point of the
+// host view, in points from its top left.
+size_t fabrum_appkit_ax_hit(void *context, double x, double y, char *out, size_t cap) {
+    FabrumWindowContext *owner = context ? (__bridge FabrumWindowContext *)context : active_owner();
+    NSView *host = owner.hostView;
+    NSPoint inWindow = [host convertPoint:NSMakePoint(x, y) toView:nil];
+    NSPoint screen = [host.window convertPointToScreen:inWindow];
+    id hit = [host accessibilityHitTest:screen];
+    NSString *text = hit ? [NSString stringWithFormat:@"%@|%@", [hit accessibilityRole] ?: @"", [hit accessibilityLabel] ?: @""] : @"";
+    return ax_copy(text, out, cap);
+}
+
+// The role and label of the host's accessibilityFocusedUIElement.
+size_t fabrum_appkit_ax_focused(void *context, char *out, size_t cap) {
+    FabrumWindowContext *owner = context ? (__bridge FabrumWindowContext *)context : active_owner();
+    id focused = [owner.hostView accessibilityFocusedUIElement];
+    NSString *text = focused ? [NSString stringWithFormat:@"%@|%@", [focused accessibilityRole] ?: @"", [focused accessibilityLabel] ?: @""] : @"";
+    return ax_copy(text, out, cap);
+}
+
+// The notifications posted so far, oldest first, one name for each line.
+size_t fabrum_appkit_ax_notifications(void *context, char *out, size_t cap) {
+    FabrumWindowContext *owner = context ? (__bridge FabrumWindowContext *)context : active_owner();
+    return ax_copy([owner.axLog componentsJoinedByString:@"\n"], out, cap);
+}
+
+void fabrum_appkit_ax_clear_notifications(void *context) {
+    FabrumWindowContext *owner = context ? (__bridge FabrumWindowContext *)context : active_owner();
+    [owner.axLog removeAllObjects];
+}
+
+// Asks for the tree, as a first query from assistive technology does.
+void fabrum_appkit_ax_enable(void *context) {
+    FabrumWindowContext *owner = context ? (__bridge FabrumWindowContext *)context : active_owner();
+    ax_activate(owner);
+}
+
 // A scroll view's document: what fabrum lays the content out in, top left
 // first, with canvas layers and controls as subviews.
 @interface FabrumDocumentView : NSView
@@ -697,6 +1156,19 @@ FABRUM_FOCUS_REPORTING
 @implementation FabrumDocumentView
 - (BOOL)isFlipped {
     return YES;
+}
+
+// The drawn elements in the document and its native views, in the tree's
+// order, once assistive technology has asked for the tree.
+- (NSArray *)accessibilityChildren {
+    FabrumWindowContext *owner = owner_of(self);
+    NSScrollView *scroll = self.enclosingScrollView;
+    if (owner && [scroll conformsToProtocol:@protocol(FabrumElement)]) {
+        ax_activate(owner);
+        NSArray *level = ax_level(owner, ((id<FabrumElement>)scroll).fabrumId);
+        if (level) return level;
+    }
+    return [super accessibilityChildren];
 }
 @end
 
@@ -1191,6 +1663,35 @@ static size_t utf8_length(NSString *string, NSUInteger utf16_end) {
     return YES;
 }
 
+// The drawn elements of the window, with the native views in their place, in
+// the tree's order, once assistive technology has asked for the tree.
+- (NSArray *)accessibilityChildren {
+    FabrumWindowContext *owner = owner_of(self);
+    ax_activate(owner);
+    NSArray *level = ax_level(owner, 0);
+    return level ?: [super accessibilityChildren];
+}
+
+- (id)accessibilityHitTest:(NSPoint)screenPoint {
+    FabrumWindowContext *owner = owner_of(self);
+    if (owner.axEnabled && owner.window) {
+        NSRect rect = [owner.window convertRectFromScreen:NSMakeRect(screenPoint.x, screenPoint.y, 0, 0)];
+        NSPoint local = [self convertPoint:rect.origin fromView:nil];
+        FabrumAXElement *element = ax_element_at(owner, local);
+        if (element) return element;
+    }
+    return [super accessibilityHitTest:screenPoint];
+}
+
+- (id)accessibilityFocusedUIElement {
+    FabrumWindowContext *owner = owner_of(self);
+    if (owner.axEnabled && owner.axFocused != 0) {
+        FabrumAXElement *element = owner.axElements[@(owner.axFocused)];
+        if (element) return element;
+    }
+    return [super accessibilityFocusedUIElement];
+}
+
 - (void)setFrameSize:(NSSize)size {
     FabrumWindowContext *owner = owner_of(self);
     [super setFrameSize:size];
@@ -1416,6 +1917,8 @@ void *fabrum_appkit_open(fabrum_appkit_options options, fabrum_appkit_host callb
         [window setFrameTopLeftPoint:NSMakePoint(NSMinX(primary.frame) + options.x, NSMaxY(primary.frame) - options.y)];
     } else [window center];
     owner.ready = YES;
+    // a screen reader is running: it will ask for the tree
+    if (NSWorkspace.sharedWorkspace.isVoiceOverEnabled) ax_activate(owner);
     [windows addObject:owner];
     if (owner.visible) {
         if (owner.neverActivate) [window orderFrontRegardless];

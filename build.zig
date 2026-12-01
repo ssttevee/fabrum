@@ -150,6 +150,20 @@ pub fn build(b: *std.Build) void {
             b.step("build-appkit-input", "Compile the AppKit input tests without opening windows").dependOn(&input.step);
             input_run.step.dependOn(&timed_run.step);
             run.step.dependOn(&input_run.step);
+            const ax = b.addExecutable(.{
+                .name = "native-appkit-a11y-tests",
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path("test/native_appkit_a11y.zig"),
+                    .target = target,
+                    .optimize = optimize,
+                    .imports = &.{.{ .name = "fabrum", .module = mod }},
+                }),
+            });
+            const ax_run = b.addRunArtifact(ax);
+            b.step("test-appkit-a11y", "Run the accessibility tree tests of drawn content on AppKit (requires a desktop)").dependOn(&ax_run.step);
+            b.step("build-appkit-a11y", "Compile the AppKit accessibility tests without opening windows").dependOn(&ax.step);
+            ax_run.step.dependOn(&input_run.step);
+            run.step.dependOn(&ax_run.step);
         }
         if (features.win32) {
             var previous: *std.Build.Step = &single_run.step;
@@ -471,7 +485,7 @@ fn addExamples(b: *std.Build, test_step: *std.Build.Step, mod: *std.Build.Module
 /// What goes into one `fabrum` module: its platform, and the renderers
 /// that come with fabrum.
 /// The web build: `zig build web` installs each web example into
-/// `zig-out/web/<name>/` (`index.html`, `fabrum.js`, `controls.js`, `text.js` and `<name>.wasm`, with
+/// `zig-out/web/<name>/` (`index.html`, `fabrum.js`, `controls.js`, `text.js`, `a11y.js` and `<name>.wasm`, with
 /// relative URLs only, so the folder works under any path prefix), and
 /// `zig build test-web-node` runs the module in Node, with no browser.
 fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.OptimizeMode) void {
@@ -509,7 +523,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     });
     const web_dir = "src/app/platform/web/";
     // what each example's folder gets as it is, next to its page and module
-    const shared = [_][]const u8{ "fabrum.js", "controls.js", "text.js", "services.js", "tasks.js", "input.js", "pwa/pwa.js", "pwa/icon-192.png", "pwa/icon-512.png" };
+    const shared = [_][]const u8{ "fabrum.js", "controls.js", "text.js", "services.js", "tasks.js", "input.js", "a11y.js", "pwa/pwa.js", "pwa/icon-192.png", "pwa/icon-512.png" };
     // the whole site, as a directory in the build cache: installed into zig-out/web,
     // and served by the browser tests
     const site = b.addWriteFiles();
@@ -588,6 +602,11 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     controls_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
     controls_node.addFileArg(form_wasm.?);
     node_step.dependOn(&controls_node.step);
+    const a11y_node = b.addSystemCommand(&.{"node"});
+    a11y_node.addFileArg(b.path("test/web/a11y_test.mjs"));
+    a11y_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
+    a11y_node.addFileArg(form_wasm.?);
+    node_step.dependOn(&a11y_node.step);
     const grid_node = b.addSystemCommand(&.{"node"});
     grid_node.addFileArg(b.path("test/web/grid_test.mjs"));
     grid_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
@@ -905,10 +924,10 @@ fn addBench(b: *std.Build, features: Features, target: std.Build.ResolvedTarget)
     mod.addOptions("fabrum_options", features.options(b));
     features.addSources(b, mod);
     addSegmentation(b, mod, target, optimize);
-    const step = b.step("bench", "Measure the frame cost of long lists, virtual lists, rich text and a grid (ReleaseFast; add -Dphase_timings=true for phases)");
+    const step = b.step("bench", "Measure the frame cost of long lists, virtual lists, rich text, a grid and the accessibility tree (ReleaseFast; add -Dphase_timings=true for phases)");
     // one after the other, so that they do not disturb each other's times
     var previous: ?*std.Build.Step = null;
-    inline for (.{ .{ "bench-long-list", "bench/long_list.zig" }, .{ "bench-virtual-list", "bench/virtual_list.zig" }, .{ "bench-rich-list", "bench/rich_list.zig" }, .{ "bench-grid", "bench/grid.zig" } }) |bench| {
+    inline for (.{ .{ "bench-long-list", "bench/long_list.zig" }, .{ "bench-virtual-list", "bench/virtual_list.zig" }, .{ "bench-rich-list", "bench/rich_list.zig" }, .{ "bench-grid", "bench/grid.zig" }, .{ "bench-accessibility", "bench/accessibility.zig" } }) |bench| {
         const exe = b.addExecutable(.{
             .name = bench[0],
             .root_module = b.createModule(.{

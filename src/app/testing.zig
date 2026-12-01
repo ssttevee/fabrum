@@ -44,6 +44,7 @@ const MouseEvent = @import("input.zig").MouseEvent;
 const KeyEvent = @import("input.zig").KeyEvent;
 const platform = @import("platform.zig");
 const runtime = @import("runtime.zig");
+const a11y = @import("a11y.zig");
 const Config = runtime.Config;
 const ScrollInfo = runtime.ScrollInfo;
 const Capabilities = @import("capabilities.zig").Capabilities;
@@ -173,6 +174,8 @@ pub fn Harness(comptime config: Config, comptime Root: type) type {
             capabilities: ?Capabilities = null,
             /// Which keys mean which edit commands, or the platform's own.
             keymap: ?Keymap = null,
+            /// Whether the accessibility tree is on, for `a11yTree`.
+            accessibility: bool = true,
             /// Who performs async imports (`Update.runImport`): the
             /// operation's own function on `runTasks` (the default), or a fake
             /// page that records starts and cancels, and answers when the
@@ -215,6 +218,7 @@ pub fn Harness(comptime config: Config, comptime Root: type) type {
                 .tree = tree,
             };
             result.runtime.core.tasks.queued = true;
+            result.runtime.setAccessibility(options.accessibility);
             if (options.imports == .fake) {
                 const fake = try gpa.create(FakeImports);
                 fake.* = .{ .gpa = gpa };
@@ -252,6 +256,43 @@ pub fn Harness(comptime config: Config, comptime Root: type) type {
         /// Moves time on by `duration`, then runs a frame.
         pub fn advance(self: *Self, duration: std.Io.Duration) !void {
             self.now = self.now.addDuration(duration);
+            try self.frame();
+        }
+
+        /// The accessibility tree of the last frame.
+        pub fn a11yTree(self: *const Self) a11y.Tree {
+            return self.runtime.accessibilityTree();
+        }
+
+        /// What the last frame changed in the accessibility tree.
+        pub fn a11yDiff(self: *const Self) a11y.Diff {
+            return self.runtime.accessibilityDiff();
+        }
+
+        /// The first node of `role` with `label` (any label if null), in
+        /// document order.
+        pub fn findRole(self: *const Self, role: a11y.Role, label: ?[]const u8) ?*const a11y.Node {
+            return self.runtime.accessibilityTree().findRole(role, label);
+        }
+
+        /// The first node with `label`.
+        pub fn findLabel(self: *const Self, label: []const u8) ?*const a11y.Node {
+            return self.runtime.accessibilityTree().findLabel(label);
+        }
+
+        /// Fails unless the tree has a node of `role` with `label`.
+        pub fn expectRole(self: *const Self, role: a11y.Role, label: ?[]const u8) error{TestExpectedRole}!*const a11y.Node {
+            return self.findRole(role, label) orelse {
+                std.debug.print("no {s} node with label {?s} in the accessibility tree\n", .{ @tagName(role), label });
+                return error.TestExpectedRole;
+            };
+        }
+
+        /// Asks for `action` on `node` as assistive technology does, then
+        /// runs the frame that follows.
+        pub fn a11yAction(self: *Self, node: *const a11y.Node, action: a11y.ActionKind, argument: ?f64) !void {
+            const id = node.id;
+            try self.runtime.accessibilityAction(id, action, argument);
             try self.frame();
         }
 

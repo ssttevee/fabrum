@@ -649,6 +649,36 @@ Foundation and UniformTypeIdentifiers; the Objective-C half is
   `imeRect` (the `NSTextInputClient` calls of the canvas), `sendAction` and
   `menuEnabled`.
 
+### Accessibility
+
+Drawn content is in the accessibility tree of the host view (hybrid-design §23).
+The tree is off until a client asks. The first query of `accessibilityChildren`
+(or VoiceOver running at the start) turns it on. The next frame builds it, and
+the shell posts `AXLayoutChanged`.
+
+- The host view returns the drawn elements of the window, with each native
+  view where the tree has its placeholder, in document order. A native scroll
+  view's document view returns the elements inside it (the rows of a list).
+  Canvas layers are not elements.
+- An element (`FabrumAXElement`) has a role, a label, a value, a frame in screen
+  points, and the actions press, increment, decrement, set value and focus.
+  Roles: `AXButton`, `AXStaticText`, `AXHeading` (the value is the level),
+  `AXLink`, `AXCheckBox` (a switch has the `AXSwitch` subrole), `AXRadioButton`,
+  `AXSlider`, `AXProgressIndicator`, `AXTextField`, `AXIncrementor`,
+  `AXPopUpButton`, `AXList` (rows are `AXGroup` with `AXListItem`), `AXMenu`,
+  `AXMenuItem`, `AXImage` and `AXGroup`.
+- `accessibilityHitTest:` finds the element at a point. `accessibilityFocusedUIElement`
+  gives the drawn focus.
+- Notifications: `AXLayoutChanged` when nodes come or go, `AXValueChanged`
+  for a node that changed, and `AXFocusedUIElementChanged` for focus.
+- A row of a list has `accessibilityIndex`, `accessibilityRowCount` for a list, and the
+  help text "8 of 100". AppKit has no standard row count attribute for a plain list.
+- `WindowAutomation` has `accessibilityEnable`, `accessibilityDump` (the tree, as
+  the `NSAccessibility` API of the host view reports it), `accessibilityPerform`,
+  `accessibilityHit`, `accessibilityFocused` and `accessibilityNotifications`.
+  `zig build test-appkit-a11y` runs `test/native_appkit_a11y.zig` in a window
+  (needs a desktop).
+
 ### Keys and input methods
 
 Native controls keep their own keys. The canvas view (layer 0) takes keys only
@@ -1341,7 +1371,7 @@ Exports:
 
 | Export | Signature | What it does |
 |---|---|---|
-| `fabrum_start` | `(width, height, flags) -> u32` | makes the runtime; 0 is success. Flags: coarse pointer (1), reduced motion (2), dark (4), Apple (8), DOM controls (16), inline text (32) |
+| `fabrum_start` | `(width, height, flags) -> u32` | makes the runtime; 0 is success. Flags: coarse pointer (1), reduced motion (2), dark (4), Apple (8), DOM controls (16), inline text (32), accessibility mirror (64) |
 | `fabrum_resize` | `(width, height)` | a new viewport size, in CSS pixels |
 | `fabrum_invalidate` | `()` | draws everything in the next frame |
 | `fabrum_next_frame` | `() -> f64` | negative: idle. Zero: due now. Else the time it is due |
@@ -1394,6 +1424,49 @@ test-web-node` does this with a fake page (see Tests).
 - Text is measured by the browser, so the layout depends on the fonts of the
   device. `Style.font_family == null` is `system-ui`. A family name is quoted,
   and `sans-serif` follows it as the fallback.
+
+### Accessibility
+
+The page keeps a DOM mirror of the accessibility tree of drawn content
+(`web/a11y.js`, see hybrid-design §23). `start` makes it unless
+`options.accessibility` is `false`. It needs the `fabrum_start` flag
+`accessibility` (64), which the script sets when it has a mirror.
+
+- The module calls the import `a11y_update(ptr, len)` after a frame that
+  changed the tree. The record is the accessibility batch of `web/wire.zig`.
+- The mirror is a `<div data-fabrum-a11y>` in the host, with the same
+  nesting as the tree. Its elements are transparent, take no pointer events,
+  and sit at the frames of the nodes. They have ARIA roles, labels and
+  states: `list` and `listitem` (with `aria-setsize` and `aria-posinset`, and
+  `aria-rowcount` on the list), `button`, `link`, `checkbox`, `switch`,
+  `radio`, `slider`, `progressbar`, `textbox`, `spinbutton`, `heading` with
+  `aria-level`, `dialog`, `menu` and `menuitem`.
+- A focusable node has an element with `tabindex="-1"`. The mirror gives it
+  DOM focus when drawn focus moves. When something focuses a mirror element
+  (a screen reader), the mirror asks for the `focus` action.
+- A `click` on a mirror element is a `press` action (`fabrum_a11y_action`). A
+  real pointer never gets to the element.
+- A native placeholder has `aria-owns` to the DOM control.
+- Tab and Shift-Tab: the module takes them while drawn focus is not at an end.
+  At the end of the Tab order (`Runtime.focusWraps`), the script does not call the
+  module. It clears drawn focus (`fabrum_blur`) and focuses the next element of
+  the page that Tab reaches (`exitFocus`).
+- Text that the page shows as DOM text (rich text, see "Text on the web") has a
+  placeholder node with the flag `dom_text`. The mirror makes no element for it,
+  because the browser's own text is in the accessibility tree already. The app sets
+  nothing. `isDomOwned(id)` (an option of `start`) can name more nodes for tools.
+- The mirror takes DOM focus only from the host, its elements or the page body. A
+  dialog, a menu or a field of the page keeps its focus. Focus that moves into the
+  host does not end a press (the host's `blur` ignores it).
+- A grid (`ui.grid`) is a text input to assistive technology, with the `label` option,
+  and takes the focus like other drawn elements.
+
+Exports added: `fabrum_a11y_action(id_lo, id_hi, action, argument)`,
+`fabrum_a11y_resync()` and `fabrum_blur()`.
+
+`test/web/a11y_test.mjs` (in `zig build test-web-node`) checks the batch
+format, the elements, order and removal, actions, focus and Tab on the fake
+DOM, with the form example's drawn widgets.
 
 ### Async imports on the web
 

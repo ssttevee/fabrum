@@ -50,6 +50,7 @@ const TextGeometry = text_editor.TextGeometry;
 const Reconciler = @import("reconciler.zig").Reconciler;
 const list_api = @import("list.zig");
 const selection_api = @import("selection.zig");
+const a11y_api = @import("a11y.zig");
 const FocusEntry = Reconciler.FocusEntry;
 const makeBorrowed = @import("message.zig").makeBorrowed;
 
@@ -291,6 +292,7 @@ pub fn Runtime(comptime config: Config) type {
                     .platform = options.platform,
                     .imports = options.imports,
                     .arena = .init(gpa),
+                    .a11y = .init(gpa),
                     .context = try .init(gpa, options.context),
                     .rich_cache = .init(gpa),
                     .make_text = makeText,
@@ -571,6 +573,58 @@ pub fn Runtime(comptime config: Config) type {
         /// of the only scope. Returns whether it selected.
         pub fn selectAllText(self: *Self) bool {
             return selection_api.selectAll(&self.core);
+        }
+
+        /// Turns the accessibility tree on or off. While it is on, each
+        /// frame builds the tree of drawn content and native placeholders
+        /// (`accessibilityTree`) and what changed (`accessibilityDiff`).
+        /// A platform turns it on when assistive technology can use it:
+        /// the web always, AppKit when a client asks. Turning it on asks
+        /// for a frame.
+        pub fn setAccessibility(self: *Self, enabled: bool) void {
+            const state = &self.core.a11y;
+            if (enabled and !state.enabled) self.core.dirty = true;
+            state.enabled = enabled;
+            if (!enabled) {
+                state.tree = .{};
+                state.diff = .{};
+                state.built = false;
+            }
+        }
+
+        /// Whether the accessibility tree is on.
+        pub fn accessibilityEnabled(self: *const Self) bool {
+            return self.core.a11y.enabled;
+        }
+
+        /// The accessibility tree of the last frame, empty while it is
+        /// off. Valid until the next frame starts.
+        pub fn accessibilityTree(self: *const Self) a11y_api.Tree {
+            return self.core.a11y.tree;
+        }
+
+        /// What the last frame changed in the tree. The whole tree is
+        /// added in the first frame after the tree is turned on. Valid
+        /// until the next frame starts.
+        pub fn accessibilityDiff(self: *const Self) a11y_api.Diff {
+            return self.core.a11y.diff;
+        }
+
+        /// Counts up each frame whose tree differs from the one before.
+        pub fn accessibilityGeneration(self: *const Self) u64 {
+            return self.core.a11y.generation;
+        }
+
+        /// Does what assistive technology asked of the node `id` of the
+        /// last tree: press it, focus it, step or set its value, or scroll
+        /// it into view. The effects go through the messages of the
+        /// element, as a click does, and queued messages are processed.
+        /// Fails with `error.NoSuchNode` for a node the last tree does not
+        /// have, and with `error.Unsupported` for an action the node cannot
+        /// do now.
+        pub fn accessibilityAction(self: *Self, id: u64, action: a11y_api.ActionKind, argument: ?f64) anyerror!void {
+            try self.core.deliverDeferred();
+            return a11y_api.perform(&self.core, id, action, argument);
         }
 
         /// The last frame's canvas layers and native views, for the
@@ -933,6 +987,8 @@ pub const Core = struct {
     lists: std.AutoHashMapUnmanaged(u64, list_api.State) = .empty,
     /// The text selection and the text units of the frame in its scopes.
     sel: selection_api.State = .{},
+    /// Accessibility declarations, and the tree built from them.
+    a11y: a11y_api.State,
     list_frames: std.ArrayList(list_api.Frame) = .empty,
     list_rows: std.ArrayList(list_api.RowRef) = .empty,
     /// This frame's scrollbar thumbs, by their element ID, to the
@@ -1028,6 +1084,7 @@ pub const Core = struct {
 
     fn deinit(self: *Core) void {
         self.sel.deinit(self.gpa);
+        self.a11y.deinit(self.gpa);
         self.tasks.deinit(self);
         var instances = self.instances.valueIterator();
         while (instances.next()) |instance| {
@@ -1163,6 +1220,7 @@ pub const Core = struct {
         self.list_frames.clearRetainingCapacity();
         self.list_rows.clearRetainingCapacity();
         self.sel.begin();
+        self.a11y.begin();
         self.thumbs.clearRetainingCapacity();
         self.text_geometries.clearRetainingCapacity();
         self.close_guard = null;
@@ -1239,6 +1297,7 @@ pub const Core = struct {
         const refocus = self.modal != null and self.focus == null and self.reconciler.chain.items.len > 0;
         if (refocus) self.focusEntry(self.reconciler.chain.items[0]);
 
+        try a11y_api.build(self);
         try self.sweep();
         try self.tasks.finish(self);
         try self.sweepScrolls();
@@ -1366,7 +1425,7 @@ pub const Core = struct {
     /// An error from an `update` stops processing and is returned: the
     /// message that failed is consumed, and the messages after it stay
     /// queued, in order, for the next call.
-    fn processMessages(self: *Core) anyerror!void {
+    pub fn processMessages(self: *Core) anyerror!void {
         while (true) {
             {
                 self.queue_mutex.lockUncancelable(self.io);
@@ -1454,7 +1513,7 @@ pub const Core = struct {
 
     /// Delivers the native events reported during the last frame, in
     /// order. An `update`'s error stops it, with the rest still waiting.
-    fn deliverDeferred(self: *Core) anyerror!void {
+    pub fn deliverDeferred(self: *Core) anyerror!void {
         if (self.delivering_deferred) return;
         self.delivering_deferred = true;
         defer self.delivering_deferred = false;
@@ -1557,6 +1616,8 @@ pub const Core = struct {
     fn focusWraps(self: *const Core, direction: FocusDirection) bool {
         if (self.modal != null) return false;
         const chain = self.reconciler.chain.items;
+        // nothing to focus: the keyboard has no place here
+        if (chain.len == 0) return true;
         const focus = self.focus orelse return false;
         const current = self.chainIndex(focus) orelse return false;
         return switch (direction) {
@@ -1624,6 +1685,18 @@ pub const Core = struct {
         } else {
             self.pending_focus = id;
             self.dirty = true;
+        }
+    }
+
+    /// Focus for a native element, as assistive technology asks for it.
+    pub fn requestNativeFocus(self: *Core, id: native.Id) void {
+        for (self.reconciler.chain.items) |entry| {
+            if (entry.native != null and entry.native.? == id) {
+                self.focus_visible = true;
+                self.focusEntry(entry);
+                self.scrollIntoView(entry.unit);
+                return;
+            }
         }
     }
 
@@ -2346,8 +2419,14 @@ pub const Core = struct {
     /// element is in view, as far as each can.
     pub fn scrollIntoView(self: *Core, id: u64) void {
         const unit = self.context.getUnitById(.fromInt(id)) orelse return;
-        var box = unit.bbox;
-        var index = unit.parent;
+        self.scrollBoxIntoView(unit.parent, unit.bbox);
+    }
+
+    /// Scrolls every scroll container from the unit `start` (an ancestor of
+    /// the box) up, so that `box`, in window points, is in view.
+    pub fn scrollBoxIntoView(self: *Core, start: usize, box_in: Rect) void {
+        var box = box_in;
+        var index = start;
         while (true) : (index = self.context.units.items[index].parent) {
             const ancestor = &self.context.units.items[index];
             if (ancestor.id != 0) if (self.scrolls.getPtr(ancestor.id)) |state| {

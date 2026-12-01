@@ -36,6 +36,8 @@ If you're new to fabrum, read these in order:
   reporting progress, and who owns the results.
 - **[Timers and animation](timers-and-animation.md).** Changing state after
   a delay, animating over time, and only redrawing when something moves.
+- **[Make drawn content accessible](accessibility.md).** Roles, names and
+  states for drawn elements, tests of the tree, and a VoiceOver check.
 - **[Show a long list](virtual-lists.md).** Lists of thousands of rows with
   rows of different heights. The view stays at the bottom for a chat, and
   keeps still when rows above it change.
