@@ -26,6 +26,7 @@
 
 import { Controls, Reader } from "./controls.js";
 import { Services } from "./services.js";
+import { Tasks, mergeImports } from "./tasks.js";
 
 export { Controls, EVENTS } from "./controls.js";
 
@@ -83,11 +84,14 @@ export class Fabrum {
     this.controls = null;
     /** Frames that the page ran: a page without work runs none. */
     this.framesRun = 0;
+    /** Async imports (`Update.runImport`): the functions are `env.tasks`. */
+    this.tasks = new Tasks(this, env.tasks);
   }
 
   /** Instantiates the module from a URL, a Response, or bytes. */
   async load(source) {
-    const imports = { fabrum: this.imports() };
+    // the app's own imports come first: the framework's namespace can not be replaced
+    const imports = { ...mergeImports(this, this.env.imports), fabrum: this.imports() };
     let result;
     if (typeof source === "string" || source instanceof URL) source = fetch(source);
     source = await source;
@@ -128,6 +132,7 @@ export class Fabrum {
       draw: (layer, ptr, len, offsetX, offsetY) => this.draw(layer, new DataView(this.memory.buffer, ptr, len), offsetX, offsetY),
       ...this.nativeImports(),
       ...this.serviceImports(),
+      ...this.tasks.imports(),
     };
   }
 
@@ -439,6 +444,36 @@ export class Fabrum {
     }
   }
 
+  /**
+   * Copies `data` (a string or bytes) into the module's memory, calls
+   * `use(ptr, len)`, and frees the copy. Returns what `use` returns.
+   * For the app's own imports: never keep `ptr` after `use` returns.
+   */
+  withBytes(data, use) {
+    // copy first: a view into the module's memory is lost when `fabrum_alloc` grows it
+    const bytes = typeof data === "string" ? this.encoder.encode(data) : new Uint8Array(data.buffer ?? data, data.byteOffset ?? 0, data.byteLength).slice();
+    const size = bytes.length || 1;
+    const ptr = this.exports.fabrum_alloc(size);
+    if (!ptr) throw new Error("fabrum: the module is out of memory");
+    try {
+      // the memory can have grown in the call: look at the buffer again
+      new Uint8Array(this.memory.buffer, ptr, bytes.length).set(bytes);
+      return use(ptr, bytes.length);
+    } finally {
+      this.exports.fabrum_free(ptr, size);
+    }
+  }
+
+  /**
+   * Posts a string or bytes to a handler that the app registered with
+   * `interop.onPost`. Returns false for a number that is not live. A frame
+   * runs afterwards. Call it from a callback of the page, not from inside
+   * an import.
+   */
+  post(handle, data) {
+    return this.withBytes(data, (ptr, len) => this.enter((x) => x.fabrum_post(handle, ptr, len))) !== 0;
+  }
+
   /** Starts the app. Sizes are CSS pixels. Returns false if the module failed to start. */
   start(width, height, dpr, flags) {
     this.width = width;
@@ -601,6 +636,7 @@ export class Fabrum {
     this.stop();
     this.controls?.dispose();
     this.env.services?.dispose();
+    this.tasks.dispose();
   }
 
   /** Cancels what is scheduled. */
@@ -678,6 +714,9 @@ export async function start(source, options = {}) {
 
   const measureCanvas = doc.createElement("canvas");
   const env = {
+    // `tasks` and `imports`: the app's own JS (see tasks.js)
+    tasks: options.tasks,
+    imports: options.imports,
     now: () => performance.now(),
     random: (bytes) => crypto.getRandomValues(bytes),
     log: (level, text) => console[LOG_METHODS[level] ?? "log"](text),

@@ -537,10 +537,44 @@ for (const engine of engines) {
       await context.close();
     });
 
+    test("fetch: an async import loads a file, fails with 404, and cancels", async () => {
+      const context = await newContext();
+      const { page, logs, errors } = await open(context, "fetch", { drawn: false });
+      const press = (name) => page.getByRole("button", { name }).click();
+      await press("Fetch data");
+      assert.equal(await logged(logs, /^ok /), "ok title=Notes from the server items=3");
+      // the server answers 404 for a missing file: the import fails with its message
+      await press("Fetch missing");
+      assert.equal(await logged(logs, /^failed /), "failed HTTP 404");
+      // a slow fetch is canceled before it ends: nothing arrives afterwards
+      const from = logs.length;
+      await press("Fetch slowly");
+      await logged(logs, /^loading data.json\?delay=1500$/, from);
+      await press("Cancel");
+      await logged(logs, /^canceled$/, from);
+      await page.waitForTimeout(2200);
+      assert.deepEqual(logs.slice(from), ["loading data.json?delay=1500", "canceled"], "a canceled fetch posts nothing");
+      // a slow fetch that is not canceled ends
+      await press("Fetch slowly");
+      await logged(logs, /^ok /, from);
+      // the app's own import: the page posts a message to the handler that the app registered
+      await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+      await logged(logs, /^network offline$/);
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await logged(logs, /^network online$/);
+      // the data file is cached for offline use
+      await until(() => page.evaluate(async () => !!(await navigator.serviceWorker.ready).active));
+      const keys = await page.evaluate(async () => (await (await caches.open((await caches.keys())[0])).keys()).map((r) => new URL(r.url).pathname));
+      assert.ok(keys.includes("/a/b/fetch/data.json") && keys.includes("/a/b/fetch/tasks.js"), `cached: ${keys}`);
+      // the browser logs the 404 itself
+      assert.deepEqual(errors.filter((e) => !/404/.test(e)), []);
+      await context.close();
+    });
+
     test("the manifest, the icons and the service worker are served under the prefix", async () => {
       const context = await newContext();
       const page = await context.newPage();
-      for (const example of ["counter", "form", "long_list", "transcript", "services"]) {
+      for (const example of ["counter", "form", "long_list", "transcript", "services", "fetch"]) {
         await page.goto(url(`${example}/`));
         const manifestUrl = await page.evaluate(() => document.querySelector('link[rel="manifest"]').href);
         assert.equal(manifestUrl, url(`${example}/manifest.webmanifest`));

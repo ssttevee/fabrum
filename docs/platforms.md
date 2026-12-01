@@ -1328,6 +1328,8 @@ Imports, in the `fabrum` namespace:
 | `service` | `(kind, id, ptr, len) -> u32` | starts a service request (see "Services on the web"); 0 if the page can not do it |
 | `location_get` | `(ptr, cap) -> u32` | writes the page URL relative to the base; returns the length it needs |
 | `location_set` | `(mode, ptr, len) -> u32` | pushes (0) or replaces (1) the history entry; 1 if the URL is outside the base |
+| `task_start` | `(id_lo, id_hi, name_ptr, name_len, arg_ptr, arg_len) -> u32` | starts an async import (see "Async imports on the web"); 0 if the page can not run imports |
+| `task_cancel` | `(id_lo, id_hi)` | drops an async import; the page posts no answer for it |
 
 Exports:
 
@@ -1354,7 +1356,9 @@ Exports:
 | `fabrum_popstate` | `(ptr, len)` | the user moved in the history; the text is the new relative URL |
 | `fabrum_should_close` | `() -> u32` | the page is about to unload; 0 if a close guard of the app holds it |
 | `fabrum_scratch` | `() -> ptr` | 256 bytes for short strings |
-| `fabrum_alloc`, `fabrum_free` | `(len)`, `(ptr, len)` | memory for longer strings |
+| `fabrum_alloc`, `fabrum_free` | `(len)`, `(ptr, len)` | memory for longer strings. `free` needs the same length as `alloc` (use 1 for an empty string) |
+| `fabrum_task_done` | `(id_lo, id_hi, status, ptr, len)` | answers an async import: status 0 is a result, else a failure message |
+| `fabrum_post` | `(handle, ptr, len) -> u32` | posts bytes to a handler of `interop.onPost`; 0 if the number is not live |
 
 The `Fabrum` class in the script takes an `env` object (clock, canvas
 layers, timers) so a test can run a module without a DOM. `zig build
@@ -1364,9 +1368,10 @@ test-web-node` does this with a fake page (see Tests).
 
 - One thread. `Runtime.poster()` works from the thread that runs frames.
   Posts from another thread are not possible.
-- Tasks (`Update.run`) do not run: the runtime's `std.Io` has no
+- Tasks (`Update.run`, `Ui.task`) do not run: the runtime's `std.Io` has no
   concurrency, so a task cannot start and `run` returns an error
-  (`error.ConcurrencyUnavailable`). Web tasks are planned work (FW-015).
+  (`error.ConcurrencyUnavailable`). Use async imports instead: the page
+  runs a promise for the app (see "Async imports on the web").
 - The runtime gets its `std.Io` from `app.platform.web.io`: a clock from
   `performance.now()`, random bytes from `crypto.getRandomValues`, and
   nothing else (it copies `std.Io.failing`). It does not use `std.Io.Threaded`,
@@ -1380,6 +1385,124 @@ test-web-node` does this with a fake page (see Tests).
 - Text is measured by the browser, so the layout depends on the fonts of the
   device. `Style.font_family == null` is `system-ui`. A family name is quoted,
   and `sans-serif` follows it as the fallback.
+
+### Async imports on the web
+
+An async import is work that the page does for the app, with a promise. The
+app names the work and gives it bytes. The answer comes back as a message,
+like a task result on a native platform. The same code runs on every
+platform: on the web the page does the work, and elsewhere a task thread
+runs the Zig function of the operation. See
+[concurrency](guides/concurrency.md#run-the-same-work-on-the-web-and-natively).
+
+An operation is a type with a name:
+
+```zig
+const Fetch = struct {
+    // The page's function for this name is `tasks.fetch`.
+    pub const name = "fetch";
+    // Optional: runs on a task thread when there is no page.
+    pub fn run(task: *app.Task, arg: []const u8) app.ImportReply {
+        _ = task;
+        _ = arg;
+        return .{ .failed = "no network here" };
+    }
+};
+```
+
+The app starts it with `ctx.runImport(Fetch, url, ctx.handler(.reply))`,
+`ctx.runImportKey(key, Fetch, url, handler)` or, from a view,
+`ui.taskImport(key, .{}, Fetch, url, handler)`. The handler takes an
+`app.ImportReply`: `.ok` with the bytes, or `.failed` with a message. Both
+slices are valid until `update` returns. Copy what the app keeps. The key,
+the restart value and `ctx.cancel(key)` work as for tasks.
+
+The page gives the function in the options of `start`:
+
+```js
+start("./app.wasm", {
+  tasks: {
+    fetch: async (arg, { signal, name }) => {
+      const response = await fetch(new TextDecoder().decode(arg), { signal });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return await response.text();
+    },
+  },
+});
+```
+
+- `arg` is a `Uint8Array`. It is a copy.
+- A string, a `Uint8Array`, an `ArrayBuffer` or another typed array is a result.
+  `undefined` is an empty result.
+- A throw or a rejection is a failure. Its message is the error's message.
+  A name without a function is also a failure.
+- The function never runs inside a call of the module. The page starts it in a
+  microtask. The answer comes from a microtask, too, so the module is never
+  called from inside one of its own calls.
+
+**Cancellation.** When the app cancels an import, replaces it by key, or
+removes its declaration, the page aborts `signal`. The page posts nothing for
+that import, even if the promise goes on and ends with a result. The runtime
+does not wait for the promise. A new import with the same key can start
+before the old promise ends. This is different from a native task, where the
+runtime waits for the old function to return. A function that has side effects
+must use `signal` to stop them.
+
+**Shutdown.** `Fabrum.dispose()` aborts every import that is out and stops
+all answers.
+
+### The app's own JS
+
+An app can add imports to the same module. Declare them in Zig with the
+module name of your choice (not `fabrum`):
+
+```zig
+extern "app" fn set_online_handle(handle: u32) void;
+```
+
+Give them in the options of `start`. A value is an object of functions, or a
+function that gets the `Fabrum` host and returns that object:
+
+```js
+start("./app.wasm", {
+  imports: {
+    app: (fabrum) => ({
+      set_online_handle: (handle) => {
+        window.addEventListener("online", (e) => fabrum.post(handle, e.type));
+        window.addEventListener("offline", (e) => fabrum.post(handle, e.type));
+      },
+    }),
+  },
+});
+```
+
+`start` fails if `imports` has a `fabrum` key. If the module needs an import
+that the page does not give, the browser refuses to load the module and names
+the import.
+
+To call into the module, use these helpers of the `Fabrum` host:
+
+- `fabrum.post(handle, data)` posts a string or bytes to a handler. It
+  returns false if the number is not live. A frame runs after it.
+- `fabrum.withBytes(data, (ptr, len) => ...)` copies bytes into the module
+  (with `fabrum_alloc`), calls the function and frees the copy. Use it to pass
+  a string to your own export. Never keep `ptr` after the function returns,
+  and never keep a view of `memory.buffer` across a call: the memory can grow.
+- `fabrum.enter(call)` runs a call into the module and schedules the next
+  frame. Use it for each call into the module that comes from a page
+  callback. Call it from callbacks of the page (an event, a timer, a promise),
+  not from inside an import.
+
+On the Zig side, `app.platform.web.interop.onPost(ctx.poster(), ctx.handler(.pushed))`
+stores a `Handler([]const u8)` and returns its number. Give the number to the
+page, as in the example above. `interop.offPost(number)` removes it. The
+number carries a generation, so a removed number stays dead when its slot is
+used again. The message borrows a copy of the bytes until `update` returns.
+Call `onPost` from `update`.
+
+The `fetch` example (`examples/fetch_web.zig`, page `examples/web/fetch.html`)
+shows both: a fetch of a JSON file with a cancel button and a 404 case, and
+an online and offline notice that the page posts.
 
 ### Services on the web
 
@@ -1556,6 +1679,13 @@ The third (`test/web/text_test.mjs`) loads the transcript example on the same
 fake DOM and checks rich text: the paragraph and its runs, links that call the
 module, a paragraph that grows and keeps its nodes, the order of the
 elements, the measure cache and the text of a copy.
+
+The fourth (`test/web/tasks_test.mjs`) loads the fetch example with a fake
+`tasks.fetch` that the test settles by hand. It checks async imports (a
+result as a string or as bytes, a rejection, a throw, a missing function and a
+result of a wrong type), cancel and replacement (the signal aborts and a late
+answer posts nothing), the app's own import, `fabrum.post` with a live and a
+dead number, the reserved `fabrum` module name, and `dispose`.
 
 `zig build test-web-text` runs `test/web/text_browser_test.mjs` in Chromium,
 Firefox and WebKit with Playwright (installed with the other browser tests, see "Browser tests" below). It checks the styles of the runs, a link click, a mouse

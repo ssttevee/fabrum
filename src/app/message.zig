@@ -284,6 +284,24 @@ pub fn Update(comptime C: type) type {
             try self.core.tasks.start(self.core, self.instance, null, false, 0, function, args, on_result);
         }
 
+        /// Runs an async import: work that the platform performs by name, with
+        /// a byte argument, and answers with bytes or a failure message. On
+        /// the web the page script does it (a promise: see `platforms.md`).
+        /// Elsewhere the function `Op.run(task: *app.Task, arg: []const u8) Reply`
+        /// runs on a task thread. `Op.name` is a string constant that
+        /// identifies the import to the page. The same call works on both.
+        /// Cancellation, copying and result ownership follow `run`.
+        pub fn runImport(self: *Self, comptime Op: type, arg: []const u8, on_result: Handler(@import("task.zig").Reply)) !void {
+            try self.core.tasks.startImport(self.core, self.instance, null, false, 0, Op, arg, on_result);
+        }
+
+        /// `runImport` with an instance-local key: it replaces an import with
+        /// the same key, and `cancel` can stop it. The page drops a canceled
+        /// import at once, even if its promise goes on.
+        pub fn runImportKey(self: *Self, key: anytype, comptime Op: type, arg: []const u8, on_result: Handler(@import("task.zig").Reply)) !void {
+            try self.core.tasks.startImport(self.core, self.instance, component.elementKey(self.instance, key), false, 0, Op, arg, on_result);
+        }
+
         /// Replaces the command with this instance-local key. Old progress
         /// and results are discarded even if already queued. The replacement
         /// stays pending until the previous function has returned, including its

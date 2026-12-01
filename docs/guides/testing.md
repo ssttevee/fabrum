@@ -211,6 +211,9 @@ checks the exact function and copies the fixture result; the test retains
 ownership of the original fixture memory. The handler still receives a
 borrowed task result and must clone retained data as in production.
 
+Async imports have their own fake page: see
+[run the same work on the web and natively](concurrency.md#run-the-same-work-on-the-web-and-natively).
+
 A missing/canceled key gives `TaskNotFound`, a different function gives
 `TaskFunctionChanged`, a second completion gives `TaskAlreadyCompleted`,
 and a replacement waiting for executing predecessor cleanup gives

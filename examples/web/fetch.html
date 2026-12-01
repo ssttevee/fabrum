@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0066d6">
+<title>Fetch</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  #app { position: fixed; inset: 0; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script type="module">
+  import { start } from "./fabrum.js";
+  import { registerServiceWorker } from "./pwa.js";
+
+  start("./fetch.wasm", {
+    element: document.getElementById("app"),
+    // async imports: `Update.runImport(Fetch, url, ...)` runs this function
+    tasks: {
+      fetch: async (arg, { signal }) => {
+        const url = new TextDecoder().decode(arg);
+        const delay = Number(new URL(url, location.href).searchParams.get("delay") ?? 0);
+        if (delay > 0) {
+          // the wait ends at once when the app cancels
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(resolve, delay);
+            signal.addEventListener("abort", () => {
+              clearTimeout(timer);
+              reject(signal.reason);
+            });
+          });
+        }
+        const response = await fetch(url, { signal });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return await response.text();
+      },
+    },
+    // the app's own imports: the module "app" of `extern "app" fn ...`
+    imports: {
+      app: (fabrum) => ({
+        set_online_handle: (handle) => {
+          const tell = (event) => fabrum.post(handle, event.type);
+          window.addEventListener("online", tell);
+          window.addEventListener("offline", tell);
+        },
+      }),
+    },
+  });
+  registerServiceWorker();
+</script>
+</body>
+</html>

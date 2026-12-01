@@ -630,6 +630,18 @@ test "guide keyed commands cancel and unkeyed commands run independently" {
     try h.expectText("Gallery");
 }
 
+// docs/guides/concurrency.md, "Run the same work on the web and natively"
+const Fetch = struct {
+    // The page's function for this name is `tasks.fetch`.
+    pub const name = "fetch";
+    // Used when no page performs imports (a native build).
+    pub fn run(task: *app.Task, url: []const u8) app.ImportReply {
+        const body = task.gpa.dupe(u8, url) catch return .{ .failed = "out of memory" };
+        return .{ .ok = body };
+    }
+};
+// end-guide-snippet
+
 // docs/guides/concurrency.md, "Post progress from a producer thread"
 fn threadedWork(task: *app.Task, handler: app.Handler(usize)) anyerror!usize {
     const Producer = struct {

@@ -325,17 +325,17 @@ UI. The list says where each part should come from.
 
 | Need | Native | Web | Proposal |
 |---|---|---|---|
-| HTTP client with TLS | `std.http.Client` (TLS 1.3 in std) | `fetch` through JS | A small portable package with one API and two back ends (FW-015 gives the web hooks). |
+| HTTP client with TLS | `std.http.Client` (TLS 1.3 in std) | `fetch` through JS | A small portable package with one API and two back ends (FW-015 gives the web hooks). Design: [networking](networking.md). |
 | WebSocket client | No std client. A third-party package or a small own client on `std.http`. | Browser `WebSocket` through JS | Same package as HTTP. |
 | JSON | `std.json` | `std.json` (in wasm) | No work. A code generator from a JSON schema to Zig types is app work. |
-| Async work, cancel | `app.Task` on threads | No threads. JS promises. | FW-015: a `Task` back end on the web that runs async imports and posts the result as a message. |
+| Async work, cancel | `app.Task` on threads | No threads. JS promises. | Done with FW-015: async imports (`Update.runImport`). A native thread runs the operation's Zig function, and the page runs a promise on the web. |
 | Timers | `ui.every`, `ui.after` | Same, through the web loop | Done with FW-003. |
 | Persistent storage | Files, or SQLite (C, links with Zig) | `localStorage`, IndexedDB, OPFS | A key-value interface with per-platform back ends. SQLite on wasm is possible but large (about 1 MB). |
 | Secrets (tokens) | Keychain, libsecret, Windows Credential Manager | No secure store; cookies or storage | Separate package. |
 | Sign-in (OAuth with PKCE) | `std.crypto`, open the system browser | Redirect in the same tab | App work; fabrum needs "open URL" (native) and the page URL (web). |
 | URL routing | No | `history.pushState` under the path prefix | FW-006: the page URL and history as a web service. |
 | Open a URL, notifications | Platform services | `window.open`, `Notification` | Add to `Services` (follow-up). |
-| App JS calls on the web | No | Custom imports | FW-015: an app can add its own imports to the same wasm module. |
+| App JS calls on the web | No | Custom imports | Done with FW-015: `start(url, { imports })`, `fabrum.post` and `interop.onPost`. |
 
 ## 12. Questions and answers
 
