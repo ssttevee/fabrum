@@ -30,4 +30,4 @@ Status values: Planned, In progress, Review, Merged, Blocked.
 | [FW-022](FW-022-stream-imports.md) | Stream imports | FW-015 | Merged |
 | [FW-023](FW-023-web-inline-text-default.md) | Inline text by default and safe area in the web examples | FW-013 | Merged |
 | [FW-024](FW-024-web-tests-linux.md) | Web tests green on Linux CI | FW-006, FW-012, FW-013, FW-023 | Merged |
-| [FW-025](FW-025-win32-radio-regression.md) | Win32 radio test fails on trunk | FW-016, FW-022, FW-023 | In progress |
+| [FW-025](FW-025-win32-radio-regression.md) | Win32 radio test fails on trunk | FW-016, FW-022, FW-023 | Merged |
