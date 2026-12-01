@@ -1125,8 +1125,7 @@ text with `overflow` other than `.visible`.
   text. A selection in a text field is left to the browser.
 - **Virtual list.** Rows outside the view are not in the DOM. The browser keeps
   a selection by DOM nodes, so a selection that spans more rows than the DOM
-  has loses the middle when the list scrolls (the page keeps the first and
-  the last node that remain). This is the browser's limit. Fabrum does not
+  has loses the middle when the list scrolls. This is the browser's limit. Fabrum does not
   keep selected rows mounted, because that could be a very large range. The
   list's `copy_text` function is not used on the web. Find in page (Cmd+F)
   also sees only the mounted rows, which are the rows near the view.
@@ -1142,7 +1141,8 @@ text with `overflow` other than `.visible`.
   moves focus between them). The paragraph is not measured again when a web
   font loads. A paragraph in a drawn clickable element stays drawn, and
   has no browser selection. Touch selection handles were checked only in
-  emulation (Chromium with a touch profile); see the manual checklist.
+  emulation (Chromium with a touch profile). A check on Android Chrome and
+  iOS Safari is still open (see the work item FW-012).
 
 ### Page layout
 
@@ -1268,7 +1268,7 @@ top of the file). It checks the styles of the runs, a link click, a mouse
 selection across paragraphs and rows, copy (with the Markdown of a whole
 message), the selection staying while a message streams, find in page, the
 rows that leave the DOM, and a touch press and swipe in Chromium with a
-touch profile. Long press selection handles need a device (see below).
+touch profile. The long press selection handles need a device.
 
 Real browsers were checked by hand with Playwright (Chromium, Firefox and
 WebKit, from a path prefix): typing, a simulated composition (and a real one
