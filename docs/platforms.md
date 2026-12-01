@@ -20,8 +20,8 @@ The platform is chosen when fabrum is built, with its `platform` option
 |---|---|---|---|
 | `native` | macOS | `.appkit` | implemented |
 | `native` | Linux | `.gtk` | implemented |
-| `native` | Windows | `.win32` | initial implementation |
-| `native` | wasm32-freestanding | `.web` | implemented: drawn widgets, see [the web platform](#the-web-platform) |
+| `native` | Windows | `.win32` | implemented; real-machine checks are in the [release checklist](release-checklist.md) |
+| `native` | wasm32-freestanding | `.web` | implemented: DOM controls, see [the web platform](#the-web-platform) |
 | `web` | wasm32-freestanding | `.web` | same as `native` on wasm |
 | `gtk` | anywhere GTK 4 is | `.gtk` | implemented |
 | `qt` | | `.qt` | compile error |

@@ -1,6 +1,10 @@
 # Roadmap to 0.1: web, rich text, long lists and platform parity
 
-Status: design, 2026-12-01. The work items are in [work/README.md](work/README.md).
+Status: the work stream is done (2026-12-01). The tag of fabrum 0.1.0 waits for
+FW-016 or its removal from the release, FW-024 and the manual checks.
+The work items are in [work/README.md](work/README.md). The decisions in this
+document are the design record. Each section says what is done and what is
+left. Section 13 collects the open follow-ups.
 
 This document describes the features that fabrum needs before a large
 desktop and web client can use it. The target client is a chat-style app:
@@ -28,20 +32,24 @@ These decisions are fixed for this roadmap:
 6. fabrum gets CI for Linux, macOS and Windows, tagged `0.x` versions and a
    change log.
 
-## 2. Current state (2026-12-01)
+## 2. Current state (0.1.0)
+
+This table shows the state after the work stream. The first design had a
+different state for each row. The old state is in `git log`.
 
 | Feature | State | Where |
 |---|---|---|
-| Web platform | Missing. `native` on wasm resolves to `.web`, which is a compile error. The `none` platform builds for `wasm32-freestanding` (a 155 KB probe ran), but the default `std` log needs a `logFn` override there. | `src/app/platform.zig:112`, `:304` |
-| Rich text | Missing. A text unit has one `layout.text.Style`. There is no italic, no inline runs and no hit test for drawn text outside `TextEditor`. | `src/layout/text.zig:35` |
-| Selection of drawn text | Missing. A native `label` can be selectable inside one label only. | `docs/app.md`, "The widget set" |
-| Long lists | No virtualization. Each row is a unit. Before FW-002, `Config.max_breadth` was 256. FW-002 removed the limit: the buffers grow on demand. A headless frame with 10,000 static rows takes about 8.5 ms (`docs/performance.md`). | `src/layout.zig` |
-| GTK 4 on Linux | Implemented, but it ran only on macOS with Homebrew GTK. X11, Wayland, IME, HiDPI and AT-SPI are not verified. | `docs/hybrid-design.md` §21 |
-| Win32 | "Initial implementation". Native edits do IME. Drawn fields show preedit. No real installed IME test. Cross-monitor DPI is not verified. The widget set is a subset. | `docs/platforms.md`, "Win32" |
-| Canvas or grid content | No general API. Custom content needs code in each renderer. | `docs/guides/custom-content.md` |
-| Text entry on touch devices | Modal only: `ctx.systemText` replaces the text. No safe-area or keyboard-resize handling. | `docs/app.md`, "Text editing" |
-| Accessibility of drawn content | None. Native controls are accessible through the toolkit. | `docs/hybrid-design.md` §17 |
-| CI, versions, change log | None. Version `0.0.0`. | `build.zig.zon` |
+| Web platform | Done. `native` on wasm32 selects `.web`. DOM controls, Canvas2D, services, PWA, inline text entry, async imports and streams. Tested in Chromium, Firefox and WebKit. Live on GitHub Pages. | FW-003, FW-005, FW-006, FW-012, FW-013, FW-015, FW-022, FW-023 |
+| Rich text | Done. `layout.RichText`, `ui.richText`, hit tests, links, a paragraph cache and native line tables. | FW-004, FW-018 |
+| Selection of drawn text | Done on AppKit, GTK and Win32 (mouse, copy, auto-scroll). On the web, the browser owns selection. No touch selection for drawn text. | FW-009, FW-012 |
+| Long lists | Done. `widgets.list` costs under 0.4 ms for 10,000 rows. `layout.Context` has no hard limit of children. | FW-002, FW-007 |
+| GTK 4 on Linux | Checked in a container on X11 and Wayland, with HiDPI, an ibus pre-edit and AT-SPI. Not checked on a real Linux desktop. | FW-001, FW-008, FW-019 |
+| Win32 | The common widget set, per-monitor DPI, candidate window placement. Cross-compiled and tested in CI. Real IME and monitor checks are open. | FW-011, FW-020 |
+| AppKit | Keys, input methods and the Edit menu for drawn content. Timed frames. The Kotoeri check is open. | FW-019, FW-021 |
+| Grid content | Done. `ui.grid` with row damage and raw keys on all built-in renderers. The z2d and ThorVG renderers are open. | FW-010 |
+| Text entry on touch devices | Done on the web (hidden text mirror, safe area, keyboard resize). No real device check yet. | FW-013, FW-023 |
+| Accessibility of drawn content | Core, web (ARIA mirror) and AppKit are done. GTK and Win32 are in FW-016, which was not merged when this table was written. VoiceOver checks are open. | FW-014, FW-016 |
+| CI, versions, change log | Done. CI on Linux, macOS, Windows and the web. Version 0.1.0 and `CHANGELOG.md`. | FW-001, FW-017 |
 
 ## 3. Order of the work
 
@@ -61,10 +69,17 @@ wave 4:  FW-013 touch text entry       FW-014 a11y core, web, AppKit
 wave 5:  FW-016 a11y GTK + Win32       FW-017 release 0.1
 ```
 
+All waves are done, but FW-016 (wave 5) was not merged when this was written.
 The waves are a guide. A child starts when its dependencies are merged and a
 build slot is free (at most about 4 builds at once).
 
 ## 4. The web platform (FW-003, FW-005, FW-006, FW-012, FW-015)
+
+**Status: done.** All parts of 4.1 to 4.6 are built, with one change: the
+wasm module takes its options in `start(url, options)`, and DOM controls and
+inline text entry are on by default. FW-022 added streams. **Left:** Canvas2D
+images, a measure after web fonts load, a bridge from the browser selection to
+`Runtime.selectedText`, and the update banner of the PWA. See section 13.
 
 ### 4.1 Shape
 
@@ -150,6 +165,11 @@ on the desktop; touch selection handles would then be fabrum's work.
 
 ## 5. Rich text (FW-004, FW-009)
 
+**Status: done.** Layout, queries, the builder API and selection are built.
+Text in a selection scope becomes rich text. **Left:** touch selection for
+drawn text, bidirectional text, UAX #14 line breaks, and a keyed text API. See
+section 13.
+
 ### 5.1 Layout
 
 - New content type `layout.RichText`: one paragraph with runs. Each run has a
@@ -198,6 +218,12 @@ Links call `on_link(link_id)`. The pointer is a hand cursor over a link.
 
 ## 6. Virtual list (FW-002, FW-007)
 
+**Status: done.** `max_breadth` is `?usize` with no limit by default.
+`widgets.list` has `key`, `row`, `estimate`, `overscan`, `stick_to_bottom`,
+`revision` and `copy_text`, and each takes a `context`. Zig has no closures.
+The cost target is met: 0.022 to 0.37 ms for 10,000 rows. **Left:** keep the
+state of a row that leaves the view, and a manual scroll bar check on AppKit.
+
 ### 6.1 Layout capacity (FW-002)
 
 - `max_breadth` stops being a hard limit. The scratch buffers grow on demand
@@ -237,6 +263,12 @@ try widgets.list(ui, "transcript", .{
 
 ## 7. Linux, Win32 and CI (FW-001, FW-008, FW-011)
 
+**Status: done, with open manual checks.** CI, the Linux container and the
+validation script are built. GTK on Linux passed on X11 and Wayland in the
+container. Win32 has per-monitor DPI and parity. **Left:** a real Linux desktop,
+a real Windows machine (Japanese IME, Pinyin, two monitors, high contrast), and
+three green runs of the Windows desktop job (FW-020).
+
 - **CI (FW-001).** GitHub Actions, `.github/workflows/ci.yml`:
   - Linux: build, `zig build test`, the GTK build, and the GTK tests under
     `xvfb-run`.
@@ -261,6 +293,10 @@ try widgets.list(ui, "transcript", .{
 
 ## 8. Grid content (FW-010)
 
+**Status: done.** `layout.grid`, `Ui.grid`, `Focus.raw` and
+`examples/grid.zig` are built. **Left:** the z2d and ThorVG renderers, cell
+selection, ligature control and cursor blink.
+
 - New content type `layout.Grid`: `cols x rows` cells in a monospace font.
   Each cell has a grapheme (or empty), a foreground, a background and flags:
   bold, italic, underline, strikethrough, inverse, faint, wide (two columns).
@@ -277,6 +313,11 @@ try widgets.list(ui, "transcript", .{
 - An example (`examples/grid.zig`) shows a scrolling text grid.
 
 ## 9. Touch text entry and accessibility (FW-013, FW-014, FW-016)
+
+**Status: done for touch, the core, the web and AppKit. GTK and Win32 wait for
+FW-016.** The web mirror is a hidden `<textarea>`. `EditContext` is not used.
+**Left:** a real phone check, editor selection handles, the GTK and Win32
+bridges, and screen reader checks (VoiceOver, Orca, Narrator).
 
 ### 9.1 Touch (FW-013)
 
@@ -310,6 +351,10 @@ try widgets.list(ui, "transcript", .{
 
 ## 10. Browsers and devices
 
+**Status:** the automated rows run in CI. The manual rows (Safari.app,
+Android Chrome, iOS Safari) are steps in the
+[release checklist](release-checklist.md).
+
 | Browser | How it is tested |
 |---|---|
 | Chrome, desktop | Playwright Chromium, CI. |
@@ -319,6 +364,11 @@ try widgets.list(ui, "transcript", .{
 | Safari, iOS | By hand before a release (install to home screen, keyboard, safe area). |
 
 ## 11. What an all-Zig client needs (input for the app port)
+
+**Status:** timers, async work, many results from one start, URL routing and
+app JS calls are done. HTTP, WebSocket, storage, secrets and sign-in are not
+in fabrum. They are for packages ([networking](networking.md)). Question Q5 is
+open.
 
 An app that moves its client logic to Zig needs these parts. Most are not
 UI. The list says where each part should come from.
@@ -356,3 +406,144 @@ Open:
 
 - **Q5 (app port).** Should the portable HTTP and WebSocket package live in
   the fabrum organization (for example `fabrum-net`) or in the app?
+
+## 13. Known gaps and follow-ups
+
+This list collects the open follow-ups from all work item files, so that the
+next work stream has one list. Each entry names its work item. A follow-up
+that a later item finished is not here. The manual checks are in the
+[release checklist](release-checklist.md).
+
+### CI and validation
+
+- The CI `web` job fails on Linux in four browser tests that pass on macOS
+  (WebKit touch focus, a WebKit selection across rows, a typing and copy test in
+  Chromium and Firefox, and the wheel scroll of the long list in Chromium). FW-024
+  finds the causes. The tag waits for it.
+- Windows desktop tests: the `windows-desktop` job (`test-windows` and
+  `test-win32-services`) still fails on the runner, because
+  `native_directory_select` uses real COM dialogs. After three green runs, move
+  it into the `windows` job. Check that branch protection requires the
+  `windows` job (FW-020).
+- `native_file_select` is skipped when `CI` is set. The cause of the failure is
+  not proven (FW-020).
+- The Cairo rich text test (`link_pixels > 20`) failed once in the Linux
+  container. A later commit made the test accept antialiased pixels. Check that
+  it is stable (FW-019).
+- A run on a real Linux desktop (Mutter or KWin, text-input-v3, a real IME such
+  as Anthy or Pinyin) (FW-008).
+- An `x86_64` container run needs an `x86_64` host or QEMU. Rosetta fails on
+  the Zig compiler (FW-008).
+- Weston headless has no input. The ibus warning on a commit from inside a key
+  handler needs a real engine. The hand-written wlr virtual pointer protocol XML
+  in `tools/linux/validate/` should become the upstream file (FW-008).
+- Direct2D: the rich text code and the line table only cross-compile. Run
+  `test-windows` on a Windows machine and measure the draw cost (FW-011,
+  FW-018).
+- On the Mac of the work stream, headless Chromium fired no
+  `requestAnimationFrame` for a while. CI covers Chromium (FW-006).
+
+### Layout and lists
+
+- The layout runs in full on each frame. About 80 % of a headless frame is
+  layout. `Config.depth` is a fixed limit (FW-002).
+- A row component loses its state when its row leaves the declared rows. A
+  retention policy is not built (FW-007).
+- The list learns the new height of a row that changes off screen only when the
+  row comes into view (FW-007).
+- Manual checks of a scroll bar drag and momentum scroll on AppKit while the
+  last row streams. Manual checks of the list on GTK and Win32 (FW-007).
+
+### Text, selection and grid
+
+- Fragment widths are sums of measured pieces. Kerning can drift in a merged
+  fragment (FW-004).
+- Lines break at spaces and newlines only. There are no UAX #14 rules. CJK text
+  breaks at graphemes. Bidirectional text and complex shaping across runs are
+  not handled. Quartz ignores letter spacing (FW-004).
+- `ui` has no helper for hover and pressed styles of links (FW-004).
+- The platforms must clear the rich text cache when a font, the scale or the
+  theme changes. The app must not need to do it (FW-018).
+- `Ui.text` outside a selection scope has no paragraph cache. A caller revision
+  could skip the hash of the pieces. A paragraph is laid out for two widths in
+  a frame (FW-018).
+- Selection: a dim color for a window that is not key, a keyed text API, copy of
+  rows of nested lists that are not declared, a richer offset map for
+  `copy_text`, and selection by touch (FW-009).
+- Grid: cell selection, dashed and rounded box-drawing characters, ligature
+  control, cursor blink in the runtime, a smaller view for a long scrollback,
+  Cairo and Direct2D pixel tests, release tracking for `Focus.raw`, and the z2d
+  and ThorVG renderers in their own repositories (FW-010).
+
+### Web
+
+- Canvas2D draws no images or pictures (FW-003).
+- Controls, probes and the canvas measure before web fonts load. A new measure
+  after `document.fonts.ready` is not done (FW-003, FW-005, FW-012).
+- Canvas tiles for a very wide container (more than 2048 px on the x axis) are
+  not tested (FW-005).
+- Held writes during an IME composition are tested only in Zig (FW-005).
+- DOM text: `Runtime.selectedText` does not see the browser selection. Links are
+  tab stops of the browser. A drag can select text across scopes. Rows that
+  leave the DOM cut a selection that spans many rows. A first frame of many new
+  paragraphs forces one small layout for each. A paragraph with one text node for
+  each word makes many DOM nodes (FW-012).
+- Services: clipboard read waits for the user's paste prompt in Firefox and
+  Safari. A new dialog replaces the open one. The PWA has no "a new version is
+  ready" banner. Declared menu items do nothing on the web (FW-006).
+- AppKit, GTK and Win32 do not provide `openFileData` (FW-006).
+- Services that are not built: open a URL and notifications (section 11).
+- `ui.safeArea()` padding: Counter and Grid fill the window and do not pad
+  (FW-023).
+- Posts from JS: `interop.onPost` numbers stay until the app calls `offPost`
+  (FW-015).
+
+### Touch and input
+
+- A real iPhone and a real Android phone check. The main risk is the iOS user
+  activation: the mirror must take focus in the `pointerup` handler (FW-013).
+- Selection handles for drawn editors. An `EditContext` adapter for Chrome. A
+  window of the text for very long documents. A password mirror for a secure
+  drawn field (FW-013).
+- A press on empty drawn space does not clear the drawn focus, so the mirror
+  stays. After Tab leaves the app and Shift+Tab comes back, focus moves one
+  element from the old one, not to the last one (FW-023).
+- Option plus a letter on a Mac reaches the mirror as text, not as a shortcut.
+  A full fix needs the shortcut list of the module in JS (FW-023).
+- AppKit: reconversion and surrounding text for the input method. Selectors that
+  the `Keymap` does not know (for example Control-D). Printable keys go to the
+  input method first, so `on_key` does not see them. `performKeyEquivalent:` on
+  the canvas (FW-021).
+- A hidden window keeps its timers (FW-019).
+
+### Accessibility
+
+- GTK and Win32 bridges for the accessibility tree (FW-016, not merged when
+  this list was written).
+- Native text fields and sliders have no accessible name on GTK. NSTextFields of
+  `widgets.textField` need a label from the placeholder on AppKit. Add a `label`
+  to the native spec (FW-008, FW-014).
+- AppKit: a list in a native scroll view is an element that stands in for the
+  scroll view. Splice the native `NSScrollView` in, and add
+  `accessibilityScrollToVisible`. Check what VoiceOver reads for row counts
+  (FW-014).
+- Add `ariaSnapshot` checks of the web mirror to the browser tests (FW-014).
+- VoiceOver, Orca and Narrator checks by a person (FW-014, FW-016).
+
+### Windows
+
+- Run the Win32 manual checklist on a Windows machine (FW-011).
+- A sliding owner-drawn switch. Localized On and Off text for an untitled
+  switch (FW-011).
+- IME reconversion (`IMR_RECONVERTSTRING`) and a TSF text store (FW-011).
+- Services and dialogs read `GetDpiForWindow` directly, so the DPI test does
+  not cover them (FW-011).
+
+### Async work, networking and storage
+
+- A portable HTTP and WebSocket package (question Q5). The design is in
+  [networking](networking.md) (FW-015, FW-022).
+- Streams: an async iterator adapter for web functions, a "drop and count"
+  helper for sources that cannot pause, a timeout for `Stream.waitInput`, and
+  the wait of a replaced stream for the old thread (FW-022).
+- Persistent storage, secrets and sign-in helpers (section 11).
