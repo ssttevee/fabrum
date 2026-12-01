@@ -6,7 +6,7 @@ Status values: Planned, In progress, Review, Merged, Blocked.
 
 | Item | Title | Depends on | Status |
 |---|---|---|---|
-| [FW-001](FW-001-ci-linux-container.md) | CI and a Linux container | none | In progress |
+| [FW-001](FW-001-ci-linux-container.md) | CI and a Linux container | none | Merged |
 | [FW-002](FW-002-layout-breadth-bench.md) | Layout breadth without a hard limit, and a benchmark | none | Merged |
 | [FW-003](FW-003-web-core.md) | Web platform core | none | In progress |
 | [FW-004](FW-004-rich-text-layout.md) | Rich text layout | none | In progress |

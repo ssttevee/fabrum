@@ -1,6 +1,6 @@
 # FW-001: CI and a Linux container
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** none
 - **Branch:** `fw/001-ci-linux-container`
 
