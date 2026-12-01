@@ -242,6 +242,52 @@ drawn by fabrum in a native `STATIC` window, because the standard progress
 control only animates a bar. Real checks on a Windows machine remain open. The
 "Win32 manual checklist" below lists them.
 
+## Frame scheduling
+
+Every host runs a frame when `Runtime.nextFrame()` says one is due. The
+timers `ui.every` and `ui.after`, and `ui.frameAt` and `ui.animate`, depend
+on this. An idle window has no timer and runs no frame.
+
+| Host | Frame due now | Frame due later | Idle |
+| --- | --- | --- | --- |
+| AppKit | `fabrum_appkit_request_frame` runs the frame on the next main queue turn | one `NSTimer` for each window, in the common run loop modes | no timer |
+| GTK | an idle source, `fabrum_gtk_request_frame` | one `g_timeout_add_full` source for each window, at the default priority | no source |
+| Win32 | a window timer | one window timer for each window | no timer |
+| Web | `requestAnimationFrame` | one `setTimeout` | nothing scheduled |
+
+On AppKit and GTK, the host does these steps after each frame, input event,
+native event and drained message:
+
+1. If the runtime needs a frame now, cancel the timer and request a frame.
+2. If `nextFrame()` gives a future time, arm the one timer of the window
+   for that time. A timer that is due at the same time (within 2 ms) stays.
+3. If `nextFrame()` gives null, cancel the timer.
+
+The delay is the due time minus the host clock, in whole milliseconds,
+rounded up, with a minimum of 1 ms. The timer clears itself when it fires,
+and then it requests a coalesced frame. That frame sets the next timer.
+
+Each window has its own runtime and its own timer. A window of an
+`Application` does not share a timer with another window. The shell cancels
+the timer when the window closes.
+
+- **AppKit.** The `NSTimer` runs in `NSRunLoopCommonModes`. Timed frames
+  also run during a live resize and while a menu is open. The host does
+  not use a display link: an animation (`ui.animate`) asks for a frame
+  each frame, so the frames follow the run loop. A timer needs no macOS
+  version later than the one that fabrum already needs.
+- **GTK.** The timeout source holds a reference to the window state. The
+  destroy notify of the source releases it. The same code serves X11 and
+  Wayland. A frame clock tick callback works only while the window is
+  mapped, so the host does not use it.
+- **Hidden windows.** A timer of a hidden window still fires. A window
+  that declares a fast timer uses CPU time while it is hidden.
+
+`zig build test-windows` runs `test/native_timed_frames.zig` on each
+toolkit host. The test checks that `ui.every` and `ui.after` fire with no
+input, that the timer stops when the view stops declaring it, and that an
+idle window runs no frame in 1.5 s.
+
 ## Win32 (Windows)
 
 `-Dplatform=native` on Windows selects `app.platform.win32`, using Windows
@@ -568,6 +614,14 @@ Foundation and UniformTypeIdentifiers; the Objective-C half is
 - **Canvas:** `fabrum.render.Quartz`, drawing into `CGContext`s in canvas
   layers (`NSView`s) stacked with the native controls in paint order. Core
   Text measures the drawn text as the native controls' is.
+- **Scroll views:** the classic scrollers (a mouse is attached, or the
+  system always shows scroll bars) take width from the clip view. The
+  backend reports that width (`Backend.VTable.scrollerWidth`), and the
+  content of a vertical scroll view is laid out inside the rest. Text in a
+  list then wraps where the user sees it. Overlay scrollers take no width.
+  The width stays reserved when the content is short and the scroller is
+  hidden: this keeps the layout from changing when a scroller shows. The
+  host runs a frame when the system changes the scroller style.
 - **Controls:** the common set, plus `appkit.widgets.levelIndicator`
   (`NSLevelIndicator`). Menu items go in the menu bar (`NSMenu`); alerts
   are `NSAlert` sheets. Toolkit-only controls also require a native runtime

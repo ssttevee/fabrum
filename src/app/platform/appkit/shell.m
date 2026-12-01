@@ -154,6 +154,8 @@ enum {
 @property(nonatomic) void *openPanelCtx;
 @property(nonatomic, strong) FabrumPopup *popupOwner;
 @property(nonatomic) BOOL frameRequested;
+// The timer for a frame in the future, if one is armed.
+@property(nonatomic, strong) NSTimer *frameTimer;
 @property(nonatomic) BOOL closed;
 @property(nonatomic) BOOL ready;
 @property(nonatomic) BOOL neverActivate;
@@ -689,7 +691,12 @@ FABRUM_FOCUS_REPORTING
 - (void)fitDocument {
     NSSize visible = self.contentView.bounds.size;
     NSSize size = self.fabrumContentSize;
-    [self.documentView setFrameSize:NSMakeSize(MAX(size.width, visible.width), MAX(size.height, visible.height))];
+    // along an axis that does not scroll the document is as wide as the
+    // view: the classic scroller took some of the width that fabrum
+    // laid the content out against (see `fabrum_appkit_scroller_width`)
+    CGFloat width = self.hasHorizontalScroller ? MAX(size.width, visible.width) : visible.width;
+    CGFloat height = self.hasVerticalScroller ? MAX(size.height, visible.height) : visible.height;
+    [self.documentView setFrameSize:NSMakeSize(width, height)];
 }
 
 - (void)tile {
@@ -1049,6 +1056,7 @@ static id object(void *handle) {
 }
 
 static FabrumAppDelegate *application_delegate;
+void fabrum_appkit_request_frame(void *context);
 static void prepare_application(void) {
     NSApplication *application = [NSApplication sharedApplication];
     [application setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -1058,6 +1066,15 @@ static void prepare_application(void) {
         application.delegate = application_delegate;
     }
     if (!application.mainMenu) build_menu(NSProcessInfo.processInfo.processName);
+    static dispatch_once_t scroller_style_once;
+    dispatch_once(&scroller_style_once, ^{
+        // a mouse was attached or detached: the scroller width changed, so
+        // every window lays out its scroll views again
+        [NSNotificationCenter.defaultCenter addObserverForName:NSPreferredScrollerStyleDidChangeNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(NSNotification *note) { fabrum_appkit_request_frame(NULL); }];
+    });
 }
 void *fabrum_appkit_open(fabrum_appkit_options options, fabrum_appkit_host callbacks) {
     prepare_application();
@@ -1130,10 +1147,14 @@ void fabrum_appkit_invalidate(void *context) {
     FabrumWindowContext *owner = (__bridge FabrumWindowContext *)context;
     owner.closed = YES;
     owner.frameRequested = NO;
+    [owner.frameTimer invalidate];
+    owner.frameTimer = nil;
 }
 void fabrum_appkit_release(void *context) {
     FabrumWindowContext *owner = (__bridge_transfer FabrumWindowContext *)context;
     owner.closed = YES;
+    [owner.frameTimer invalidate];
+    owner.frameTimer = nil;
     if (owner.popupOwner) { [[(id)owner.popupOwner menu] cancelTracking]; [(id)owner.popupOwner answer:-1]; }
     if (owner.window.attachedSheet) [owner.window endSheet:owner.window.attachedSheet returnCode:NSModalResponseCancel];
     if (owner.openPanelDone) owner.openPanelDone(owner.openPanelCtx, NULL, 0);
@@ -1160,6 +1181,36 @@ void fabrum_appkit_request_frame(void *context) {
             dispatch_async(dispatch_get_main_queue(), ^{ if (owner.frameRequested) run_frame(owner); });
         }
     });
+}
+
+// Cancels the timer for a frame in the future. Main thread only.
+void fabrum_appkit_cancel_frame(void *context) {
+    FabrumWindowContext *owner = (__bridge FabrumWindowContext *)context;
+    [owner.frameTimer invalidate];
+    owner.frameTimer = nil;
+}
+
+// Arms the one timer of the window to request a frame in `delay_ms`, in
+// place of an earlier one. The timer runs in the common run loop modes, so
+// frames also run during a live resize and while a menu is open. A timer
+// that is due at the same time (within 2 ms) stays. Main thread only.
+void fabrum_appkit_schedule_frame(void *context, uint32_t delay_ms) {
+    FabrumWindowContext *owner = (__bridge FabrumWindowContext *)context;
+    if (owner.closed) return;
+    NSDate *due = [NSDate dateWithTimeIntervalSinceNow:delay_ms / 1000.0];
+    NSTimer *old = owner.frameTimer;
+    if (old && old.valid && fabs([old.fireDate timeIntervalSinceDate:due]) < 0.002) return;
+    [old invalidate];
+    __weak FabrumWindowContext *weak = owner;
+    NSTimer *timer = [[NSTimer alloc] initWithFireDate:due interval:0 repeats:NO block:^(NSTimer *fired) {
+        FabrumWindowContext *strong = weak;
+        if (!strong || strong.frameTimer != fired) return;
+        strong.frameTimer = nil;
+        fabrum_appkit_request_frame((__bridge void *)strong);
+    }];
+    timer.tolerance = 0.001;
+    owner.frameTimer = timer;
+    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
 }
 
 // 0: arrow, 1: pointing hand, 2: I-beam. Only over the canvas; native
@@ -1796,6 +1847,15 @@ void fabrum_appkit_set_scroll_axes(void *handle, bool horizontal, bool vertical)
     FabrumScrollView *scroll = object(handle);
     scroll.hasHorizontalScroller = horizontal;
     scroll.hasVerticalScroller = vertical;
+}
+
+// The width that a vertical scroller takes from a scroll view: that of
+// the classic scroller, which shows beside the content, or none for the
+// overlay scroller, which shows over it. fabrum lays the content out
+// inside the rest.
+double fabrum_appkit_scroller_width(void) {
+    if (NSScroller.preferredScrollerStyle != NSScrollerStyleLegacy) return 0;
+    return [NSScroller scrollerWidthForControlSize:NSControlSizeRegular scrollerStyle:NSScrollerStyleLegacy];
 }
 
 // The size of a scroll view's content, which its document covers.

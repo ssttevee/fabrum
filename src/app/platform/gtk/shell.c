@@ -191,6 +191,9 @@ struct WindowState {
     GtkWidget *overlay, *host_fixed;
     GPtrArray *canvases, *all_objects;
     atomic_bool frame_requested;
+    // The timeout for a frame in the future (0 if none), and when it is due.
+    guint frame_timer;
+    gint64 frame_due;
     atomic_uint references;
     GSimpleActionGroup *actions;
     GMenu *menubar;
@@ -260,6 +263,37 @@ static gboolean run_frame_idle(gpointer data) {
 void fabrum_gtk_request_frame(WindowState *s) {
     if (s->closed || atomic_exchange(&s->frame_requested, true)) return;
     g_idle_add(run_frame_idle, retain_window(s));
+}
+
+// Cancels the timeout for a frame in the future. Main thread only.
+void fabrum_gtk_cancel_frame(WindowState *s) {
+    if (!s->frame_timer) return;
+    // the destroy notify of the source releases its reference
+    g_source_remove(s->frame_timer);
+    s->frame_timer = 0;
+}
+
+static gboolean frame_timeout(gpointer data) {
+    WindowState *s = data;
+    s->frame_timer = 0;
+    fabrum_gtk_request_frame(s);
+    return G_SOURCE_REMOVE;
+}
+
+static void frame_timeout_done(gpointer data) {
+    fabrum_gtk_window_release(data);
+}
+
+// Arms the one timeout of the window to request a frame in `delay_ms`, in
+// place of an earlier one. A timeout due at the same time (within 2 ms)
+// stays. Main thread only.
+void fabrum_gtk_schedule_frame(WindowState *s, unsigned delay_ms) {
+    if (s->closed) return;
+    gint64 due = g_get_monotonic_time() + (gint64)delay_ms * 1000;
+    if (s->frame_timer && llabs(s->frame_due - due) < 2000) return;
+    fabrum_gtk_cancel_frame(s);
+    s->frame_due = due;
+    s->frame_timer = g_timeout_add_full(G_PRIORITY_DEFAULT, delay_ms, frame_timeout, retain_window(s), frame_timeout_done);
 }
 
 typedef struct {
@@ -818,6 +852,7 @@ void fabrum_gtk_quit_now(void) {
 static void cancel_dialogs(WindowState *s);
 void fabrum_gtk_close_now(WindowState *s) {
     s->closed = true;
+    fabrum_gtk_cancel_frame(s);
     cancel_dialogs(s);
     atomic_store(&s->frame_requested, false);
     if (s->window) gtk_widget_set_visible(GTK_WIDGET(s->window), FALSE);
