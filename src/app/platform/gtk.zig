@@ -48,6 +48,7 @@ const Kind = enum(c_int) { button, checkbox, @"switch", slider, text_field, prog
 /// Kinds of event, as in shell.c.
 const EventKind = enum(c_int) { activate, toggle, number, text, submit, focus, composition_end, response, select };
 
+const CInputCaret = extern struct { layer: c_uint, x: f64, y: f64, height: f64, target: u64, generation: u64 };
 const CHost = extern struct {
     ctx: *anyopaque,
     frame: *const fn (ctx: *anyopaque, width: f64, height: f64) callconv(.c) void,
@@ -58,12 +59,73 @@ const CHost = extern struct {
     tab: *const fn (ctx: *anyopaque, forward: c_int) callconv(.c) void,
     activate: *const fn (ctx: *anyopaque) callconv(.c) void,
     enter: *const fn (ctx: *anyopaque) callconv(.c) bool,
+    key: *const fn (ctx: *anyopaque, keyval: c_uint, lower: c_uint, keycode: c_uint, phase: c_int, modifiers: c_uint, text: [*]const u8, len: usize) callconv(.c) bool,
+    text: *const fn (ctx: *anyopaque, kind: c_int, text: [*]const u8, len: usize, cursor_start: c_int, cursor_end: c_int) callconv(.c) bool,
+    input_caret: *const fn (ctx: *anyopaque, caret: *CInputCaret) callconv(.c) bool,
     event: *const fn (ctx: *anyopaque, id: u64, kind: EventKind, number: f64, text: ?[*]const u8, len: usize) callconv(.c) void,
     should_close: *const fn (ctx: *anyopaque, quit: c_int) callconv(.c) bool,
     will_terminate: *const fn (ctx: *anyopaque) callconv(.c) void,
 };
 
 const TextCallback = *const fn (ctx: ?*anyopaque, text: ?[*]const u8, len: usize) callconv(.c) void;
+/// The key a GDK key symbol means: named keys by their X11 symbols, other
+/// keys by the character they type unshifted (`lower`).
+fn keyOf(keyval: c_uint, lower: c_uint) app.KeyEvent.Key {
+    return switch (keyval) {
+        0xff08 => .backspace,
+        0xff09, 0xfe20, 0xff89 => .tab,
+        0xff0d, 0xff8d => .enter,
+        0xff1b => .escape,
+        0x20 => .space,
+        0xffff, 0xff9f => .delete,
+        0xff63, 0xff9e => .insert,
+        0xff51, 0xff96 => .left,
+        0xff52, 0xff97 => .up,
+        0xff53, 0xff98 => .right,
+        0xff54, 0xff99 => .down,
+        0xff50, 0xff95 => .home,
+        0xff57, 0xff9c => .end,
+        0xff55, 0xff9a => .page_up,
+        0xff56, 0xff9b => .page_down,
+        0xffe1, 0xffe2 => .shift,
+        0xffe3, 0xffe4 => .control,
+        0xffe9, 0xffea, 0xffe7, 0xffe8 => .alt,
+        0xffeb, 0xffec => .super,
+        0xffe5 => .caps_lock,
+        0xffbe...0xffd5 => .{ .f = @intCast(keyval - 0xffbe + 1) },
+        else => if (lower >= 0x20 and lower <= 0x10ffff) .{ .char = @intCast(lower) } else .unknown,
+    };
+}
+
+/// Where a key is, from its X11 or Wayland key code (the evdev code plus 8),
+/// for letters and digits on the main block.
+fn physicalOf(keycode: c_uint) app.KeyEvent.Physical {
+    const P = app.KeyEvent.Physical;
+    const evdev = if (keycode >= 8) keycode - 8 else return .unknown;
+    // the three letter rows, as evdev numbers them
+    const rows = [_]struct { first: c_uint, letters: []const u8 }{
+        .{ .first = 16, .letters = "qwertyuiop" },
+        .{ .first = 30, .letters = "asdfghjkl" },
+        .{ .first = 44, .letters = "zxcvbnm" },
+    };
+    for (rows) |row| {
+        if (evdev >= row.first and evdev < row.first + row.letters.len) {
+            const letter = row.letters[evdev - row.first];
+            return @fromBackingInt(@intCast(@backingInt(P.key_a) + letter - 'a'));
+        }
+    }
+    if (evdev >= 2 and evdev <= 10) return @fromBackingInt(@intCast(@backingInt(P.digit_1) + evdev - 2));
+    return switch (evdev) {
+        11 => .digit_0,
+        28 => .enter,
+        1 => .escape,
+        14 => .backspace,
+        15 => .tab,
+        57 => .space,
+        else => .unknown,
+    };
+}
+
 const IndexCallback = *const fn (ctx: ?*anyopaque, index: c_long) callconv(.c) void;
 
 const COptions = extern struct {
@@ -110,6 +172,9 @@ const CMenuItem = extern struct {
 
 extern fn fabrum_gtk_prepare_policy(transparent: bool, passthrough: bool) callconv(.c) c_int;
 extern fn fabrum_gtk_hide(window: *anyopaque) callconv(.c) void;
+extern fn fabrum_gtk_widget_info(handle: *anyopaque, out: *[6]f64) callconv(.c) bool;
+extern fn fabrum_gtk_widget_font(handle: *anyopaque, out: [*]u8, cap: usize) callconv(.c) usize;
+extern fn fabrum_gtk_content_info(window: *anyopaque, out: *[6]f64) callconv(.c) bool;
 extern fn fabrum_gtk_describe_window(window: *anyopaque, out: [*]u8, cap: usize) callconv(.c) usize;
 extern fn fabrum_gtk_window_create(options: COptions, host: CHost) callconv(.c) *anyopaque;
 extern fn fabrum_gtk_window_release(window: *anyopaque) callconv(.c) void;
@@ -745,6 +810,9 @@ pub fn WindowWith(comptime RootComponent: type, comptime CanvasRenderer: type, c
                 .tab = tab,
                 .activate = activate,
                 .enter = enter,
+                .key = keyInput,
+                .text = textInput,
+                .input_caret = inputCaret,
                 .event = event,
                 .should_close = shouldClose,
                 .will_terminate = willTerminate,
@@ -870,6 +938,66 @@ pub fn WindowWith(comptime RootComponent: type, comptime CanvasRenderer: type, c
             _ = self.runtime.key(.{ .key = .enter, .phase = .release }) catch |err| std.log.err("input failed: {t}", .{err});
             self.afterInput();
             return taken;
+        }
+
+        /// A key while drawn content has focus. `keyval` is GDK's key symbol,
+        /// `modifiers` has shift 1, control 2, alt 4, super 8, caps lock 16.
+        fn keyInput(ctx: *anyopaque, keyval: c_uint, lower: c_uint, keycode: c_uint, phase: c_int, modifiers: c_uint, text: [*]const u8, len: usize) callconv(.c) bool {
+            const self = cast(ctx);
+            const key_event: app.KeyEvent = .{
+                .key = keyOf(keyval, lower),
+                .physical = physicalOf(keycode),
+                .phase = switch (phase) {
+                    0 => .press,
+                    1 => .repeat,
+                    else => .release,
+                },
+                .modifiers = .{ .shift = modifiers & 1 != 0, .control = modifiers & 2 != 0, .alt = modifiers & 4 != 0, .super = modifiers & 8 != 0, .caps_lock = modifiers & 16 != 0 },
+                .text = text[0..len],
+            };
+            const taken = self.runtime.key(key_event) catch |err| {
+                std.log.err("input failed: {t}", .{err});
+                return false;
+            };
+            self.afterInput();
+            return taken;
+        }
+
+        /// Text from the input method: a commit, or a pre-edit.
+        fn textInput(ctx: *anyopaque, kind: c_int, text: [*]const u8, len: usize, cursor_start: c_int, cursor_end: c_int) callconv(.c) bool {
+            const self = cast(ctx);
+            const input: app.TextInput = if (kind == 0) .{ .commit = text[0..len] } else .{ .preedit = .{
+                .text = text[0..len],
+                .cursor = if (cursor_start >= 0 and cursor_end >= cursor_start) .{ .start = @intCast(cursor_start), .end = @intCast(cursor_end) } else null,
+            } };
+            const handled = self.runtime.textInput(input) catch |err| {
+                std.log.err("input failed: {t}", .{err});
+                return false;
+            };
+            self.afterInput();
+            return handled;
+        }
+
+        /// Where the focused drawn text input's caret is.
+        fn inputCaret(ctx: *anyopaque, out: *CInputCaret) callconv(.c) bool {
+            const self = cast(ctx);
+            const focus = self.runtime.focused() orelse return false;
+            if (focus.native != null) return false;
+            const core = &self.runtime.core;
+            const geometry = core.textGeometry(focus.unit) orelse return false;
+            const caret = geometry.input_caret orelse return false;
+            const unit = core.context.getUnitById(.fromInt(focus.unit)) orelse return false;
+            const pad = unit.data.container.layout.padding;
+            const scroll_offset = if (core.scrolls.get(focus.unit)) |v| v.offset else Vec2.zero;
+            const x = unit.bbox.x + pad.left - scroll_offset.x + caret.x;
+            const y = unit.bbox.y + pad.top - scroll_offset.y + caret.y;
+            for (self.runtime.scene().layers, 0..) |layer, index| {
+                for (layer.commands) |command| if (command.unit_id == focus.unit) {
+                    out.* = .{ .layer = @intCast(index), .x = x - layer.offset.x, .y = y - layer.offset.y, .height = caret.h, .target = focus.unit, .generation = if (geometry.input_generation) |generation| generation.* else 0 };
+                    return true;
+                };
+            }
+            return false;
         }
 
         pub fn activate(ctx: *anyopaque) callconv(.c) void {
@@ -1150,6 +1278,11 @@ pub const automation = struct {
         fabrum_gtk_type(ptrOf(handle), text.ptr, text.len);
     }
 
+    /// Whether a field has a pre-edit (an input method's composition) up.
+    pub fn composing(handle: native.Handle) bool {
+        return fabrum_gtk_is_composing(ptrOf(handle));
+    }
+
     pub fn fieldText(handle: native.Handle, buffer: []u8) []const u8 {
         return buffer[0..fabrum_gtk_text(ptrOf(handle), buffer.ptr, buffer.len)];
     }
@@ -1198,6 +1331,30 @@ pub const automation = struct {
 
     pub fn resize(self: @This(), width: f64, height: f64) void {
         fabrum_gtk_resize(self.window, width, height);
+    }
+
+    /// Where a native widget is, in points from the window content's top left.
+    pub const WidgetInfo = struct { x: f64, y: f64, width: f64, height: f64, scale: f64, ellipsized: bool };
+
+    pub fn widgetInfo(handle: native.Handle) ?WidgetInfo {
+        var out: [6]f64 = undefined;
+        if (!fabrum_gtk_widget_info(ptrOf(handle), &out)) return null;
+        return .{ .x = out[0], .y = out[1], .width = out[2], .height = out[3], .scale = out[4], .ellipsized = out[5] != 0 };
+    }
+
+    /// The font Pango resolves for a native widget's text.
+    pub fn widgetFont(handle: native.Handle, buffer: []u8) []const u8 {
+        return buffer[0..fabrum_gtk_widget_font(ptrOf(handle), buffer.ptr, buffer.len)];
+    }
+
+    /// Where the window's content is, in points from the window's top left,
+    /// and the window's integer scale factor.
+    pub const ContentInfo = struct { x: f64, y: f64, width: f64, height: f64, scale: f64, draw_scale: f64 };
+
+    pub fn contentInfo(self: @This()) ?ContentInfo {
+        var out: [6]f64 = undefined;
+        if (!fabrum_gtk_content_info(self.window, &out)) return null;
+        return .{ .x = out[0], .y = out[1], .width = out[2], .height = out[3], .scale = out[4], .draw_scale = out[5] };
     }
 
     pub fn describeWindow(self: @This(), buffer: []u8) []const u8 {
