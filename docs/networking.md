@@ -1,13 +1,15 @@
 # Networking: a portable HTTP and WebSocket client (design)
 
-This page is a design. No code for it exists yet. It describes a later
-package, here called `net`. The package gives an app one Zig API for HTTP and
+This page is a design. No code for the package exists yet. It describes a later
+package, here called `net`. The core part that it needs, the stream import
+(`Update.runStream`), exists. The package gives an app one Zig API for HTTP and
 WebSocket, with two back ends:
 
 - Native: `std.http.Client` for HTTP, and a small WebSocket client on a
   `std.Io` stream.
-- Web: `fetch` and `WebSocket`, through the async imports and the posts from
-  JS that fabrum core already has (see [platforms](platforms.md#async-imports-on-the-web)).
+- Web: `fetch` and `WebSocket`, through the async imports and the streams that
+  fabrum core already has (see [platforms](platforms.md#async-imports-on-the-web)
+  and [streams](platforms.md#streams-on-the-web)).
 
 The example in this page is a chat client. It loads the history with HTTP and
 then listens on a WebSocket. Where the package lives is an open question (Q5
@@ -72,8 +74,9 @@ pub fn send(ctx: anytype, key: anytype, request: Request, handler: Handler(Resul
 ## WebSocket
 
 A WebSocket is a long-lived connection with many messages in each direction.
-It is not one async import. It is a **connection**: an object that the app owns
-and that posts messages to a handler until it closes.
+It is not one async import. It is a **stream** (`Update.runStream`) with a
+send path (`Update.streamSend`). The connection belongs to its owner, has a
+key, and ends when the owner goes away or the app cancels it.
 
 ```zig
 pub const Event = union(enum) {
@@ -86,18 +89,25 @@ pub const Event = union(enum) {
     failed: Failure,
     /// The send queue has room again (see "Back pressure").
     writable,
+    /// Frames that the source dropped, as a count (see "Back pressure").
+    dropped: u32,
 };
 
 pub const Socket = struct {
-    pub fn open(ctx: anytype, url: []const u8, options: Options, handler: Handler(Event)) !Socket;
-    pub fn sendText(self: *Socket, text: []const u8) SendError!void;
-    pub fn sendBinary(self: *Socket, bytes: []const u8) SendError!void;
-    pub fn close(self: *Socket, code: u16, reason: []const u8) void;
+    pub fn open(ctx: anytype, key: anytype, url: []const u8, options: Options, handler: Handler(Event)) !Socket;
+    pub fn sendText(self: *Socket, ctx: anytype, text: []const u8) SendError!void;
+    pub fn sendBinary(self: *Socket, ctx: anytype, bytes: []const u8) SendError!void;
+    pub fn close(self: *Socket, ctx: anytype, code: u16, reason: []const u8) void;
 };
 ```
 
-- The app stores a `Socket` in its state. A `Socket` is a small handle: a number
-  and a pointer to the connection table of the package.
+- `Socket` is a small handle: the key of the stream. `open` calls
+  `ctx.runStreamKey(key, WebSocket, encode(url, options), stream_handler)`.
+  `sendText` and `sendBinary` encode a frame (a kind byte and the data) and call
+  `ctx.streamSend(key, frame)`. `close` sends a close frame the same way.
+- The stream handler of the package decodes each `StreamEvent.item` into an
+  `Event` and posts it to the handler of the app. A `StreamEvent.end` or
+  `.failed` becomes `.closed` or `.failed`.
 - `Event` is the payload of one handler. The slices in an event are valid until
   `update` returns. The app copies what it keeps.
 - A chat client opens the socket after sign-in. It sends text frames that hold
@@ -106,22 +116,23 @@ pub const Socket = struct {
   ends. Custom headers do not work on a browser. A native back end rejects them
   too, for the same reason.
 
-### How a stream of messages maps to runtime messages
+### How the messages map to runtime messages
 
-Each incoming WebSocket message becomes one runtime message.
+Each incoming WebSocket message becomes one stream item, and so one runtime
+message.
 
-- Web: `ws.onmessage` calls `fabrum.post(handle, bytes)`. The handle comes from
-  `interop.onPost`. The event kind is the first byte of the posted data (open,
-  text, binary, closed, failed, writable). The package decodes the byte in a
-  handler of its own, then posts an `Event` to the app. `Fabrum.post` runs the
-  module through `enter`, so a frame runs after each message.
-- Native: a reader thread (`Io.Group.concurrent`) reads frames and calls
-  `Poster.post`. `Poster` is thread safe. The reader copies each frame, as the
-  web path does.
-- One socket gives its events in order. A runtime message queue keeps the order.
-- A handler number is removed when the socket closes (`interop.offPost`), and
-  also when the owner component goes away. A late message for a removed number
-  does nothing.
+- Web: the page function `streams.net_websocket` opens a `WebSocket`. In
+  `ws.onmessage` it calls `emit` with the frame (the kind byte and the data).
+  `onInput` gives the frames of `streamSend` to `ws.send`. The page function
+  ends the stream when the socket closes.
+- Native: the operation runs on a task thread. It reads frames from the
+  connection and calls `stream.emit`. A second thread, or the same thread with
+  `stream.takeInput`, writes the frames of `streamSend`.
+- One socket gives its events in order. The runtime queue keeps the order. Nothing
+  arrives after `ctx.cancel(key)`, and the connection is closed by the source
+  when `emit` reports that the stream is closed.
+- The life of the connection is tied to its owner by the stream record. No
+  handler number needs a manual cleanup.
 
 ### Back pressure
 
@@ -129,27 +140,40 @@ Both directions need a limit, or one slow side fills the memory of the other.
 
 **Outgoing.** The app can send faster than the network takes.
 
-- `send*` copies the data into a send queue. The queue has a byte limit
-  (`options.send_buffer`, default 1 MiB). When the limit is full, `send*` returns
-  `error.WouldBlock` and the data is not queued. Later, the socket posts
-  `.writable` when the queue is below half of the limit.
-- Web: the queue is the `WebSocket.bufferedAmount`. The JS side polls it with a
-  timer while it is above the limit (the browser has no event for it).
-- Native: the writer thread drains the queue. A condition on the queue posts
-  `.writable`.
+- `streamSend` copies the data into the input queue of the stream. The queue
+  has a byte limit (`StreamBudget.input_bytes`; the package sets it from
+  `options.send_buffer`, default 1 MiB). When it is full, `streamSend` returns
+  `error.WouldBlock` and the data is not queued. The package maps this to
+  `SendError.WouldBlock`. Later, it posts `.writable`.
+- Web: the page also has `WebSocket.bufferedAmount`. The page function stops
+  taking input while `bufferedAmount` is above the limit, and returns `1` from
+  the input path through the queue limit. The browser has no event for the
+  buffer, so a timer polls it.
+- Native: the writer drains the input queue with `stream.waitInput`. When
+  the queue is below half of the limit, the package posts `.writable`.
 
-**Incoming.** The server can send faster than `update` runs.
+**Incoming.** The server can send faster than `update` runs. Each stream has a
+budget of queued items and bytes (`StreamBudget.items`, `.bytes`; the package
+sets them from `options.receive_buffer`).
 
-- The browser `WebSocket` has no pause. The package counts the bytes that are
-  posted and not yet delivered. If the count passes `options.receive_buffer`,
-  the socket closes with code 1008 (policy) and posts `.failed(.overflow)`. The
-  app decides on a larger limit, or on a protocol with credits.
-- Native: the reader thread stops reading when the count passes the limit. TCP
-  then pushes back on the server. This is real back pressure.
+- Native: the reader thread calls `stream.emit`. When the budget is full,
+  `emit` waits, so the thread stops reading. TCP then pushes back on the
+  server. This is real back pressure.
+- Web: the browser `WebSocket` has no pause. The page function calls `emit`.
+  When it returns `"full"`, the function can not keep the frame in the browser.
+  It has two policies, set by `options.overflow`:
+  - `.fail` (the default): the function closes the socket with code 1008
+    (policy), and the stream fails with `.failed(.overflow)`. The app decides
+    on a larger limit, or on a protocol with credits.
+  - `.drop`: the function drops the frame and counts it. When `drained()` is
+    resolved, it posts the next item as a `dropped` count, so the app sees the loss.
 - A protocol with credits (the app tells the server how much to send) works on
   both back ends and needs nothing from the package.
-- The package posts at most one message for each frame. It never merges frames,
+- The package posts at most one event for each frame. It never merges frames,
   so the app sees the real boundaries.
+- The same rules work for a server-sent event stream and a long poll. Their
+  sources (a `fetch` body reader, an `EventSource`) can pause or not in the
+  same way, so the adapter picks a policy.
 
 ### Reconnect
 
@@ -169,42 +193,32 @@ Reconnect is a policy. The package gives a helper, and the app can ignore it.
 
 ## What fabrum core must provide
 
-These parts exist after FW-015:
+These parts exist:
 
-- Async imports with a name and bytes, cancel by key, and a fake page for tests.
+- Async imports with a name and bytes, cancel by key, and a fake page for tests
+  (FW-015).
+- Streams (FW-022): `Update.runStream`, `runStreamKey`, `Ui.taskStream` and
+  `Update.streamSend`. They take the owner, key and cancel rules of imports.
+  A stream gives items in order and never after a cancel. It has a budget of
+  items and bytes. A native source waits when the budget is full. A page source
+  gets `"full"` from `emit` and waits on `drained()`. The harness has a fake page
+  for streams (`streamItem`, `streamEnd`, `streamsSent`).
 - App imports in the same wasm module, and `fabrum.post` with
   `interop.onPost` for posts from JS.
 - `Poster` for posts from threads on native platforms, and `ui.after` timers.
 
-These parts are missing. Each is a small change in core:
+This part is missing and is a small change in core:
 
-1. **A stream import.** `runImport` gives one answer. A socket needs many events
-   from one start. The package can use `onPost` today, but then the package must
-   do the work that core does for tasks: tie the life of the connection to its
-   owner, and cancel it when the owner goes away. A `ctx.runStream(Op, arg, handler)`
-   in core would do this: it takes the same key and cancel rules and keeps
-   the record until the stream ends or the owner is removed. Its handler takes
-   many `Reply` values.
-2. **Owner cleanup for handler numbers.** `interop.onPost` numbers are removed by the
-   app today. A hook that removes them when the owner component is destroyed
-   would prevent leaks.
-3. **A binary reply.** `ImportReply` has bytes already. A frame kind byte is
-   enough for the package, so no change is needed. A typed `Reply` with a tag
-   would make the decode simpler, but this is optional.
-4. **A limit on queued posts per source.** Back pressure on the incoming side
-   needs the count of posts that were not delivered yet. Core knows the queue.
-   It could give a `Poster` an optional budget, so the package does not count by
-   itself.
-5. **Page state in `Services`.** The `online` and `offline` state, so that the
+1. **Page state in `Services`.** The `online` and `offline` state, so that the
    reconnect timer can pause. The `onPost` example in the `fetch` example does
    this in app code. A service would make it uniform.
 
-None of these blocks the first version of the package. The first version can
-ship HTTP on `runImportKey`, and a WebSocket on `onPost` with its own cleanup.
+The first version of the package can ship HTTP on `runImportKey`, and a
+WebSocket on `runStreamKey`.
 
 ## Not in the first version
 
-- Streaming request and response bodies, and server-sent events.
+- Streaming request and response bodies. A server-sent event adapter on `runStream` is possible later.
 - HTTP/2 push, WebTransport, and raw TCP or UDP sockets.
 - A cookie store, redirects control, and caching. The browser does these on the
   web. The native back end sends no cookies unless the app asks for it.
@@ -213,9 +227,9 @@ ship HTTP on `runImportKey`, and a WebSocket on `onPost` with its own cleanup.
 
 ## Tests
 
-- A fake back end in the package, like the fake page of the harness. A test
-  opens a socket, pushes events, fills the send queue and checks the
-  messages.
+- The fake page of the harness (`Options.imports = .fake`) covers streams. A test
+  opens a socket, pushes frames with `streamItem`, fills the input queue and checks
+  the messages. The package does not need a fake back end of its own.
 - The web back end runs in Node with the fake page, and in the three browsers
   against a local server with a WebSocket echo.
 - The native back end runs against the same local server.

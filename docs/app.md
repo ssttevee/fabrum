@@ -430,6 +430,7 @@ pub fn update(state: *State, msg: Msg, ctx: *app.Update(App)) !void
 | `ctx.poster()` | A thread-safe `Poster`. |
 | `ctx.run(function, args, handler)`, `ctx.runKey(key, function, args, handler)`, `ctx.cancel(key)` | Start concurrent work, replace a keyed command, or cancel it. See Concurrency. |
 | `ctx.runImport(Op, arg, handler)`, `ctx.runImportKey(key, Op, arg, handler)` | Start an async import: work that the platform performs by name (a promise on the web). See Concurrency. |
+| `ctx.runStream(Op, arg, handler)`, `ctx.runStreamKey(key, Op, arg, handler)`, `ctx.streamSend(key, bytes)` | Start a stream (one start, many items), and send bytes into an open one. See Concurrency. |
 | `ctx.now()` | The time of the last frame. |
 | `ctx.element(key)` | The layout ID of this instance's element, as `ui.id(key)` gives it. |
 | `ctx.focus(key)`, `ctx.blur()` | Give keyboard focus to an element, now or once a frame shows it; take it away. |
@@ -574,6 +575,18 @@ one from a view. On the web the page script performs the operation with a
 promise, and cancellation drops the answer. On other platforms `Fetch.run`
 runs on a task thread. See [platforms](platforms.md#async-imports-on-the-web)
 and the [concurrency guide](guides/concurrency.md#run-the-same-work-on-the-web-and-natively).
+
+**Streams** are async imports with many answers (a WebSocket, a timer, an
+event stream). `ctx.runStreamKey(key, Ticks, arg, ctx.handler(.event))` starts
+one. The handler takes an `app.StreamEvent`: `.item` for each item, in order,
+then one `.end` or `.failed`. `ui.taskStream(key, .{ .restart = value }, Ticks,
+arg, handler)` declares one from a view. Keys and `ctx.cancel(key)` work as
+for imports, and nothing arrives after a cancel. Each stream has a budget
+(`app.StreamBudget`) for the items that wait for `update`: a source that can
+pause waits when it is full. `ctx.streamSend(key, bytes)` sends bytes into an
+open stream. On a native platform `Ticks.run(stream: *app.Stream, arg)` runs
+on a task thread. See [platforms](platforms.md#streams-on-the-web) and the
+[concurrency guide](guides/concurrency.md#stream-many-results-from-one-start).
 
 The runtime cancels and joins all work on `deinit`. AppKit and GTK also do
 so before invoking `on_terminate`, keeping injected services alive while

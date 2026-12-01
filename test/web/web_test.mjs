@@ -571,10 +571,35 @@ for (const engine of engines) {
       await context.close();
     });
 
+    test("stream: 1,000 items arrive in order with back pressure, and cancel stops them", async () => {
+      const context = await newContext();
+      const { page, logs, errors } = await open(context, "stream", { drawn: false });
+      const press = (name) => page.getByRole("button", { name }).click();
+      await press("Burst");
+      assert.equal(await logged(logs, /^end /, 0, 15000), "end count=1000 in_order=true");
+      const items = logs.filter((l) => l.startsWith("item "));
+      assert.equal(items.length, 1000);
+      assert.deepEqual(items.map((l) => l.slice(5)), Array.from({ length: 1000 }, (_, i) => `line ${i}`));
+      // a slow stream is canceled after some items: nothing arrives afterwards
+      const from = logs.length;
+      await press("Start");
+      await logged(logs, /^item line 2$/, from);
+      await press("Stop");
+      const stopped = await logged(logs, /^canceled after /, from);
+      await page.waitForTimeout(500);
+      assert.equal(logs.slice(from).at(-1), stopped, "a canceled stream posts nothing");
+      // a stream that is not canceled ends
+      const again = logs.length;
+      await press("Start");
+      assert.equal(await logged(logs, /^end /, again, 8000), "end count=20 in_order=true");
+      assert.deepEqual(errors, []);
+      await context.close();
+    });
+
     test("the manifest, the icons and the service worker are served under the prefix", async () => {
       const context = await newContext();
       const page = await context.newPage();
-      for (const example of ["counter", "form", "long_list", "transcript", "services", "fetch"]) {
+      for (const example of ["counter", "form", "long_list", "transcript", "services", "fetch", "stream"]) {
         await page.goto(url(`${example}/`));
         const manifestUrl = await page.evaluate(() => document.querySelector('link[rel="manifest"]').href);
         assert.equal(manifestUrl, url(`${example}/manifest.webmanifest`));

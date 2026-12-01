@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0066d6">
+<title>Stream</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  #app { position: fixed; inset: 0; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script type="module">
+  import { start } from "./fabrum.js";
+  import { registerServiceWorker } from "./pwa.js";
+
+  start("./stream.wasm", {
+    element: document.getElementById("app"),
+    // streams: `Update.runStream(Ticks, ...)` runs the function named `Ticks.name`
+    streams: {
+      // the argument is "count,interval_ms"
+      ticks: async (arg, { signal, push }) => {
+        const [count, interval] = new TextDecoder().decode(arg).split(",").map(Number);
+        for (let i = 0; i < count; i++) {
+          if (interval > 0) {
+            // the wait ends at once when the app cancels
+            await new Promise((resolve) => {
+              const timer = setTimeout(resolve, interval);
+              signal.addEventListener("abort", () => {
+                clearTimeout(timer);
+                resolve();
+              });
+            });
+          }
+          // `push` waits while the queue of the stream is full, and gives
+          // false when the app canceled or the stream ended
+          if (!(await push(`line ${i}`))) return;
+        }
+      },
+    },
+  });
+  registerServiceWorker();
+</script>
+</body>
+</html>

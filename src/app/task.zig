@@ -166,6 +166,8 @@ pub const Record = struct {
     function: component.TypeTag,
     /// Set for an async import: there is no thread, and the back end answers.
     import: ?ImportHooks = null,
+    /// Set for a stream: the queue budget, the input and the end.
+    stream: ?*StreamCtl = null,
     run: *const fn (*Record) void,
     launch: *const fn (*Record) anyerror!void,
     destroy: *const fn (*Record) void,
@@ -191,8 +193,15 @@ pub const ImportBackend = struct {
     pub const VTable = struct {
         /// Starts the import with `id`. `name` and `arg` are only valid during the call.
         start: *const fn (ptr: ?*anyopaque, id: u64, name: []const u8, arg: []const u8) anyerror!void,
-        /// Drops the import with `id`.
+        /// Drops the import or stream with `id`.
         cancel: *const fn (ptr: ?*anyopaque, id: u64) void,
+        /// Starts the stream with `id`, like `start`. Null: no streams.
+        /// `input_bytes` is the most that the page queues for `stream_send`.
+        stream_start: ?*const fn (ptr: ?*anyopaque, id: u64, name: []const u8, arg: []const u8, input_bytes: usize) anyerror!void = null,
+        /// Gives the stream bytes. Errors: `error.WouldBlock`, `error.Closed`.
+        stream_send: ?*const fn (ptr: ?*anyopaque, id: u64, bytes: []const u8) anyerror!void = null,
+        /// Tells the stream that its queue has room after a refused item.
+        stream_ready: ?*const fn (ptr: ?*anyopaque, id: u64) void = null,
     };
 };
 
@@ -255,6 +264,299 @@ fn ImportWrapper(comptime Op: type) type {
         fn destroy(record: *Record) void {
             record.arena.deinit();
             record.core.gpa.destroy(@as(*Self, @fieldParentPtr("record", record)));
+        }
+    };
+}
+
+// ---- streams ----
+
+/// What a stream gives its handler. `item` is one chunk, in order. `end` or
+/// `failed` comes once, last. Nothing comes after a cancel. The slices
+/// borrow the message: an update copies what it keeps.
+pub const StreamEvent = union(enum) {
+    item: []const u8,
+    end,
+    failed: []const u8,
+};
+
+/// The limits of one stream. A source that can pause waits when the queue
+/// is full. A source that can not pause gets a refusal for each item and
+/// decides: drop and count, or end the stream.
+pub const StreamBudget = struct {
+    /// Items queued for `update` and not yet delivered.
+    items: usize = 256,
+    /// The bytes of these items. Also the size of the largest item.
+    bytes: usize = 1024 * 1024,
+    /// The bytes that `streamSend` has queued for the source.
+    input_bytes: usize = 64 * 1024,
+};
+
+/// The result of an attempt to queue one item.
+pub const Admit = enum {
+    accepted,
+    /// The budget is full. The item is not queued. Try again after room appears.
+    full,
+    /// The stream ended or was canceled.
+    closed,
+    /// The item can never fit: it is bigger than `StreamBudget.bytes`.
+    too_large,
+};
+
+pub const SendError = error{ WouldBlock, NotFound, Closed, Unsupported, OutOfMemory };
+
+/// The state that the runtime and the source of a stream share.
+pub const StreamCtl = struct {
+    mutex: std.Io.Mutex = .init,
+    /// Signals room in the queue, and the end.
+    space: std.Io.Condition = .init,
+    /// Signals input for the source, and the end.
+    input_ready: std.Io.Condition = .init,
+    handler: message.Handler(StreamEvent),
+    budget: StreamBudget,
+    items: usize = 0,
+    bytes: usize = 0,
+    /// The end or a failure was queued: nothing follows.
+    terminal: bool = false,
+    /// An item was refused: tell the page when room appears.
+    refused: bool = false,
+    input: std.ArrayList([]u8) = .empty,
+    input_bytes: usize = 0,
+
+    /// Queues one item or refuses it. The caller holds `mutex`.
+    fn admitLocked(self: *StreamCtl, record: *Record, bytes: []const u8) Allocator.Error!Admit {
+        if (self.terminal or record.canceled.load(.acquire)) return .closed;
+        if (bytes.len > self.budget.bytes) return .too_large;
+        if (self.items >= self.budget.items or self.bytes + bytes.len > self.budget.bytes) {
+            self.refused = true;
+            return .full;
+        }
+        try self.queueLocked(record, .{ .item = bytes }, bytes, true);
+        self.items += 1;
+        self.bytes += bytes.len;
+        return .accepted;
+    }
+
+    /// Copies `text`, makes the message and queues it. The caller holds `mutex`.
+    fn queueLocked(self: *StreamCtl, record: *Record, event: StreamEvent, text: []const u8, counted: bool) Allocator.Error!void {
+        const core = record.core;
+        const owned = try core.gpa.dupe(u8, text);
+        errdefer core.gpa.free(owned);
+        const payload: StreamEvent = switch (event) {
+            .item => .{ .item = owned },
+            .failed => .{ .failed = owned },
+            .end => .end,
+        };
+        var msg = try message.makeBorrowed(self.handler, core.gpa, payload);
+        msg.text = owned;
+        msg.task = record;
+        msg.stream_item = counted;
+        _ = record.messages.fetchAdd(1, .monotonic);
+        core.tryEnqueue(msg) catch |err| {
+            _ = record.messages.fetchSub(1, .monotonic);
+            msg.vtable.discard(core.gpa, msg.msg, false);
+            return err;
+        };
+    }
+
+    /// A counted message was delivered or discarded: its room is free.
+    pub fn released(self: *StreamCtl, record: *Record, len: usize) void {
+        const core = record.core;
+        self.mutex.lockUncancelable(core.io);
+        self.items -= 1;
+        self.bytes -= len;
+        const tell = self.refused;
+        self.refused = false;
+        self.mutex.unlock(core.io);
+        self.space.broadcast(core.io);
+        if (tell and record.import != null) {
+            if (core.imports) |backend| if (backend.vtable.stream_ready) |ready| ready(backend.ptr, record.id);
+        }
+    }
+
+    /// Queues the end of the stream, once. Items queued before it come first.
+    fn finish(self: *StreamCtl, record: *Record, event: StreamEvent) void {
+        const core = record.core;
+        {
+            self.mutex.lockUncancelable(core.io);
+            defer self.mutex.unlock(core.io);
+            if (self.terminal or record.canceled.load(.acquire)) return;
+            self.terminal = true;
+            const text: []const u8 = switch (event) {
+                .failed => |t| t,
+                else => "",
+            };
+            self.queueLocked(record, event, text, false) catch |err| std.log.err("app task: dropped the end of a stream: {t}", .{err});
+        }
+        self.space.broadcast(core.io);
+        self.input_ready.broadcast(core.io);
+        record.done.store(true, .release);
+        if (core.platform) |p| p.requestFrame();
+    }
+
+    /// Wakes a source that waits for room or input. Called on cancel.
+    fn wake(self: *StreamCtl, core: *Core) void {
+        // the lock makes a waiter either see the cancel or get the signal
+        self.mutex.lockUncancelable(core.io);
+        self.mutex.unlock(core.io);
+        self.space.broadcast(core.io);
+        self.input_ready.broadcast(core.io);
+    }
+
+    fn deinit(self: *StreamCtl, gpa: Allocator) void {
+        for (self.input.items) |bytes| gpa.free(bytes);
+        self.input.deinit(gpa);
+    }
+};
+
+/// The handle of a native stream source. `Op.run` gets it on a task thread.
+pub const Stream = struct {
+    io: std.Io,
+    /// Thread-safe allocator: the one for the bytes of `takeInput`.
+    gpa: Allocator,
+    /// Task-thread arena, alive until the stream is reclaimed.
+    arena: Allocator,
+    record: *Record,
+
+    pub const EmitError = error{ Canceled, ItemTooLarge, OutOfMemory };
+
+    /// Queues one item for `update`. When the budget is full, this waits until
+    /// `update` has taken items: the source pauses. `error.Canceled` means
+    /// stop: the app canceled the stream, or it ended. An item that is bigger
+    /// than the budget gives `error.ItemTooLarge`.
+    pub fn emit(self: *Stream, bytes: []const u8) EmitError!void {
+        const ctl = self.record.stream.?;
+        {
+            ctl.mutex.lockUncancelable(self.io);
+            defer ctl.mutex.unlock(self.io);
+            while (true) {
+                switch (try ctl.admitLocked(self.record, bytes)) {
+                    .accepted => break,
+                    .closed => return error.Canceled,
+                    .too_large => return error.ItemTooLarge,
+                    .full => try ctl.space.wait(self.io, &ctl.mutex),
+                }
+            }
+        }
+        if (self.record.core.platform) |p| p.requestFrame();
+    }
+
+    /// `emit` that never waits: `.full` means the item is not queued, so the
+    /// source can drop it and count, or wait on its own.
+    pub fn tryEmit(self: *Stream, bytes: []const u8) Allocator.Error!Admit {
+        const ctl = self.record.stream.?;
+        const result = blk: {
+            ctl.mutex.lockUncancelable(self.io);
+            defer ctl.mutex.unlock(self.io);
+            break :blk try ctl.admitLocked(self.record, bytes);
+        };
+        if (result == .accepted) if (self.record.core.platform) |p| p.requestFrame();
+        return result;
+    }
+
+    /// The next bytes that the app sent with `streamSend`, or null. Never
+    /// waits. The caller frees the bytes with `gpa`.
+    pub fn takeInput(self: *Stream) ?[]u8 {
+        const ctl = self.record.stream.?;
+        ctl.mutex.lockUncancelable(self.io);
+        defer ctl.mutex.unlock(self.io);
+        return self.popInput(ctl);
+    }
+
+    /// `takeInput` that waits for input. Null means no more will come (the
+    /// stream ended). `error.Canceled` means stop.
+    pub fn waitInput(self: *Stream) error{Canceled}!?[]u8 {
+        const ctl = self.record.stream.?;
+        ctl.mutex.lockUncancelable(self.io);
+        defer ctl.mutex.unlock(self.io);
+        while (true) {
+            if (self.popInput(ctl)) |bytes| return bytes;
+            if (self.record.canceled.load(.acquire)) return error.Canceled;
+            if (ctl.terminal) return null;
+            try ctl.input_ready.wait(self.io, &ctl.mutex);
+        }
+    }
+
+    fn popInput(self: *Stream, ctl: *StreamCtl) ?[]u8 {
+        _ = self;
+        if (ctl.input.items.len == 0) return null;
+        const bytes = ctl.input.orderedRemove(0);
+        ctl.input_bytes -= bytes.len;
+        return bytes;
+    }
+
+    /// Whether the app canceled the stream. A source that does CPU work
+    /// checks this, and `io` calls check it too.
+    pub fn checkCancel(self: *Stream) std.Io.Cancelable!void {
+        if (self.record.canceled.load(.acquire)) return error.Canceled;
+        try self.io.checkCancel();
+    }
+};
+
+fn StreamWrapper(comptime Op: type) type {
+    return struct {
+        record: Record,
+        ctl: StreamCtl,
+        arg: []const u8,
+        const Self = @This();
+
+        fn launch(record: *Record) !void {
+            const self: *Self = @fieldParentPtr("record", record);
+            if (record.core.imports) |backend| {
+                record.started = true;
+                const start = backend.vtable.stream_start orelse return self.ctl.finish(record, .{ .failed = "this page has no streams" });
+                start(backend.ptr, record.id, Op.name, self.arg, self.ctl.budget.input_bytes) catch |err| {
+                    std.log.warn("app task: stream {s} did not start: {t}", .{ Op.name, err });
+                    self.ctl.finish(record, .{ .failed = "the stream did not start" });
+                };
+                return;
+            }
+            try record.group.concurrent(record.core.io, work, .{record});
+            record.started = true;
+        }
+
+        /// The harness runs queued streams here, on its own thread.
+        fn run(record: *Record) void {
+            if (record.core.imports != null) {
+                launch(record) catch |err| std.log.warn("app task: stream {s} dropped: {t}", .{ Op.name, err });
+            } else work(record);
+        }
+
+        fn work(record: *Record) void {
+            const self: *Self = @fieldParentPtr("record", record);
+            defer {
+                const platform = record.core.platform;
+                record.done.store(true, .release);
+                if (platform) |p| p.requestFrame();
+            }
+            if (record.canceled.load(.acquire)) return;
+            var stream: Stream = .{ .io = record.core.io, .gpa = record.core.gpa, .arena = record.arena.allocator(), .record = record };
+            if (comptime !@hasDecl(Op, "run")) {
+                self.ctl.finish(record, .{ .failed = "this platform has no implementation of the stream" });
+                return;
+            }
+            if (Op.run(&stream, self.arg)) {
+                self.ctl.finish(record, .end);
+            } else |err| switch (err) {
+                error.Canceled => {},
+                else => self.ctl.finish(record, .{ .failed = @errorName(err) }),
+            }
+        }
+
+        fn abort(record: *Record) void {
+            record.core.imports.?.vtable.cancel(record.core.imports.?.ptr, record.id);
+        }
+
+        fn complete(_: *Record, _: component.TypeTag, _: *const anyopaque) !void {
+            return error.TaskResultTypeMismatch;
+        }
+
+        fn noFinish(_: *Record, _: Reply) !void {}
+
+        fn destroy(record: *Record) void {
+            const self: *Self = @fieldParentPtr("record", record);
+            self.ctl.deinit(record.core.gpa);
+            record.arena.deinit();
+            record.core.gpa.destroy(self);
         }
     };
 }
@@ -363,6 +665,107 @@ pub const Manager = struct {
         self.records.appendAssumeCapacity(&stored.record);
     }
 
+    /// Starts a stream: see `Update.runStream`. With no back end in the core,
+    /// the operation's own function runs on a task thread.
+    pub fn startStream(self: *Manager, core: *Core, owner: component.InstanceId, key: ?u64, declared: bool, restart: u64, comptime Op: type, arg: []const u8, handler: message.Handler(StreamEvent)) !void {
+        self.mutex.lockUncancelable(core.io);
+        defer self.mutex.unlock(core.io);
+        const W = StreamWrapper(Op);
+        if (key) |k| {
+            if (try self.reuse(core, owner, k, declared, restart, component.typeTag(W))) return;
+        }
+        self.next_id = try std.math.add(u64, self.next_id, 1);
+        const stored = try core.gpa.create(W);
+        stored.* = .{
+            .record = .{
+                .core = core,
+                .id = self.next_id,
+                .owner = owner,
+                .key = key,
+                .declared = declared,
+                .restart = restart,
+                .arena = .init(core.gpa),
+                .function = component.typeTag(W),
+                .import = if (core.imports != null) .{ .finish = W.noFinish, .abort = W.abort } else null,
+                .run = W.run,
+                .launch = W.launch,
+                .destroy = W.destroy,
+                .complete = W.complete,
+            },
+            .ctl = .{ .handler = handler, .budget = if (@hasDecl(Op, "budget")) Op.budget else .{} },
+            .arg = &.{},
+        };
+        stored.record.stream = &stored.ctl;
+        errdefer W.destroy(&stored.record);
+        stored.arg = (try copy(stored.record.arena.allocator(), arg)).value;
+        try self.records.ensureUnusedCapacity(core.gpa, 1);
+        if (!self.queued and !declared and !self.blocked(&stored.record)) try W.launch(&stored.record);
+        self.records.appendAssumeCapacity(&stored.record);
+    }
+
+    fn findId(self: *Manager, id: u64) ?*Record {
+        for (self.records.items) |record| if (record.id == id) return record;
+        return null;
+    }
+
+    /// The page offers one item of the stream with `id`. The answer tells
+    /// the page to go on, wait (`full`) or stop. The item is copied.
+    pub fn streamItem(self: *Manager, core: *Core, id: u64, bytes: []const u8) Admit {
+        self.mutex.lockUncancelable(core.io);
+        defer self.mutex.unlock(core.io);
+        const record = self.findId(id) orelse return .closed;
+        const ctl = record.stream orelse return .closed;
+        if (record.import == null or !record.started or record.done.load(.acquire)) return .closed;
+        ctl.mutex.lockUncancelable(core.io);
+        defer ctl.mutex.unlock(core.io);
+        const result = ctl.admitLocked(record, bytes) catch |err| {
+            std.log.err("app task: dropped a stream item: {t}", .{err});
+            return .closed;
+        };
+        if (result == .accepted) if (core.platform) |p| p.requestFrame();
+        return result;
+    }
+
+    /// The page ends the stream with `id`: `failed` is null for a good end.
+    pub fn streamEnd(self: *Manager, core: *Core, id: u64, failed: ?[]const u8) void {
+        self.mutex.lockUncancelable(core.io);
+        defer self.mutex.unlock(core.io);
+        const record = self.findId(id) orelse return;
+        const ctl = record.stream orelse return;
+        if (record.import == null or !record.started or record.canceled.load(.acquire)) return;
+        ctl.finish(record, if (failed) |text| .{ .failed = text } else .end);
+    }
+
+    /// See `Update.streamSend`.
+    pub fn streamSend(self: *Manager, core: *Core, owner: component.InstanceId, key: u64, bytes: []const u8) SendError!void {
+        self.mutex.lockUncancelable(core.io);
+        defer self.mutex.unlock(core.io);
+        const record = self.find(owner, key) orelse return error.NotFound;
+        const ctl = record.stream orelse return error.NotFound;
+        ctl.mutex.lockUncancelable(core.io);
+        defer ctl.mutex.unlock(core.io);
+        if (ctl.terminal or record.done.load(.acquire)) return error.Closed;
+        if (record.import != null) {
+            if (!record.started) return error.WouldBlock;
+            const backend = core.imports.?;
+            const send = backend.vtable.stream_send orelse return error.Unsupported;
+            send(backend.ptr, record.id, bytes) catch |err| return switch (err) {
+                error.WouldBlock => error.WouldBlock,
+                error.Closed => error.Closed,
+                error.OutOfMemory => error.OutOfMemory,
+                else => error.Unsupported,
+            };
+            return;
+        }
+        if (ctl.input_bytes + bytes.len > ctl.budget.input_bytes and ctl.input_bytes > 0) return error.WouldBlock;
+        if (bytes.len > ctl.budget.input_bytes) return error.WouldBlock;
+        const owned = try core.gpa.dupe(u8, bytes);
+        errdefer core.gpa.free(owned);
+        try ctl.input.append(core.gpa, owned);
+        ctl.input_bytes += owned.len;
+        ctl.input_ready.signal(core.io);
+    }
+
     /// The back end's answer for the import with this ID. Unknown, canceled
     /// and finished imports are ignored. The reply is copied before this returns.
     pub fn completeImport(self: *Manager, core: *Core, id: u64, reply: Reply) void {
@@ -392,6 +795,7 @@ pub const Manager = struct {
     fn cancelRecord(self: *Manager, core: *Core, record: *Record) !void {
         _ = self;
         record.canceled.store(true, .release);
+        if (record.stream) |ctl| ctl.wake(core);
         if (record.import) |hooks| {
             // no thread: the back end drops the work, and nothing is posted
             if (record.started and !record.done.load(.acquire)) hooks.abort(record);
@@ -470,6 +874,7 @@ pub const Manager = struct {
             if (record.started and !record.done.load(.acquire)) hooks.abort(record);
             record.done.store(true, .release);
         };
+        for (self.records.items) |record| if (record.stream) |ctl| ctl.wake(core);
         for (self.records.items) |record| record.reaper.await(core.io) catch {};
         for (self.records.items) |record| record.group.cancel(core.io);
         // Messages must be discarded before destroying their task arenas.

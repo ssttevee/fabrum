@@ -1402,13 +1402,17 @@ pub const Core = struct {
     }
 
     pub fn enqueue(self: *Core, message: Message) Allocator.Error!void {
-        self.queue_mutex.lockUncancelable(self.io);
-        defer self.queue_mutex.unlock(self.io);
-
-        self.queue.append(self.gpa, message) catch |err| {
+        self.tryEnqueue(message) catch |err| {
             message.discard(self.gpa);
             return err;
         };
+    }
+
+    /// `enqueue` that leaves a message that did not fit to the caller.
+    pub fn tryEnqueue(self: *Core, message: Message) Allocator.Error!void {
+        self.queue_mutex.lockUncancelable(self.io);
+        defer self.queue_mutex.unlock(self.io);
+        try self.queue.append(self.gpa, message);
     }
 
     fn hasQueued(self: *Core) bool {
@@ -1467,13 +1471,16 @@ pub const Core = struct {
     /// in front of it.
     fn requeue(self: *Core, messages: []const Message) void {
         if (messages.len == 0) return;
-        self.queue_mutex.lockUncancelable(self.io);
-        defer self.queue_mutex.unlock(self.io);
-        self.queue.insertSlice(self.gpa, 0, messages) catch {
-            // with no room to keep them, they are lost, as undeliverable
-            // messages are; the update's error is returned regardless
-            for (messages) |message| message.discard(self.gpa);
+        const kept = blk: {
+            self.queue_mutex.lockUncancelable(self.io);
+            defer self.queue_mutex.unlock(self.io);
+            self.queue.insertSlice(self.gpa, 0, messages) catch break :blk false;
+            break :blk true;
         };
+        // with no room to keep them, they are lost, as undeliverable
+        // messages are; the update's error is returned regardless. Discard
+        // with the lock released: a stream item takes its stream's lock.
+        if (!kept) for (messages) |message| message.discard(self.gpa);
     }
 
     /// An open native container: its ID, and its unit's index.

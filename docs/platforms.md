@@ -1535,6 +1535,66 @@ must use `signal` to stop them.
 **Shutdown.** `Fabrum.dispose()` aborts every import that is out and stops
 all answers.
 
+### Streams on the web
+
+A stream is an async import with many answers: a timer, a server-sent event
+stream, a WebSocket. The app starts it once. The page gives many items, then
+one end. The same code runs on every platform. See
+[concurrency](guides/concurrency.md#stream-many-results-from-one-start).
+
+The operation is a type with a `name`, like an import. The page function for
+the name is in `streams` of the `start` options:
+
+```js
+start("./app.wasm", {
+  streams: {
+    ticks: async (arg, { signal, emit, push, drained, onInput, name }) => {
+      for (let i = 0; await push(`tick ${i}`); i++) await sleep(1000, signal);
+    },
+  },
+});
+```
+
+- `arg` is a `Uint8Array`, a copy. `signal` is an `AbortSignal` that aborts
+  when the app cancels the stream.
+- `emit(value)` offers one item (a string or bytes). It returns at once with a
+  status string:
+  - `"accepted"`: the item is queued.
+  - `"full"`: the queue is full. The item is **not** queued.
+  - `"closed"`: the stream ended or the app canceled it. Stop.
+  - `"too_large"`: the item is bigger than the byte budget. It can never fit.
+- `drained()` returns a promise. It settles when the queue can have room
+  again, or when the stream closes. Try `emit` again after it.
+- `push(value)` does that loop. It resolves to `true` when the item is queued
+  and to `false` when the stream is closed.
+- `onInput(callback)` gets the bytes that the app sends with
+  `ctx.streamSend(key, bytes)`. Each call runs in a microtask. Bytes that come
+  before the call to `onInput` wait, up to 64 KiB.
+- The promise that the function returns ends the stream when it is fulfilled.
+  A throw or a rejection fails the stream with the message of the error. A
+  name without a function is also a failure.
+
+**Back pressure.** Each stream has a budget (`StreamBudget`): a number of
+items and a number of bytes that are queued for `update`. The page can not
+block, so a full budget is an answer, not a wait. A source that can pause
+(a timer, a fetch reader, an async iterator) keeps the item, awaits
+`drained()` and tries again. This is what `push` does. A source that can not
+pause (a WebSocket gives its messages when it wants) has two choices. It can
+drop the item and count it, then tell the app in a later item. Or it can fail
+the stream. The core never drops an item on its own.
+
+**Order and cancel.** Items reach `update` in the order of `emit`. The end
+comes after all queued items. Nothing reaches `update` after a cancel or
+after the end. Messages that were queued before the cancel are dropped. The
+page gets `"closed"` from `emit`, and it aborts `signal`. As with imports,
+the runtime does not wait for the promise of the function.
+
+**Calls into the page.** The runtime calls `stream_start`, `stream_send` and
+`stream_ready` of the `fabrum` namespace. These only start work or resolve a
+promise. The page answers with the exports `fabrum_stream_item` and
+`fabrum_stream_end`, from a microtask. The module is never called from inside
+one of its own calls.
+
 ### The app's own JS
 
 An app can add imports to the same module. Declare them in Zig with the

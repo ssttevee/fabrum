@@ -9,7 +9,9 @@
 //! The second part is for the app's own JS code. `onPost` stores a handler
 //! of text or bytes and returns a number; the script calls the export
 //! `fabrum_post` with that number and the bytes, and the runtime gets a
-//! message. The module's allocator is exported as `fabrum_alloc` and
+//! message. Streams (`Update.runStream`) use `stream_start`, `stream_send`
+//! and `stream_ready`, and the exports `fabrum_stream_item` and
+//! `fabrum_stream_end`. The module's allocator is exported as `fabrum_alloc` and
 //! `fabrum_free`, so the script can pass strings in.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -28,6 +30,14 @@ const imports = struct {
     extern "fabrum" fn task_start(id_lo: u32, id_hi: u32, name_ptr: [*]const u8, name_len: u32, arg_ptr: [*]const u8, arg_len: u32) u32;
     /// Drops the import: the script aborts it and posts nothing.
     extern "fabrum" fn task_cancel(id_lo: u32, id_hi: u32) void;
+    /// Starts the stream with the 64-bit ID, like `task_start`. The script
+    /// answers with `fabrum_stream_item` and `fabrum_stream_end`.
+    extern "fabrum" fn stream_start(id_lo: u32, id_hi: u32, name_ptr: [*]const u8, name_len: u32, arg_ptr: [*]const u8, arg_len: u32, input_limit: u32) u32;
+    /// Gives bytes to the stream: 0 taken, 1 the page input is full, 2 closed.
+    extern "fabrum" fn stream_send(id_lo: u32, id_hi: u32, ptr: [*]const u8, len: u32) u32;
+    /// The queue of the stream has room again, after the page was refused. The
+    /// script only resolves a promise: it never calls the module from here.
+    extern "fabrum" fn stream_ready(id_lo: u32, id_hi: u32) void;
 };
 
 fn start(_: ?*anyopaque, id: u64, name: []const u8, arg: []const u8) anyerror!void {
@@ -39,7 +49,31 @@ fn cancel(_: ?*anyopaque, id: u64) void {
     imports.task_cancel(@truncate(id), @truncate(id >> 32));
 }
 
-const import_vtable: task.ImportBackend.VTable = .{ .start = start, .cancel = cancel };
+fn streamStart(_: ?*anyopaque, id: u64, name: []const u8, arg: []const u8, input_bytes: usize) anyerror!void {
+    const limit: u32 = @intCast(@min(input_bytes, std.math.maxInt(u32)));
+    const ok = imports.stream_start(@truncate(id), @truncate(id >> 32), name.ptr, @intCast(name.len), arg.ptr, @intCast(arg.len), limit);
+    if (ok == 0) return error.Unsupported;
+}
+
+fn streamSend(_: ?*anyopaque, id: u64, bytes: []const u8) anyerror!void {
+    switch (imports.stream_send(@truncate(id), @truncate(id >> 32), bytes.ptr, @intCast(bytes.len))) {
+        0 => {},
+        1 => return error.WouldBlock,
+        else => return error.Closed,
+    }
+}
+
+fn streamReady(_: ?*anyopaque, id: u64) void {
+    imports.stream_ready(@truncate(id), @truncate(id >> 32));
+}
+
+const import_vtable: task.ImportBackend.VTable = .{
+    .start = start,
+    .cancel = cancel,
+    .stream_start = streamStart,
+    .stream_send = streamSend,
+    .stream_ready = streamReady,
+};
 
 /// The back end for `Runtime.Options.imports` of a page.
 pub fn backend() task.ImportBackend {
@@ -167,8 +201,32 @@ fn postExport(handle: u32, ptr: [*]const u8, len: u32) callconv(.c) u32 {
     return if (posts.post(handle, ptr[0..len])) 1 else 0;
 }
 
-/// Makes the `fabrum_task_done` and `fabrum_post` exports. Called by `exportApp`.
+/// One item of a stream. The answer: 0 taken, 1 the queue is full (the
+/// item is not queued: wait for `stream_ready`), 2 the stream is closed,
+/// 3 the item is bigger than the budget.
+fn streamItemExport(id_lo: u32, id_hi: u32, ptr: [*]const u8, len: u32) callconv(.c) u32 {
+    const core = active orelse return 2;
+    const id = @as(u64, id_lo) | @as(u64, id_hi) << 32;
+    return switch (core.tasks.streamItem(core, id, ptr[0..len])) {
+        .accepted => 0,
+        .full => 1,
+        .closed => 2,
+        .too_large => 3,
+    };
+}
+
+/// The end of a stream: `status` 0 is a good end, anything else a failure
+/// (the bytes are its message).
+fn streamEndExport(id_lo: u32, id_hi: u32, status: u32, ptr: [*]const u8, len: u32) callconv(.c) void {
+    const core = active orelse return;
+    const id = @as(u64, id_lo) | @as(u64, id_hi) << 32;
+    core.tasks.streamEnd(core, id, if (status == 0) null else ptr[0..len]);
+}
+
+/// Makes the `fabrum_task_done`, `fabrum_post` and stream exports. Called by `exportApp`.
 pub fn exportInterop() void {
+    @export(&streamItemExport, .{ .name = "fabrum_stream_item" });
+    @export(&streamEndExport, .{ .name = "fabrum_stream_end" });
     @export(&taskDone, .{ .name = "fabrum_task_done" });
     @export(&postExport, .{ .name = "fabrum_post" });
 }
