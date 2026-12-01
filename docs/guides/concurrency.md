@@ -298,7 +298,7 @@ The web side, with its options for the page script, is in
 An import gives one answer. A WebSocket, a server-sent event stream or a timer
 gives many. A stream is the form for this: one start, many items, then an end.
 
-```zig
+```text
 const Ticks = struct {
     // The page's function for this name is `streams.ticks`.
     pub const name = "ticks";
