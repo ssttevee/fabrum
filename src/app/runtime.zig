@@ -1328,13 +1328,17 @@ pub const Core = struct {
     }
 
     pub fn enqueue(self: *Core, message: Message) Allocator.Error!void {
-        self.queue_mutex.lockUncancelable(self.io);
-        defer self.queue_mutex.unlock(self.io);
-
-        self.queue.append(self.gpa, message) catch |err| {
+        self.tryEnqueue(message) catch |err| {
             message.discard(self.gpa);
             return err;
         };
+    }
+
+    /// `enqueue` that leaves a message that did not fit to the caller.
+    pub fn tryEnqueue(self: *Core, message: Message) Allocator.Error!void {
+        self.queue_mutex.lockUncancelable(self.io);
+        defer self.queue_mutex.unlock(self.io);
+        try self.queue.append(self.gpa, message);
     }
 
     fn hasQueued(self: *Core) bool {

@@ -95,7 +95,15 @@ pub const FakeImports = struct {
     /// Makes the next starts fail, as a page that can not run imports.
     refuse: bool = false,
 
-    pub const Started = struct { id: u64, name: []u8, arg: []u8 };
+    /// The bytes that `streamSend` gave the page, with the ID of the stream.
+    sent: std.ArrayList(Sent) = .empty,
+    /// The IDs of streams that were told about room after a refused item.
+    ready: std.ArrayList(u64) = .empty,
+    /// Makes `streamSend` answer `error.WouldBlock`, as a page with a full input.
+    block_sends: bool = false,
+
+    pub const Started = struct { id: u64, name: []u8, arg: []u8, stream: bool = false };
+    pub const Sent = struct { id: u64, bytes: []u8 };
 
     pub fn deinit(self: *FakeImports) void {
         for (self.started.items) |item| {
@@ -104,10 +112,13 @@ pub const FakeImports = struct {
         }
         self.started.deinit(self.gpa);
         self.canceled.deinit(self.gpa);
+        for (self.sent.items) |item| self.gpa.free(item.bytes);
+        self.sent.deinit(self.gpa);
+        self.ready.deinit(self.gpa);
     }
 
     pub fn backend(self: *FakeImports) @import("task.zig").ImportBackend {
-        return .{ .ptr = self, .vtable = &.{ .start = start, .cancel = cancel } };
+        return .{ .ptr = self, .vtable = &.{ .start = start, .cancel = cancel, .stream_start = streamStart, .stream_send = streamSend, .stream_ready = streamReady } };
     }
 
     fn start(ptr: ?*anyopaque, id: u64, name: []const u8, arg: []const u8) anyerror!void {
@@ -123,6 +134,25 @@ pub const FakeImports = struct {
     fn cancel(ptr: ?*anyopaque, id: u64) void {
         const self: *FakeImports = @ptrCast(@alignCast(ptr.?));
         self.canceled.append(self.gpa, id) catch {};
+    }
+
+    fn streamStart(ptr: ?*anyopaque, id: u64, name: []const u8, arg: []const u8) anyerror!void {
+        try start(ptr, id, name, arg);
+        const self: *FakeImports = @ptrCast(@alignCast(ptr.?));
+        self.started.items[self.started.items.len - 1].stream = true;
+    }
+
+    fn streamSend(ptr: ?*anyopaque, id: u64, bytes: []const u8) anyerror!void {
+        const self: *FakeImports = @ptrCast(@alignCast(ptr.?));
+        if (self.block_sends) return error.WouldBlock;
+        const owned = try self.gpa.dupe(u8, bytes);
+        errdefer self.gpa.free(owned);
+        try self.sent.append(self.gpa, .{ .id = id, .bytes = owned });
+    }
+
+    fn streamReady(ptr: ?*anyopaque, id: u64) void {
+        const self: *FakeImports = @ptrCast(@alignCast(ptr.?));
+        self.ready.append(self.gpa, id) catch {};
     }
 };
 
@@ -286,6 +316,32 @@ pub fn Harness(comptime config: Config, comptime Root: type) type {
         /// The IDs of the imports that the fake page was told to drop.
         pub fn importsCanceled(self: *Self) []const u64 {
             return self.fake.?.canceled.items;
+        }
+
+        /// The fake page offers one item to the stream with `id`, as the page
+        /// does with `fabrum_stream_item`. Runs no frame: call `frame` to deliver.
+        pub fn streamItem(self: *Self, id: u64, bytes: []const u8) @import("task.zig").Admit {
+            return self.runtime.core.tasks.streamItem(&self.runtime.core, id, bytes);
+        }
+
+        /// The fake page ends the stream with `id` (or fails it with a message).
+        pub fn streamEnd(self: *Self, id: u64, failed: ?[]const u8) void {
+            self.runtime.core.tasks.streamEnd(&self.runtime.core, id, failed);
+        }
+
+        /// The bytes that the app sent into streams (`streamSend`), in order.
+        pub fn streamsSent(self: *Self) []const FakeImports.Sent {
+            return self.fake.?.sent.items;
+        }
+
+        /// The IDs of streams that the page was told have room again.
+        pub fn streamsReady(self: *Self) []const u64 {
+            return self.fake.?.ready.items;
+        }
+
+        /// Makes the fake page's input full (or not): `streamSend` then answers `WouldBlock`.
+        pub fn blockStreamSends(self: *Self, block: bool) void {
+            self.fake.?.block_sends = block;
         }
 
         /// Answers the import with `id` as the page would, then runs a

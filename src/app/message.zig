@@ -302,6 +302,31 @@ pub fn Update(comptime C: type) type {
             try self.core.tasks.startImport(self.core, self.instance, component.elementKey(self.instance, key), false, 0, Op, arg, on_result);
         }
 
+        /// Starts a stream: one start, many answers. `Op` is like an import
+        /// operation (`name`, an optional native function). Its native function
+        /// is `run(stream: *app.Stream, arg: []const u8) anyerror!void`, and it
+        /// may declare `pub const budget: app.StreamBudget`. The handler gets
+        /// `.item` for each item, in order, then one `.end` or `.failed`.
+        /// Nothing arrives after `cancel` or after the end. Slices borrow the
+        /// message until `update` returns. See `docs/app.md` ("Streams").
+        pub fn runStream(self: *Self, comptime Op: type, arg: []const u8, on_event: Handler(@import("task.zig").StreamEvent)) !void {
+            try self.core.tasks.startStream(self.core, self.instance, null, false, 0, Op, arg, on_event);
+        }
+
+        /// `runStream` with an instance-local key: it replaces a task with the
+        /// same key, `cancel` stops it, and `streamSend` writes to it.
+        pub fn runStreamKey(self: *Self, key: anytype, comptime Op: type, arg: []const u8, on_event: Handler(@import("task.zig").StreamEvent)) !void {
+            try self.core.tasks.startStream(self.core, self.instance, component.elementKey(self.instance, key), false, 0, Op, arg, on_event);
+        }
+
+        /// Sends bytes into the open stream with this key (a WebSocket send).
+        /// It never blocks. `error.WouldBlock` means the input of the stream
+        /// is full: try again later. Success means the stream took the bytes,
+        /// not that they reached the network.
+        pub fn streamSend(self: *Self, key: anytype, bytes: []const u8) @import("task.zig").SendError!void {
+            try self.core.tasks.streamSend(self.core, self.instance, component.elementKey(self.instance, key), bytes);
+        }
+
         /// Replaces the command with this instance-local key. Old progress
         /// and results are discarded even if already queued. The replacement
         /// stays pending until the previous function has returned, including its
@@ -664,6 +689,8 @@ pub const Message = struct {
     /// the message is delivered or discarded; see `Poster.postText`.
     text: ?[]u8 = null,
     task: ?*@import("task.zig").Record = null,
+    /// Whether the message is a stream item that counts against its budget.
+    stream_item: bool = false,
 
     const VTable = struct {
         /// Frees the message and runs `update`, returning its error.
@@ -679,6 +706,9 @@ pub const Message = struct {
 
     /// Frees the text the payload borrowed, after delivery.
     pub fn release(self: Message, gpa: Allocator) void {
+        if (self.task) |task| {
+            if (self.stream_item) task.stream.?.released(task, if (self.text) |text| text.len else 0);
+        }
         if (self.text) |text| gpa.free(text);
         if (self.task) |task| _ = task.messages.fetchSub(1, .release);
     }

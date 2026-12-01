@@ -258,6 +258,14 @@ pub const Update = message.Update;
 pub const Task = @import("app/task.zig").Task;
 /// The answer of an async import: see `Update.runImport`.
 pub const ImportReply = @import("app/task.zig").Reply;
+/// What a stream gives its handler: see `Update.runStream`.
+pub const StreamEvent = @import("app/task.zig").StreamEvent;
+/// The queue limits of one stream: see `Update.runStream`.
+pub const StreamBudget = @import("app/task.zig").StreamBudget;
+/// The handle that the native function of a stream gets.
+pub const Stream = @import("app/task.zig").Stream;
+/// The errors of `Update.streamSend`.
+pub const StreamSendError = @import("app/task.zig").SendError;
 pub const Poster = message.Poster;
 
 pub const Ui = ui.Ui;
@@ -309,6 +317,7 @@ test {
     _ = @import("app/hybrid_test.zig");
     _ = @import("app/list_test.zig");
     _ = @import("app/import_test.zig");
+    _ = @import("app/stream_test.zig");
     _ = @import("app/host_test.zig");
     _ = @import("app/input_test.zig");
     _ = @import("app/rich_text_test.zig");

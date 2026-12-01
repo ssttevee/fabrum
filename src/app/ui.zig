@@ -115,6 +115,16 @@ pub const Ui = struct {
         try self.core.tasks.startImport(self.core, self.scope, component.elementKey(self.scope, key), true, restart, Op, arg, handler);
     }
 
+    /// `taskImport` for a stream (`Update.runStream`): declared once per key,
+    /// restarted when `restart` changes, canceled when the declaration goes.
+    pub fn taskStream(self: *Ui, key: anytype, options: anytype, comptime Op: type, arg: []const u8, handler: message.Handler(@import("task.zig").StreamEvent)) !void {
+        inline for (@typeInfo(@TypeOf(options)).@"struct".field_names) |name| {
+            if (!comptime std.mem.eql(u8, name, "restart")) @compileError("ui.taskStream: unknown option " ++ name);
+        }
+        const restart = if (@hasField(@TypeOf(options), "restart")) component.elementKey(0, options.restart) else component.elementKey(0, {});
+        try self.core.tasks.startStream(self.core, self.scope, component.elementKey(self.scope, key), true, restart, Op, arg, handler);
+    }
+
     /// The frame arena. Everything allocated from it is freed at the
     /// start of the next frame.
     pub fn arena(self: *const Ui) Allocator {
