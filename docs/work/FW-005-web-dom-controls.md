@@ -1,6 +1,6 @@
 # FW-005: Web DOM controls
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** FW-003
 - **Branch:** `fw/005-web-dom-controls`
 
@@ -107,6 +107,7 @@ Give the web platform DOM-backed native controls for the common widget set.
 - 2026-12-01: IME. A real composition needs a person. Not checked: macOS Japanese IME in Chrome
   and Safari (typing "nihon", converting and committing in the name field and in the text area,
   and checking that no text is lost). This stays open for the user.
+- 2026-12-01: Merged into `trunk`. Orchestrator decisions: FW-014 reuses `Runtime.focusWraps` for the Tab exit from drawn focus. The real IME check (macOS Japanese IME in Chrome and Safari.app) goes on the release checklist (FW-017).
 
 ## Follow-ups
 
