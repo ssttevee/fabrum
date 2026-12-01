@@ -813,7 +813,7 @@ test "a row that takes the pointer owns the touch, losing the pointer ends a pan
 }
 
 test "a layout that outgrows its capacity fails the frame with LayoutCapacity, and the next frame starts over" {
-    var h: Harness = try .init(.{}, .{ .viewport = .init(300, 300), .widgets = .drawn, .context = .{ .units = 256, .breadth = 8 } });
+    var h: Harness = try .init(.{}, .{ .viewport = .init(300, 300), .widgets = .drawn, .context = .{ .units = 256, .breadth = 8, .max_breadth = 8 } });
     defer h.deinit();
     // the list's 30 rows are more children than the breadth allows (outside tests the layout logs which limit)
     try testing.expectError(error.LayoutCapacity, h.frame());
@@ -827,7 +827,7 @@ test "a layout that outgrows its capacity fails the frame with LayoutCapacity, a
 }
 
 test "a scroll container whose rows fill the breadth fails the frame rather than losing its scrollbar" {
-    var h: Harness = try .init(.{}, .{ .viewport = .init(300, 300), .widgets = .drawn, .context = .{ .units = 256, .breadth = 8 } });
+    var h: Harness = try .init(.{}, .{ .viewport = .init(300, 300), .widgets = .drawn, .context = .{ .units = 256, .breadth = 8, .max_breadth = 8 } });
     defer h.deinit();
     try testing.expectError(error.LayoutCapacity, h.frame());
     // eight rows fill the list's breadth; the thumb drawn as it closes,

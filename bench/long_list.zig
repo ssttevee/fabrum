@@ -69,7 +69,6 @@ fn run(gpa: std.mem.Allocator, io: Io, rows: usize, stream: bool, frames: usize)
     var rt: Runtime = try .init(gpa, .{
         .io = io,
         .watchdog_ms = null,
-        .context = .{ .units = rows * 3 + 64, .breadth = rows + 8, .max_breadth = rows + 8 }, // BASELINE
         .measure_phases = if (app.phase_timings_enabled) true else {},
     });
     defer rt.deinit();
