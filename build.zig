@@ -879,7 +879,7 @@ fn addBench(b: *std.Build, features: Features, target: std.Build.ResolvedTarget)
     const step = b.step("bench", "Measure the frame cost of long lists, virtual lists and a grid (ReleaseFast; add -Dphase_timings=true for phases)");
     // one after the other, so that they do not disturb each other's times
     var previous: ?*std.Build.Step = null;
-    inline for (.{ .{ "bench-long-list", "bench/long_list.zig" }, .{ "bench-virtual-list", "bench/virtual_list.zig" }, .{ "bench-grid", "bench/grid.zig" } }) |bench| {
+    inline for (.{ .{ "bench-long-list", "bench/long_list.zig" }, .{ "bench-virtual-list", "bench/virtual_list.zig" }, .{ "bench-rich-list", "bench/rich_list.zig" }, .{ "bench-grid", "bench/grid.zig" } }) |bench| {
         const exe = b.addExecutable(.{
             .name = bench[0],
             .root_module = b.createModule(.{

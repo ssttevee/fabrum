@@ -262,30 +262,45 @@ pub const Ui = struct {
     /// `on_link`. Pass `null` for an anonymous paragraph.
     pub fn richText(self: *Ui, key: anytype, options: RichTextOptions, runs: []const layout.rich_text.Piece) !void {
         const core = self.core;
-        const joined = try layout.rich_text.join(self.arena(), runs);
         const copy: ?[]const u8 = if (options.copy_text) |override| try self.arena().dupe(u8, override) else null;
         if (domTextHere(core)) {
+            const joined = try layout.rich_text.join(self.arena(), runs);
             if (@TypeOf(key) == @TypeOf(null) and options.on_link != null) {
                 std.log.warn("ui.richText: on_link requires a non-null key", .{});
                 return error.KeyRequired;
             }
             return self.domParagraph(key, joined.text, joined.runs, options.style, options.link_style, options.on_link, copy);
         }
-        const rich = try core.make_rich_text(core, joined.text, joined.runs, options.style, options.link_style);
+        const made = try self.makeRich(runs, options.style, options.link_style);
+        const rich = made.content;
+        const shown = made.text;
         if (@TypeOf(key) == @TypeOf(null)) {
             if (options.on_link != null) {
                 std.log.warn("ui.richText: on_link requires a non-null key", .{});
                 return error.KeyRequired;
             }
             try core.context.appendContent(rich);
-            if (selection_api.selectableHere(core)) try selection_api.addUnit(core, 0, rich, joined.text, copy);
+            if (selection_api.selectableHere(core)) try selection_api.addUnit(core, 0, rich, shown, copy);
             return;
         }
         const unit_id = self.id(key);
         if (core.context.getUnitById(unit_id) != null) return error.DuplicateKey;
         if (options.on_link) |handler| try core.links.put(core.gpa, unit_id.id, handler);
         try core.context.appendContentId(unit_id, rich);
-        if (selection_api.selectableHere(core)) try selection_api.addUnit(core, unit_id.id, rich, joined.text, copy);
+        if (selection_api.selectableHere(core)) try selection_api.addUnit(core, unit_id.id, rich, shown, copy);
+    }
+
+    /// Rich text content for `pieces`: the runtime's cached paragraph when
+    /// it has one, else a new one whose text is in the frame arena.
+    fn makeRich(self: *Ui, pieces: []const layout.rich_text.Piece, style: layout.text.Style, link_style: layout.rich_text.RunStyle) !struct { content: *layout.Content, text: []const u8 } {
+        const core = self.core;
+        // a failed allocation in the cache costs only the reuse
+        const cached = core.rich_cache.acquire(pieces, style, link_style) catch null;
+        if (cached) |entry| {
+            return .{ .content = try core.make_rich_text(core, entry.text, entry.runs, entry.style, entry.link_style, entry), .text = entry.text };
+        }
+        const joined = try layout.rich_text.join(self.arena(), pieces);
+        return .{ .content = try core.make_rich_text(core, joined.text, joined.runs, style, link_style, null), .text = joined.text };
     }
 
     /// Options for `grid`.
@@ -366,9 +381,9 @@ pub const Ui = struct {
                     else => std.log.warn("ui.text: native text failed: {t}", .{err}),
                 }
             }
-            const rich = try core.make_rich_text(core, owned, &.{}, style, layout.rich_text.default_link_style);
-            try core.context.appendContent(rich);
-            try selection_api.addUnit(core, 0, rich, owned, null);
+            const made = try self.makeRich(&.{.{ .text = owned }}, style, layout.rich_text.default_link_style);
+            try core.context.appendContent(made.content);
+            try selection_api.addUnit(core, 0, made.content, made.text, null);
             return;
         }
         try core.context.appendContent(try core.make_text(core, owned, style));

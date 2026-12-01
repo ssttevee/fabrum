@@ -224,9 +224,10 @@ the widest and the summed height. Renderers provide their `Text` (Core Text
 for Quartz, Pango for Cairo, the font engine's for z2d and ThorVG), and
 `text.HeuristicContent` measures by Latin-character heuristics for tests.
 `text.CachedContext(Inner)` caches measurements by string and the style
-fields that affect size, with 1024 entries by default. Set
-`context.state.max_entries` to change the bound; reaching it clears the
-cache before the next insertion. `clear()` invalidates measurements.
+fields that affect size, with 4096 entries by default. Set
+`context.state.max_entries` to change the bound. When the cache is full,
+it drops the oldest eighth of the entries at once. `clear()` invalidates
+measurements.
 
 Text content borrows its string and context; `init` needs a context with a
 `default`, otherwise use `initContext`. Its `deinit()` does not free the

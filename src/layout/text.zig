@@ -266,13 +266,14 @@ pub fn CachedContext(comptime Context: type) type {
         };
 
         const Cached = struct { size: Vec2, used: u64 };
-        pub const default_max_entries = 1024;
+        pub const default_max_entries = 4096;
 
         fn keyBytes(key: MeasureKey) usize {
             return key.text.len + if (key.font_family) |f| f.len + 1 else @as(usize, 0);
         }
 
-        fn evict(self: @This()) void {
+        /// Removes the least recently used measurement.
+        fn evictOldest(self: @This()) void {
             var it = self.state.cache.iterator();
             var oldest: ?MeasureKey = null;
             var age: u64 = std.math.maxInt(u64);
@@ -282,11 +283,38 @@ pub fn CachedContext(comptime Context: type) type {
                     age = entry.value_ptr.used;
                 }
             }
-            if (oldest) |key| {
-                _ = self.state.cache.remove(key);
-                self.state.bytes -= keyBytes(key);
-                key.free(self.allocator);
+            if (oldest) |key| self.remove(key);
+        }
+
+        fn remove(self: @This(), key: MeasureKey) void {
+            _ = self.state.cache.remove(key);
+            self.state.bytes -= keyBytes(key);
+            key.free(self.allocator);
+        }
+
+        const Aged = struct { key: MeasureKey, used: u64 };
+
+        /// Removes the oldest eighth of the measurements, or the oldest one
+        /// if there are fewer. One scan of the table pays for many
+        /// insertions, so a full cache costs little for each new string.
+        fn evict(self: @This()) void {
+            const total = self.state.cache.count();
+            const batch = total / 8;
+            if (batch < 2) return self.evictOldest();
+            const aged = self.allocator.alloc(Aged, total) catch return self.evictOldest();
+            defer self.allocator.free(aged);
+            var it = self.state.cache.iterator();
+            for (aged) |*slot| {
+                const entry = it.next().?;
+                slot.* = .{ .key = entry.key_ptr.*, .used = entry.value_ptr.used };
             }
+            // the `batch` oldest go first in the array
+            std.mem.sortUnstable(Aged, aged, {}, struct {
+                fn older(_: void, a: Aged, b: Aged) bool {
+                    return a.used < b.used;
+                }
+            }.older);
+            for (aged[0..batch]) |old| self.remove(old.key);
         }
 
         pub fn init(allocator: std.mem.Allocator, parent: Context) !@This() {
@@ -890,4 +918,36 @@ test "character wrap reuses full suffix measurements at final boundary" {
     try std.testing.expectEqual(@as(usize, 1), calls);
     try std.testing.expectEqualStrings("b", (try lines.next()).?);
     try std.testing.expectEqual(@as(usize, 2), calls);
+}
+
+test "CachedContext evicts the oldest eighth of a full cache and keeps the newest" {
+    const CountingContext = struct {
+        calls: *usize,
+
+        pub fn measureText(self: @This(), text: []const u8, style: Style) !Vec2 {
+            self.calls.* += 1;
+            return .init(@as(f32, @floatFromInt(text.len)) * style.font_size, style.font_size);
+        }
+    };
+
+    var calls: usize = 0;
+    var ctx = try CachedContext(CountingContext).init(std.testing.allocator, .{ .calls = &calls });
+    defer ctx.deinit();
+    ctx.state.max_entries = 64;
+    var buffer: [8]u8 = undefined;
+    for (0..64) |i| {
+        const word = std.fmt.bufPrint(&buffer, "w{d}", .{i}) catch unreachable;
+        _ = try ctx.measureText(word, .{});
+    }
+    try std.testing.expectEqual(64, ctx.count());
+    // one more word makes room for it by dropping the eight oldest
+    _ = try ctx.measureText("new", .{});
+    try std.testing.expectEqual(57, ctx.count());
+    const measured = calls;
+    _ = try ctx.measureText("w63", .{});
+    _ = try ctx.measureText("w8", .{});
+    try std.testing.expectEqual(measured, calls);
+    _ = try ctx.measureText("w0", .{});
+    _ = try ctx.measureText("w7", .{});
+    try std.testing.expectEqual(measured + 2, calls);
 }

@@ -309,6 +309,7 @@ test {
     _ = @import("app/host_test.zig");
     _ = @import("app/input_test.zig");
     _ = @import("app/rich_text_test.zig");
+    _ = @import("app/rich_cache_test.zig");
     _ = @import("app/grid_test.zig");
     _ = @import("app/selection_test.zig");
     _ = @import("app/dom_text_test.zig");
