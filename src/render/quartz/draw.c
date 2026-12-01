@@ -6,6 +6,9 @@
 #include <CoreText/CoreText.h>
 #include <math.h>
 #include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
 CTLineRef quartz_renderer_text_line(const char *text, size_t text_len, CTFontRef font);
 void quartz_renderer_line_metrics(CTLineRef line, CTFontRef font, double *height_out, double *baseline_out);
@@ -212,6 +215,55 @@ void quartz_renderer_stroke_rounded_rect(
     CGPathRelease(path);
 }
 
+// Typeset lines of the text drawn lately, so that a line that is drawn
+// again (a scroll moves the same text, a repaint of a damaged region) is
+// not typeset again. A line holds the text and the font and takes its color
+// from the context, so one line serves every color. The table is direct
+// mapped: a line that shares a slot with another one replaces it.
+#define LINE_SLOTS 1024
+typedef struct {
+    CTLineRef line;
+    CTFontRef font;
+    char *text;
+    size_t len;
+} LineSlot;
+
+// One table for each thread, so that two threads that draw never share a
+// line. A line with more than `LINE_MAX_LEN` bytes is not kept, which
+// bounds what the tables hold for the life of the process.
+#define LINE_MAX_LEN 2048
+static _Thread_local LineSlot line_slots[LINE_SLOTS];
+
+// The line for `text` in `font`, from the table when it is there. The
+// caller does not own it. Null if the line cannot be made.
+static CTLineRef cached_line(const char *text, size_t len, CTFontRef font) {
+    if (len > LINE_MAX_LEN) return NULL;
+    uint64_t h = 0xcbf29ce484222325ULL ^ (uint64_t)CFHash(font);
+    for (size_t i = 0; i < len; i++) h = (h ^ (unsigned char)text[i]) * 0x100000001b3ULL;
+    LineSlot *slot = &line_slots[h % LINE_SLOTS];
+    if (slot->line && slot->len == len && memcmp(slot->text, text, len) == 0 && CFEqual(slot->font, font)) {
+        return slot->line;
+    }
+    CTLineRef line = quartz_renderer_text_line(text, len, font);
+    if (!line) return NULL;
+    char *copy = malloc(len ? len : 1);
+    if (!copy) {
+        CFRelease(line);
+        return NULL;
+    }
+    memcpy(copy, text, len);
+    if (slot->line) {
+        CFRelease(slot->line);
+        CFRelease(slot->font);
+        free(slot->text);
+    }
+    slot->line = line;
+    slot->font = (CTFontRef)CFRetain(font);
+    slot->text = copy;
+    slot->len = len;
+    return line;
+}
+
 // Draws one line of text with its top left at (x, y), as AppKit draws a
 // string at a point in a flipped view: the baseline one ascent down.
 void quartz_renderer_draw_text(
@@ -226,7 +278,13 @@ void quartz_renderer_draw_text(
     uint8_t b,
     uint8_t a
 ) {
-    CTLineRef line = quartz_renderer_text_line(text, text_len, font);
+    CTLineRef line = cached_line(text, text_len, font);
+    bool owned = false;
+    if (!line) {
+        // too long to keep, or no room: draw it and let it go
+        line = quartz_renderer_text_line(text, text_len, font);
+        owned = true;
+    }
     if (!line) return;
     double height, baseline;
     quartz_renderer_line_metrics(line, font, &height, &baseline);
@@ -238,7 +296,7 @@ void quartz_renderer_draw_text(
     CGContextSetTextPosition(context, x, y + baseline);
     CTLineDraw(line, context);
     CGContextRestoreGState(context);
-    CFRelease(line);
+    if (owned) CFRelease(line);
 }
 
 void quartz_renderer_draw_path(

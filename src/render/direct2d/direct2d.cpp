@@ -41,7 +41,11 @@ namespace  {
         std::vector<bool> layers;
         std::vector<unsigned> saves;
     };
-    struct TextBackend { IDWriteFactory* factory=nullptr; std::wstring family=L"Segoe UI"; };
+    // A text layout holds the text, the font and the character spacing, never
+    // the brush, so one layout serves every color. The table is direct mapped:
+    // a line that shares a slot with another one replaces it.
+    struct LayoutSlot { IDWriteTextLayout* layout=nullptr; std::string text,family; double size=0,spacing=0; int weight=0; bool italic=false; };
+    struct TextBackend { IDWriteFactory* factory=nullptr; std::wstring family=L"Segoe UI"; std::vector<LayoutSlot> slots; };
     // Only the render target is device dependent. The DIB, factory and text
     // backend survive loss; brushes and bitmaps are already scoped to a draw.
     bool ensure_target(Target*t) {
@@ -111,10 +115,30 @@ namespace  {
         release(fmt);
         return out;
     }
+    // The layout of the line from the table, made if it is not there. The
+    // table owns it: the caller does not release it. Null if it fails.
+    IDWriteTextLayout* cached_layout(TextBackend*backend,const char*s,size_t n,const char*f,size_t fn,double size,int weight,bool italic,double spacing) {
+        const size_t slots=1024;
+        if(backend->slots.empty())backend->slots.resize(slots);
+        size_t h=1469598103934665603ULL;
+        auto mix=[&](const void*d,size_t len){auto*p=(const unsigned char*)d;for(size_t i=0;i<len;i++)h=(h^p[i])*1099511628211ULL;};
+        mix(s,n);mix(f,fn);mix(&size,sizeof size);mix(&spacing,sizeof spacing);mix(&weight,sizeof weight);mix(&italic,sizeof italic);
+        auto&slot=backend->slots[h%slots];
+        if(slot.layout&&slot.size==size&&slot.spacing==spacing&&slot.weight==weight&&slot.italic==italic&&slot.text.size()==n&&slot.family.size()==fn&&
+            std::memcmp(slot.text.data(),s,n)==0&&std::memcmp(slot.family.data(),f,fn)==0)return slot.layout;
+        auto*made=layout(backend,s,n,f,fn,size,weight,italic,spacing);
+        if(!made)return nullptr;
+        release(slot.layout);
+        slot.layout=made;
+        slot.text.assign(s,n);
+        slot.family.assign(f,fn);
+        slot.size=size;slot.spacing=spacing;slot.weight=weight;slot.italic=italic;
+        return made;
+    }
 }
 extern "C"  {
     TextBackend* fabrum_d2d_text_create() try { auto*b=new(std::nothrow) TextBackend; if(!b)return nullptr; if(FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),(IUnknown**)&b->factory))){delete b;return nullptr;}return b;}catch(...){return nullptr;}
-    void fabrum_d2d_text_destroy(TextBackend*b){if(b){release(b->factory);delete b;}}
+    void fabrum_d2d_text_destroy(TextBackend*b){if(b){for(auto&slot:b->slots)release(slot.layout);release(b->factory);delete b;}}
     bool fabrum_d2d_prepare(Target*t,size_t commands) noexcept  {
         try {
             t->failed=false;
@@ -479,11 +503,11 @@ extern "C"  {
         release(p);
     }
     void fabrum_d2d_draw_text(Target*t,TextBackend*backend,const char*s,size_t n,const char*f,size_t fn,double size,int weight,bool italic,double spacing,double x,double y,unsigned char r,unsigned char g,unsigned char b,unsigned char a)try  {
-        auto*l=layout(backend,s,n,f,fn,size,weight,italic,spacing);
+        auto*l=cached_layout(backend,s,n,f,fn,size,weight,italic,spacing);
         auto*p=brush(t,r,g,b,a);
         if(!l)t->failed=true;
         if(l&&p)t->rt->DrawTextLayout(D2D1::Point2F((float)x,(float)y),l,p);
-        release(l);
+        // the table owns the layout
         release(p);
     }
     catch (...) { t->failed=true; }

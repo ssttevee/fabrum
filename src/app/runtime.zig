@@ -292,6 +292,7 @@ pub fn Runtime(comptime config: Config) type {
                     .imports = options.imports,
                     .arena = .init(gpa),
                     .context = try .init(gpa, options.context),
+                    .rich_cache = .init(gpa),
                     .make_text = makeText,
                     .make_rich_text = makeRichText,
                     .make_grid = makeGrid,
@@ -613,6 +614,13 @@ pub fn Runtime(comptime config: Config) type {
             return self.core.richText(id.id);
         }
 
+        /// The cache of laid out rich text paragraphs. Its counters show how
+        /// often a frame reused a paragraph. `clear` it after the text
+        /// context measures in a different way, as a font change does.
+        pub fn richTextCache(self: *Self) *layout.rich_text.Cache {
+            return &self.core.rich_cache;
+        }
+
         /// A thread-safe handle for posting messages from background work.
         pub fn poster(self: *Self) Poster {
             return .{ .core = &self.core };
@@ -652,11 +660,14 @@ pub fn Runtime(comptime config: Config) type {
             return &g.content;
         }
 
-        fn makeRichText(core: *Core, string: []const u8, runs: []const layout.rich_text.Run, style: layout.text.Style, link_style: layout.rich_text.RunStyle) Allocator.Error!*layout.Content {
+        fn makeRichText(core: *Core, string: []const u8, runs: []const layout.rich_text.Run, style: layout.text.Style, link_style: layout.rich_text.RunStyle, entry: ?*layout.rich_text.Entry) Allocator.Error!*layout.Content {
             const self: *Self = @fieldParentPtr("core", core);
             const arena = core.arena.allocator();
             const t = try arena.create(RichText);
-            t.* = .initContext(arena, string, runs, style, self.text_context);
+            t.* = if (entry) |e|
+                .initEntry(arena, &core.rich_cache, e, self.text_context)
+            else
+                .initContext(arena, string, runs, style, self.text_context);
             t.link_style = link_style;
             return &t.content;
         }
@@ -862,7 +873,7 @@ pub const Core = struct {
     keys_taken: std.ArrayList(KeyEvent.Key) = .empty,
     make_text: *const fn (core: *Core, string: []const u8, style: layout.text.Style) Allocator.Error!*layout.Content,
     make_grid: *const fn (core: *Core, view: layout.grid.View, options: layout.grid.Options, cache: *layout.grid.Cache) Allocator.Error!*layout.Content,
-    make_rich_text: *const fn (core: *Core, string: []const u8, runs: []const layout.rich_text.Run, style: layout.text.Style, link_style: layout.rich_text.RunStyle) Allocator.Error!*layout.Content,
+    make_rich_text: *const fn (core: *Core, string: []const u8, runs: []const layout.rich_text.Run, style: layout.text.Style, link_style: layout.rich_text.RunStyle, entry: ?*layout.rich_text.Entry) Allocator.Error!*layout.Content,
     /// The visual lines of a text wrapped at a width, for text fields.
     make_lines: *const fn (core: *Core, string: []const u8, style: layout.text.Style, width: f32) MakeLinesError![]const TextGeometry.Line,
     /// The width of a text, for caret positions.
@@ -908,6 +919,8 @@ pub const Core = struct {
     scrolls: std.AutoHashMapUnmanaged(u64, ScrollState) = .empty,
     /// Grid element ID to its row cache and the size last reported.
     grids: std.AutoHashMapUnmanaged(u64, *GridState) = .empty,
+    /// Laid out rich text paragraphs, kept between frames.
+    rich_cache: layout.rich_text.Cache,
     /// The grids of this frame, for the resize report after layout.
     grid_frames: std.ArrayList(GridFrame) = .empty,
     /// The scroll containers declared this frame, with their unit index.
@@ -1051,6 +1064,7 @@ pub const Core = struct {
             self.gpa.destroy(state.*);
         }
         self.grids.deinit(self.gpa);
+        self.rich_cache.deinit();
         self.grid_frames.deinit(self.gpa);
         self.scroll_frames.deinit(self.gpa);
         self.scroll_open.deinit(self.gpa);
@@ -1121,6 +1135,7 @@ pub const Core = struct {
         defer self.in_frame = false;
 
         _ = self.arena.reset(.retain_capacity);
+        self.rich_cache.beginFrame();
         self.commands = &.{};
         self.viewport = viewport;
         self.wake = null;
