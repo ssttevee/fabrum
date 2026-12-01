@@ -113,6 +113,11 @@ const Control = struct {
     wrap: bool = false,
     selectable: bool = false,
     secondary: bool = false,
+    /// A switch shows its own title; otherwise it shows On or Off.
+    switch_titled: bool = false,
+    /// The head position of a spinner, in steps.
+    spin_step: u32 = 0,
+    spin_small: bool = false,
 };
 const Task = struct { call: *const fn (?*anyopaque) callconv(.c) void, ctx: ?*anyopaque };
 var dispatcher: c.HWND = null;
@@ -206,8 +211,8 @@ fn updateScroll(o: *Control, requested_x: f64, requested_y: f64) void {
     _ = c.GetWindowRect(o.hwnd, &outer);
     var horizontal = false;
     var vertical = false;
-    const bar_width = c.GetSystemMetricsForDpi(c.SM_CXVSCROLL, c.GetDpiForWindow(o.hwnd));
-    const bar_height = c.GetSystemMetricsForDpi(c.SM_CYHSCROLL, c.GetDpiForWindow(o.hwnd));
+    const bar_width = c.GetSystemMetricsForDpi(c.SM_CXVSCROLL, theme.dpiOf(o.hwnd));
+    const bar_height = c.GetSystemMetricsForDpi(c.SM_CYHSCROLL, theme.dpiOf(o.hwnd));
     for (0..3) |_| {
         horizontal = o.horizontal and o.content_width * scale > @as(f64, @floatFromInt(outer.right - outer.left - (if (vertical) bar_width else 0)));
         vertical = o.vertical and o.content_height * scale > @as(f64, @floatFromInt(outer.bottom - outer.top - (if (horizontal) bar_height else 0)));
@@ -404,10 +409,17 @@ fn windowProc(hwnd: c.HWND, msg: c.UINT, wp: c.WPARAM, lp: c.LPARAM) callconv(.w
             return 0;
         },
         c.WM_DPICHANGED => {
-            for (self.controls.items) |o| updateFont(o);
-            invalidateCanvases(self);
+            // Take the suggested rectangle first: every DPI query below then
+            // returns the new value. Native frames are kept in points, and the
+            // runtime sets them again only when they change, so every control
+            // must move to its new pixel frame here.
             const rect: *const c.RECT = @ptrFromInt(@as(usize, @bitCast(lp)));
             _ = c.SetWindowPos(hwnd, null, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, c.SWP_NOZORDER | c.SWP_NOACTIVATE);
+            for (self.controls.items) |o| updateFont(o);
+            for (self.controls.items) |o| positionControl(o);
+            for (self.controls.items) |o| if (o.kind == .scroll_view) updateScroll(o, o.scroll_x, o.scroll_y);
+            for (self.layers.items) |layer| if (layer.active) fitLayer(layer);
+            invalidateCanvases(self);
             request_frame(self);
             return 0;
         },
@@ -447,10 +459,15 @@ fn windowProc(hwnd: c.HWND, msg: c.UINT, wp: c.WPARAM, lp: c.LPARAM) callconv(.w
                 const code = (wp >> 16) & 0xffff;
                 if (code == c.BN_CLICKED) {
                     switch (o.kind) {
-                        .checkbox, .@"switch" => emit(o, .toggle, if (send(child, c.BM_GETCHECK, 0, 0) == c.BST_CHECKED) 1 else 0),
+                        .checkbox, .@"switch" => {
+                            if (o.kind == .@"switch") updateSwitchText(o);
+                            emit(o, .toggle, if (send(child, c.BM_GETCHECK, 0, 0) == c.BST_CHECKED) 1 else 0);
+                        },
                         else => emit(o, .activate, 0),
                     }
                 } else if (code == c.EN_CHANGE) {
+                    // Every text change reaches here, also by IME and EM_REPLACESEL.
+                    if (o.kind == .search_field) updateClear(o);
                     if (o.kind != .label and !o.writing and !o.composing) textEvent(o);
                 } else if (code == c.CBN_SELCHANGE) emit(o, .select, @floatFromInt(send(child, c.CB_GETCURSEL, 0, 0)));
             };
@@ -466,6 +483,7 @@ fn windowProc(hwnd: c.HWND, msg: c.UINT, wp: c.WPARAM, lp: c.LPARAM) callconv(.w
         },
         c.WM_IME_STARTCOMPOSITION, c.WM_IME_COMPOSITION, c.WM_IME_ENDCOMPOSITION => return imeMessage(self, hwnd, msg, wp, lp),
         c.WM_IME_SETCONTEXT => return c.DefWindowProcW(hwnd, msg, wp, lp & ~@as(isize, c.ISC_SHOWUICOMPOSITIONWINDOW)),
+        c.WM_IME_REQUEST => return imeRequest(self, hwnd, wp, lp),
         c.WM_KILLFOCUS => {
             if (self.ime_hwnd == hwnd) cancelComposition(self, hwnd);
         },
@@ -478,7 +496,7 @@ fn windowProc(hwnd: c.HWND, msg: c.UINT, wp: c.WPARAM, lp: c.LPARAM) callconv(.w
     return c.DefWindowProcW(hwnd, msg, wp, lp);
 }
 fn dpi(hwnd: c.HWND) f64 {
-    return @as(f64, @floatFromInt(c.GetDpiForWindow(hwnd))) / 96;
+    return @as(f64, @floatFromInt(theme.dpiOf(hwnd))) / 96;
 }
 fn signedWord(v: usize) f64 {
     return @floatFromInt(@as(i16, @bitCast(@as(u16, @truncate(v)))));
@@ -594,6 +612,7 @@ fn layerProc(hwnd: c.HWND, msg: c.UINT, wp: c.WPARAM, lp: c.LPARAM) callconv(.wi
         },
         c.WM_IME_STARTCOMPOSITION, c.WM_IME_COMPOSITION, c.WM_IME_ENDCOMPOSITION => return imeMessage(self, hwnd, msg, wp, lp),
         c.WM_IME_SETCONTEXT => return c.DefWindowProcW(hwnd, msg, wp, lp & ~@as(isize, c.ISC_SHOWUICOMPOSITIONWINDOW)),
+        c.WM_IME_REQUEST => return imeRequest(self, hwnd, wp, lp),
         c.WM_KILLFOCUS => {
             if (self.ime_hwnd == hwnd) cancelComposition(self, hwnd);
         },
@@ -915,7 +934,8 @@ pub fn fabrum_win32_create(p: *anyopaque, kind: abi.Kind, id: u64) ?*anyopaque {
         .scroll_view => str("FabrumScroll"),
         .radio_group, .stepper => str("FabrumCompound"),
         .slider => str("msctls_trackbar32"),
-        .progress, .spinner => str("msctls_progress32"),
+        .progress => str("msctls_progress32"),
+        .spinner => str("STATIC"),
         .dropdown => str("COMBOBOX"),
         else => {
             a.destroy(o);
@@ -925,14 +945,16 @@ pub fn fabrum_win32_create(p: *anyopaque, kind: abi.Kind, id: u64) ?*anyopaque {
     const style: c.DWORD = @bitCast(@as(c_long, c.WS_CHILD | c.WS_VISIBLE | switch (kind) {
         .scroll_view => c.WS_CLIPCHILDREN | c.WS_CLIPSIBLINGS,
         .button => c.WS_TABSTOP | c.BS_PUSHBUTTON,
-        .checkbox, .@"switch" => c.WS_TABSTOP | c.BS_AUTOCHECKBOX,
+        .checkbox => c.WS_TABSTOP | c.BS_AUTOCHECKBOX,
+        // A switch is a toggle button: a checkbox with the push-button look.
+        .@"switch" => c.WS_TABSTOP | c.BS_AUTOCHECKBOX | c.BS_PUSHLIKE,
         .text_area => c.WS_TABSTOP | c.WS_BORDER | c.ES_MULTILINE | c.ES_AUTOVSCROLL | c.WS_VSCROLL,
         .text_field, .search_field => c.WS_TABSTOP | c.WS_BORDER | c.ES_AUTOHSCROLL,
         .secure_field => c.WS_TABSTOP | c.WS_BORDER | c.ES_PASSWORD | c.ES_AUTOHSCROLL,
         .label => c.ES_READONLY | c.ES_MULTILINE | c.ES_AUTOHSCROLL,
         .slider => c.WS_TABSTOP | c.TBS_HORZ,
         .dropdown => c.WS_TABSTOP | c.CBS_DROPDOWNLIST | c.WS_VSCROLL,
-        .progress, .spinner => c.PBS_MARQUEE,
+        .progress => c.PBS_MARQUEE,
         else => 0,
     }));
     o.hwnd = c.CreateWindowExW(0, class, str(""), style, 0, 0, 1, 1, self.hwnd, null, c.GetModuleHandleW(null), null);
@@ -965,6 +987,19 @@ pub fn fabrum_win32_create(p: *anyopaque, kind: abi.Kind, id: u64) ?*anyopaque {
     updateFont(o);
     if (kind == .label) _ = send(o.hwnd, c.EM_SETMARGINS, c.EC_LEFTMARGIN | c.EC_RIGHTMARGIN, 0);
     _ = c.SetWindowSubclass(o.hwnd, controlProc, 1, @intFromPtr(o));
+    if (kind == .search_field) {
+        // The clear button is a child of the edit, as in the Windows search box.
+        // The edit subclass receives its WM_COMMAND.
+        if (makePart(o, "BUTTON", c.BS_PUSHBUTTON, "\u{d7}", 0) == null) {
+            _ = c.DestroyWindow(o.hwnd);
+            o.parts.deinit(a);
+            a.destroy(o);
+            return null;
+        }
+        layoutParts(o);
+    }
+    if (kind == .spinner) _ = c.SetTimer(o.hwnd, spinner_timer, 80, null);
+    if (kind == .@"switch") updateSwitchText(o);
     self.controls.append(a, o) catch {
         _ = c.DestroyWindow(o.hwnd);
         if (o.font != null) _ = c.DeleteObject(o.font);
@@ -980,6 +1015,42 @@ fn controlProc(hwnd: c.HWND, msg: c.UINT, wp: c.WPARAM, lp: c.LPARAM, _: usize, 
     const self = o.window;
     const was_busy = enterRuntime(self);
     defer leaveRuntime(self, was_busy);
+    if (o.kind == .search_field and hwnd == o.hwnd) switch (msg) {
+        c.WM_SETTEXT, c.WM_CHAR, c.WM_PASTE, c.WM_CUT, c.WM_CLEAR, c.WM_UNDO, c.WM_KEYUP => {
+            const result = c.DefSubclassProc(hwnd, msg, wp, lp);
+            updateClear(o);
+            return result;
+        },
+        c.WM_SIZE => {
+            const result = c.DefSubclassProc(hwnd, msg, wp, lp);
+            layoutParts(o);
+            return result;
+        },
+        c.WM_COMMAND => {
+            const button: c.HWND = @ptrFromInt(@as(usize, @bitCast(lp)));
+            if (o.parts.items.len > 0 and button == o.parts.items[0] and ((wp >> 16) & 0xffff) == c.BN_CLICKED) {
+                // One change event comes from EN_CHANGE for this edit.
+                _ = c.SetWindowTextW(o.hwnd, str(""));
+                updateClear(o);
+                _ = c.SetFocus(o.hwnd);
+                return 0;
+            }
+        },
+        else => {},
+    };
+    if (o.kind == .spinner) switch (msg) {
+        c.WM_ERASEBKGND => return 1,
+        c.WM_PAINT => {
+            paintSpinner(o);
+            return 0;
+        },
+        c.WM_TIMER => if (wp == spinner_timer) {
+            o.spin_step +%= 1;
+            _ = c.InvalidateRect(hwnd, null, 0);
+            return 0;
+        },
+        else => {},
+    };
     switch (msg) {
         c.WM_MOUSEACTIVATE => if (self.options.never_activate != 0) return c.MA_NOACTIVATE,
         c.WM_GETDLGCODE => {
@@ -1109,6 +1180,13 @@ pub fn fabrum_win32_set_title(p: *anyopaque, bytes: [*]const u8, len: usize) voi
         if (o.kind == .menu_item) rebuildMenu(o.window);
         return;
     }
+    if (o.kind == .@"switch") {
+        o.switch_titled = len > 0;
+        if (len == 0) {
+            updateSwitchText(o);
+            return;
+        }
+    }
     const s = wide(bytes[0..len]);
     defer a.free(s);
     const old = windowText(o.hwnd);
@@ -1161,7 +1239,9 @@ pub fn fabrum_win32_set_increment(p: *anyopaque, step: f64) void {
     control(p).step = if (std.math.isFinite(step) and step > 0) step else 1;
 }
 pub fn fabrum_win32_set_bool(p: *anyopaque, on: bool) void {
-    _ = send(control(p).hwnd, c.BM_SETCHECK, if (on) c.BST_CHECKED else c.BST_UNCHECKED, 0);
+    const o = control(p);
+    _ = send(o.hwnd, c.BM_SETCHECK, if (on) c.BST_CHECKED else c.BST_UNCHECKED, 0);
+    if (o.kind == .@"switch") updateSwitchText(o);
 }
 pub fn fabrum_win32_set_number(p: *anyopaque, value: f64) void {
     const o = control(p);
@@ -1186,8 +1266,62 @@ pub fn fabrum_win32_set_progress(p: *anyopaque, value: f64, indeterminate: bool)
     _ = send(o.hwnd, c.PBM_SETPOS, @intCast(@max(int(value * 10000), 0)), 0);
     _ = send(o.hwnd, c.PBM_SETMARQUEE, @intFromBool(indeterminate), 30);
 }
-pub fn fabrum_win32_set_spinner_size(p: *anyopaque, _: bool) void {
-    fabrum_win32_set_progress(p, 0, true);
+pub fn fabrum_win32_set_spinner_size(p: *anyopaque, small: bool) void {
+    const o = control(p);
+    o.spin_small = small;
+    _ = c.InvalidateRect(o.hwnd, null, 0);
+}
+const spinner_timer = 2;
+const spinner_dots = 12;
+fn blend(front: u32, back: u32, amount: f64) u32 {
+    var out: u32 = 0;
+    inline for (.{ 0, 8, 16 }) |shift| {
+        const f: f64 = @floatFromInt((front >> shift) & 255);
+        const b: f64 = @floatFromInt((back >> shift) & 255);
+        out |= @as(u32, @intFromFloat(std.math.clamp(b + (f - b) * amount, 0, 255))) << shift;
+    }
+    return out;
+}
+/// Twelve dots in a ring. The newest is the strongest and the others fade.
+fn paintSpinner(o: *Control) void {
+    var ps: c.PAINTSTRUCT = undefined;
+    const dc = c.BeginPaint(o.hwnd, &ps) orelse return;
+    defer _ = c.EndPaint(o.hwnd, &ps);
+    var rect: c.RECT = undefined;
+    _ = c.GetClientRect(o.hwnd, &rect);
+    const palette = o.window.palette;
+    const back = c.CreateSolidBrush(palette.background);
+    defer _ = c.DeleteObject(back);
+    _ = c.FillRect(dc, &rect, back);
+    const width: f64 = @floatFromInt(rect.right);
+    const height: f64 = @floatFromInt(rect.bottom);
+    const side = @min(width, height);
+    const ring = side / 2 - side / 8;
+    const radius = @max(side / 10, 1.5);
+    const old_pen = c.SelectObject(dc, c.GetStockObject(c.NULL_PEN));
+    defer _ = c.SelectObject(dc, old_pen);
+    for (0..spinner_dots) |i| {
+        const age: f64 = @floatFromInt((@as(usize, o.spin_step) + spinner_dots - i) % spinner_dots);
+        const strength = 1 - age / spinner_dots;
+        const brush = c.CreateSolidBrush(blend(palette.text, palette.background, 0.12 + 0.88 * strength));
+        defer _ = c.DeleteObject(brush);
+        const old_brush = c.SelectObject(dc, brush);
+        defer _ = c.SelectObject(dc, old_brush);
+        const angle = @as(f64, @floatFromInt(i)) * std.math.tau / spinner_dots - std.math.pi / 2.0;
+        const x = width / 2 + ring * @cos(angle);
+        const y = height / 2 + ring * @sin(angle);
+        _ = c.Ellipse(dc, int(x - radius), int(y - radius), int(x + radius) + 1, int(y + radius) + 1);
+    }
+}
+fn updateSwitchText(o: *Control) void {
+    if (o.switch_titled) return;
+    const on = send(o.hwnd, c.BM_GETCHECK, 0, 0) == c.BST_CHECKED;
+    _ = c.SetWindowTextW(o.hwnd, if (on) str("On") else str("Off"));
+}
+/// The search clear button shows only when the field has text.
+fn updateClear(o: *Control) void {
+    if (o.parts.items.len == 0) return;
+    _ = c.ShowWindow(o.parts.items[0], if (c.GetWindowTextLengthW(o.hwnd) > 0) c.SW_SHOWNOACTIVATE else c.SW_HIDE);
 }
 pub fn fabrum_win32_set_items(p: *anyopaque, titles: [*]const [*]const u8, lengths: [*]const usize, count: usize) void {
     const o = control(p);
@@ -1295,6 +1429,10 @@ pub fn fabrum_win32_fitting_size(p: *anyopaque, max_width: f64, width: *f64, hei
         }
     } else switch (o.kind) {
         .button, .checkbox, .@"switch" => size = buttonSize(o.hwnd),
+        .spinner => {
+            const side = int((if (o.spin_small) @as(f64, 16) else 32) * scale);
+            size = .{ .cx = side, .cy = side };
+        },
         .label => {},
         .text_area => {
             size.cx = @max(size.cx, int(160 * scale));
@@ -1312,7 +1450,7 @@ pub fn fabrum_win32_fitting_size(p: *anyopaque, max_width: f64, width: *f64, hei
                 _ = send(o.hwnd, c.CB_GETLBTEXT, i, @bitCast(@intFromPtr(text.ptr)));
                 longest = @max(longest, measureText(o.hwnd, text, 0, false, false).cx);
             }
-            size.cx = longest + c.GetSystemMetricsForDpi(c.SM_CXVSCROLL, c.GetDpiForWindow(o.hwnd)) + int(12 * scale);
+            size.cx = longest + c.GetSystemMetricsForDpi(c.SM_CXVSCROLL, theme.dpiOf(o.hwnd)) + int(12 * scale);
             size.cy += int(10 * scale);
         },
         else => {
@@ -1509,10 +1647,25 @@ fn applyControlTheme(o: *Control) void {
     // The themed checkbox/radio renderer ignores custom text colors. The
     // documented empty theme disables visual styles for these HWNDs only,
     // retaining native input/focus/accessibility with readable dark text.
-    if (o.kind != .checkbox and o.kind != .@"switch" and o.kind != .radio_group) return;
+    if (o.kind != .checkbox and o.kind != .radio_group) return;
     const value = if (o.window.palette.dark) str("") else null;
     _ = c.SetWindowTheme(o.hwnd, value, value);
     for (o.parts.items) |part| _ = c.SetWindowTheme(part, value, value);
+}
+/// Test seam: pretend the window moved to a monitor with `new_dpi`. Sends the
+/// same `WM_DPICHANGED` that Windows sends, with the suggested rectangle.
+/// A zero `new_dpi` removes the override and notifies with the real DPI.
+pub fn testDpi(p: *anyopaque, new_dpi: c.UINT) void {
+    const self = w(p);
+    const old = dpi(self.hwnd);
+    theme.test_dpi = new_dpi;
+    const target = dpi(self.hwnd);
+    var rect: c.RECT = undefined;
+    _ = c.GetWindowRect(self.hwnd, &rect);
+    rect.right = rect.left + int(@as(f64, @floatFromInt(rect.right - rect.left)) * target / old);
+    rect.bottom = rect.top + int(@as(f64, @floatFromInt(rect.bottom - rect.top)) * target / old);
+    const packed_dpi: usize = theme.dpiOf(self.hwnd) | (@as(usize, theme.dpiOf(self.hwnd)) << 16);
+    _ = send(self.hwnd, c.WM_DPICHANGED, packed_dpi, @bitCast(@intFromPtr(&rect)));
 }
 /// Local automation seam; never writes a Windows preference or broadcasts.
 pub fn testTheme(p: *anyopaque, system: ?theme.colors.Palette, high_contrast: bool, font_points: f64) void {
@@ -2216,7 +2369,8 @@ fn replaceString(target: *[]const u8, value: []const u8) void {
     target.* = owned;
 }
 fn focusHwnd(o: *Control) c.HWND {
-    if (o.parts.items.len > 0) {
+    // The part of a search field is its clear button. Focus belongs to the edit.
+    if (o.parts.items.len > 0 and o.kind != .search_field) {
         const index: usize = if (o.kind == .radio_group and o.selection >= 0) @intCast(o.selection) else 0;
         return o.parts.items[index];
     }
@@ -2247,6 +2401,14 @@ fn layoutParts(o: *Control) void {
     var rect: c.RECT = undefined;
     _ = c.GetClientRect(o.hwnd, &rect);
     const scale = dpi(o.hwnd);
+    if (o.kind == .search_field) {
+        // The clear button is a square inside the right end of the edit.
+        const side = @max(rect.bottom - 2, 1);
+        if (o.parts.items.len > 0) _ = c.SetWindowPos(o.parts.items[0], null, rect.right - side - 1, 1, side, side, c.SWP_NOZORDER | c.SWP_NOACTIVATE);
+        _ = send(o.hwnd, c.EM_SETMARGINS, c.EC_RIGHTMARGIN, @as(isize, side) << 16);
+        updateClear(o);
+        return;
+    }
     var x: c_int = 0;
     var y: c_int = 0;
     for (o.parts.items, 0..) |h, i| {
@@ -2573,6 +2735,33 @@ fn imeMessage(self: *Window, hwnd: c.HWND, msg: c.UINT, wp: c.WPARAM, lp: c.LPAR
         }
     }
     return 0;
+}
+
+/// The layout of the `IMR_QUERYCHARPOSITION` request (`IMECHARPOSITION`).
+const ImeCharPosition = extern struct { size: c.DWORD, char_pos: c.DWORD, pt: c.POINT, line_height: c.UINT, document: c.RECT };
+const imr_query_char_position = 6;
+/// Text services and modern input methods ask where a character is on the
+/// screen, to place their candidate list. The drawn editor answers with its
+/// caret for every character of the composition. Other requests, such as
+/// reconversion and document feed, get the default answer: not supported.
+fn imeRequest(self: *Window, hwnd: c.HWND, wp: c.WPARAM, lp: c.LPARAM) c.LRESULT {
+    if (wp != imr_query_char_position or lp == 0 or self.ime_hwnd != hwnd) return c.DefWindowProcW(hwnd, c.WM_IME_REQUEST, wp, lp);
+    const info: *ImeCharPosition = @ptrFromInt(@as(usize, @bitCast(lp)));
+    if (info.size < @sizeOf(ImeCharPosition)) return 0;
+    var caret: abi.CInputCaret = undefined;
+    if (!self.host.input_caret(self.host.ctx, &caret) or caret.layer >= self.layers.items.len) return 0;
+    const layer = self.layers.items[caret.layer];
+    const scale = dpi(layer.hwnd);
+    var point = c.POINT{ .x = int(caret.x * scale), .y = int(caret.y * scale) };
+    layerDocumentPointToWindow(layer, null, &point);
+    info.pt = point;
+    info.line_height = @intCast(@max(1, int(caret.height * scale)));
+    var area: c.RECT = undefined;
+    _ = c.GetClientRect(hwnd, &area);
+    var corner = c.POINT{ .x = area.left, .y = area.top };
+    _ = c.ClientToScreen(hwnd, &corner);
+    info.document = .{ .left = corner.x, .top = corner.y, .right = corner.x + area.right - area.left, .bottom = corner.y + area.bottom - area.top };
+    return 1;
 }
 
 /// Host caret coordinates are document-local points, exactly like draw_layer.

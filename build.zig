@@ -241,6 +241,21 @@ pub fn build(b: *std.Build) void {
             const theme_suite = b.addRunArtifact(theme_test);
             theme_suite.step.dependOn(previous);
             previous = &theme_suite.step;
+            const widgets_test = b.addExecutable(.{
+                .name = "native-win32-widgets-tests",
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path("test/native_win32_widgets.zig"),
+                    .target = target,
+                    .optimize = optimize,
+                    .imports = &.{.{ .name = "fabrum", .module = mod }},
+                }),
+                .win32_manifest = b.path("src/app/platform/win32/windows.manifest"),
+            });
+            b.step("build-win32-widgets", "Compile the switch, search, spinner and DPI regression without opening windows").dependOn(&widgets_test.step);
+            b.step("test-win32-widgets", "Run the switch, search, spinner and synthetic DPI regression (requires a desktop)").dependOn(&b.addRunArtifact(widgets_test).step);
+            const widgets_suite_run = b.addRunArtifact(widgets_test);
+            widgets_suite_run.step.dependOn(previous);
+            previous = &widgets_suite_run.step;
             const controls_test = b.addExecutable(.{
                 .name = "native-win32-controls-tests",
                 .root_module = b.createModule(.{

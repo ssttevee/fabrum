@@ -26,6 +26,7 @@ extern "imm32" fn ImmReleaseContext(Hwnd, Hwnd) callconv(.winapi) c_int;
 extern "imm32" fn ImmGetCandidateWindow(Hwnd, u32, *Candidate) callconv(.winapi) c_int;
 const Point = extern struct { x: i32, y: i32 };
 const Rect = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
+const CharPosition = extern struct { size: u32, char_pos: u32, pt: Point, line_height: u32, document: Rect };
 const Candidate = extern struct { index: u32, style: u32, point: Point, area: Rect };
 const literal = std.unicode.utf8ToUtf16LeStringLiteral;
 const Case = enum { selection, cancel, max_bytes, multiline, password, numeric, url, email, close_before, close_active, queue };
@@ -324,6 +325,12 @@ const Probe = struct {
                         check(@abs(actual.x - expected.x) <= 2 and @abs(actual.y - expected.y) <= 2, "candidate placement maps document coordinates through native scroll canvas");
                         self.placement_checked = true;
                         self.placement_count += 1;
+                        // IMR_QUERYCHARPOSITION: the caret's top left, on the screen.
+                        var info = CharPosition{ .size = @sizeOf(CharPosition), .char_pos = 0, .pt = .{ .x = 0, .y = 0 }, .line_height = 0, .document = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 } };
+                        check(SendMessageW(hwnd, 0x0288, 6, @bitCast(@intFromPtr(&info))) != 0, "the drawn editor answers a character position request");
+                        const caret_top: i32 = expected.y - @as(i32, @intFromFloat(caret.h * scale));
+                        check(@abs(info.pt.x - expected.x) <= 2 and @abs(info.pt.y - caret_top) <= 2, "character position request reports the caret on the screen");
+                        check(info.line_height > 0 and info.document.right > info.document.left, "character position request reports line height and document");
                     } else std.debug.print("native-win32-text COVERAGE UNAVAILABLE: ImmGetCandidateWindow failed; native candidate placement not validated\n", .{});
                 } else std.debug.print("native-win32-text COVERAGE UNAVAILABLE: ImmGetContext returned null; native candidate placement not validated\n", .{});
                 window.automation().cancelComposition();

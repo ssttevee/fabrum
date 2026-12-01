@@ -195,6 +195,53 @@ then call `drain()` at a safe point after runtime/native callbacks return.
 The host is responsible for stable window storage, frame scheduling and
 stopping callbacks before destroying a window.
 
+## Platform parity
+
+This table shows what each platform provides. "Web" shows `FW-005` because
+the DOM controls come in that work item. Each native name is the control the
+platform creates for the common widget kind.
+
+| Widget kind | AppKit | GTK 4 | Win32 | Web |
+|---|---|---|---|---|
+| `button` | `NSButton` | `GtkButton` | `BUTTON` push button | FW-005 |
+| `checkbox` | `NSButton` checkbox | `GtkCheckButton` | `BUTTON` auto checkbox | FW-005 |
+| `switch` | `NSSwitch` | `GtkSwitch` | `BUTTON` push-like toggle, shows its title or On/Off | FW-005 |
+| `slider` | `NSSlider` | `GtkScale` | trackbar | FW-005 |
+| `text_field` | `NSTextField` | `GtkEntry` | `EDIT` | FW-005 |
+| `text_area` | `NSTextView` in a scroll view | `GtkTextView` | multiline `EDIT` with a scroll bar | FW-005 |
+| `search_field` | `NSSearchField` | `GtkSearchEntry` | `EDIT` with a cue banner and a clear button | FW-005 |
+| `secure_field` | `NSSecureTextField` | `GtkPasswordEntry` | `EDIT` with `ES_PASSWORD` | FW-005 |
+| `progress` | `NSProgressIndicator` bar | `GtkProgressBar` | progress bar (marquee when unknown) | FW-005 |
+| `spinner` | `NSProgressIndicator` spinning | `GtkSpinner` | ring of twelve dots, drawn by a timer | FW-005 |
+| `dropdown` | `NSPopUpButton` | `GtkDropDown` | `COMBOBOX` drop-down list | FW-005 |
+| `radio_group` | radio `NSButton`s | `GtkCheckButton` group | radio `BUTTON`s in one compound control | FW-005 |
+| `stepper` | `NSStepper` and field | `GtkSpinButton` | `EDIT` and up-down control | FW-005 |
+| `label` | `NSTextField` label | `GtkLabel` | read-only `EDIT` | FW-005 |
+| `scroll_view` | `NSScrollView` | `GtkScrolledWindow` | `FabrumScroll` window with scroll bars | FW-005 |
+| `menu_item` | `NSMenu` | menu bar | `HMENU` | FW-005 |
+| `alert` | `NSAlert` sheet | `GtkAlertDialog` | modal dialog | FW-005 |
+
+| Service or feature | AppKit | GTK 4 | Win32 | Web |
+|---|---|---|---|---|
+| `message`, `confirm` | yes | yes | yes | FW-005 |
+| popup `menu` | yes | yes | yes | FW-005 |
+| `openFile`, `openDirectory` | yes | yes | yes | FW-005 |
+| clipboard | yes | yes | yes | FW-005 |
+| `editText` | no | no | yes | FW-005 |
+| IME in a drawn editor | marked text | preedit | IMM `WM_IME_*` | FW-005 |
+| Candidate window at the caret | system | system | IMM and `IMR_QUERYCHARPOSITION` | FW-005 |
+| Per-monitor scale change | system | system | `WM_DPICHANGED` | FW-005 |
+| High contrast | system | system | system colors | FW-005 |
+| `Options.dark` | per window | process wide | per window | FW-005 |
+| `automation().snapshot` | yes | yes | yes | FW-005 |
+
+Win32 has no gap in the common widget set. Two native looks differ from the
+other platforms. A Win32 switch looks like a toggle button, not a sliding
+switch, because Windows has no standard switch control. A Win32 spinner is
+drawn by fabrum in a native `STATIC` window, because the standard progress
+control only animates a bar. Real checks on a Windows machine remain open. The
+"Win32 manual checklist" below lists them.
+
 ## Win32 (Windows)
 
 `-Dplatform=native` on Windows selects `app.platform.win32`, using Windows
@@ -203,12 +250,23 @@ Windows 10 version 1703 and later, including Windows 11. Build with Zig's Window
 toolchain and the Windows SDK. `zig build examples` builds the counter and
 multi-window examples; `zig build run-counter` opens the counter.
 
-This implementation provides buttons, checkboxes, text fields and areas,
-sliders, progress indicators, dropdowns, radio groups, steppers, labels and
+This implementation provides the full common widget set: buttons,
+checkboxes, switches, text fields and areas, search and secure fields, sliders,
+progress indicators, spinners, dropdowns, radio groups, steppers, labels and
 scrolling containers. It also provides a per-window menu bar, declarative
 alerts, clipboard access, message/confirmation dialogs, file and directory
-choosers, native popup menus and owned native text-entry requests. Full
-AppKit/GTK parity is follow-up work.
+choosers, native popup menus and owned native text-entry requests. See
+"Platform parity" above.
+
+A switch is a checkbox with the push-button look (`BS_PUSHLIKE`). It keeps the
+keyboard, focus and accessibility behavior of a checkbox. It shows its title,
+or "On" and "Off" when the title is empty. A search field is an `EDIT` with a
+cue banner for its placeholder. A child button at its right end clears the
+text. The button shows only when the field has text, and one change event
+follows a clear. A spinner is a `STATIC` window that a timer redraws every
+80 ms. It draws twelve dots in the window text color. Its size is 16 or 32
+points. Run `zig build test-win32-widgets` for these controls. The test is
+also included in `zig build test-windows`.
 
 Radio groups support rows or columns and an empty selection. Steppers use
 floating-point ranges and increments, committing typed input on Enter or focus
@@ -249,6 +307,38 @@ the current monitor work area, with a keyboard-scrollable read-only body for
 long messages. Some native control padding and minimum sizes remain fixed.
 If response rows exhaust the work area, the dialog scrolls vertically and brings
 each response into view on keyboard focus; all declared buttons remain available.
+
+### Per-monitor DPI
+
+The manifest in `windows.manifest` declares PerMonitorV2. A consumer must embed
+it. On `WM_DPICHANGED` the window takes the suggested rectangle first. Then it
+replaces the font of every native control and moves every native control to its
+new pixel frame. Native frames are in points, and the runtime sets them again
+only when they change. The window must therefore move the controls itself.
+Then it recomputes the scroll ranges, fits the canvas layers and requests a
+frame. The next frame measures the controls again with the new fonts and places
+the caret and candidate window. Message dialogs, text dialogs and popup menus
+use the DPI of their own window.
+
+`automation().injectDpi(dpi)` is a test seam. It overrides the DPI that the
+platform reads. It sends the same `WM_DPICHANGED` that Windows sends, with the
+suggested rectangle scaled to match. Zero removes the override. The seam does
+not change the real DPI of the window, and it is process wide. It checks the
+relayout, font and canvas scale logic. It cannot check what Windows does when a
+window crosses a real monitor edge.
+
+### Input methods
+
+Native edit controls handle IME composition. The drawn editor uses IMM32 and
+the default input context of its canvas window. `WM_IME_SETCONTEXT` hides the
+system composition window, because the editor draws the preedit text itself.
+The candidate window stays visible. The editor moves it with
+`ImmSetCandidateWindow` after each frame, so it follows scroll and DPI changes.
+It also answers `IMR_QUERYCHARPOSITION` with the caret position, line height and
+canvas rectangle on the screen, for input methods that ask for it. Reconversion
+(`IMR_RECONVERTSTRING`) and document feed (`IMR_DOCUMENTFEED`) get the default
+answer, which means "not supported". The editor has no Text Services Framework
+text store. Windows routes composition through its IMM32 compatibility layer.
 
 Native edit controls handle IME composition. Drawn fields display
 underlined preedit separately from their model, replace the selection on commit,
@@ -373,6 +463,51 @@ set `exe.win32_manifest = dependency.path("src/app/platform/win32/windows.manife
 in a consumer build, where `dependency` is its `b.dependency("fabrum", ...)`.
 Compatibility declarations permit
 the host's layered child canvas to compose drawn content with native controls.
+
+### Win32 manual checklist
+
+These checks need a Windows machine. No CI runner and no Mac can run them.
+Mark each line with the date, the Windows build and the result when you run it.
+
+Installed input methods:
+
+- [ ] Add the Microsoft Japanese IME. Type "nihon" in a native text field. Check
+  the preedit, the candidate list and the commit of "日本".
+- [ ] Do the same in a drawn editor. Check the underlined preedit, the cursor
+  inside it and the replacement of a selection.
+- [ ] Add the Microsoft Pinyin IME. Type "zhongwen" in a native field and in a
+  drawn editor. Pick the second candidate with the number key.
+- [ ] Press Escape during composition. Check that the text before the
+  composition stays.
+- [ ] Scroll a drawn editor that has a long document. Start a composition. Check
+  that the candidate window sits below the caret. Scroll during the composition.
+- [ ] Put the editor in a native scroll view. Repeat the scroll check.
+- [ ] Move the window to the edge of the screen. Check that the candidate window
+  stays on the screen.
+
+Monitors with different scale:
+
+- [ ] Set one monitor to 100% and one to 150%. Drag the window from one to the
+  other. Check the size of the window, the fonts, the controls and the sharpness
+  of the drawn text.
+- [ ] Do the same with a scroll view that holds native controls, scrolled to the
+  middle. Check that the native and drawn content stay aligned.
+- [ ] Open a message dialog, a text dialog and a popup menu on each monitor.
+  Check the size and the place.
+- [ ] Change the scale of one monitor in Settings while the window is open.
+- [ ] Start a composition, then move the window to the other monitor. Check the
+  candidate window.
+
+Appearance:
+
+- [ ] Turn on a high contrast theme. Check text fields, labels, switches, search
+  fields, spinners and drawn text. Turn it off again.
+- [ ] Open one window with `dark = true` and one with `dark = false`. Check all
+  widget kinds. Check the title bar.
+- [ ] Check the switch and the spinner in both themes. Check that the clear
+  button of a search field is readable.
+- [ ] Check rich text in a drawn paragraph: italic, bold, a link, a background
+  and an underline. Check that the glyphs sit on one baseline.
 
 ### Windows validation and font lifetime
 
