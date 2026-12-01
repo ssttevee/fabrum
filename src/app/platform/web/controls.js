@@ -452,7 +452,11 @@ const BUILDERS = {
     const content = ctl.doc.createElement("div");
     content.className = "fabrum-content";
     el.append(content);
-    el.addEventListener("scroll", () => ctl.emit(rec, EVENTS.scroll, el.scrollLeft, el.scrollTop));
+    el.addEventListener("scroll", () => {
+      // canvas tiles come first, so that the frame that the offset asks for draws them
+      ctl.scrolled(rec);
+      ctl.emit(rec, EVENTS.scroll, el.scrollLeft, el.scrollTop);
+    });
     return {
       el,
       content,
@@ -595,6 +599,13 @@ export class Controls {
     rec.control.content.style.height = `${h}px`;
   }
 
+  /** A scroll view scrolled: its canvas layers get the tiles for what is now near. */
+  scrolled(rec) {
+    let made = false;
+    for (const layer of rec.layers ?? []) if (layer.refresh?.()) made = true;
+    if (made) this.fabrum.redraw?.();
+  }
+
   /** Scrolls a scroll view: the browser reports the new offset as a scroll event. */
   scrollTo(handle, x, y) {
     const el = this.records.get(handle)?.el;
@@ -683,8 +694,9 @@ export class Controls {
    * the order of the slots, with matching `z-index`. Only the nodes out of
    * place move, because moving a node takes its focus away. Returns whether
    * a canvas was resized or took a new view (so it is blank, and the module
-   * must draw it whole). A layer's `place(extent)` puts its canvas in a
-   * view: the size of a container's content, or null for the host.
+   * must draw it whole). A layer's `place(extent, scroller)` puts its canvas
+   * in a view: the size of a container's content and the element that
+   * scrolls it, or null for the host.
    */
   present(scene) {
     const doc = this.doc;
@@ -699,12 +711,14 @@ export class Controls {
       if (!parent) continue;
       const extent = parentRec?.content ?? null;
       const nodes = [];
+      if (parentRec) parentRec.layers = [];
       scope.slots.forEach(([kind, value], z) => {
         let node = null;
         if (kind === 0) {
           const layer = this.fabrum.layer(value);
           used.add(value);
-          if (layer.place?.(extent)) blank = true;
+          if (layer.place?.(extent, parentRec?.el)) blank = true;
+          if (parentRec) parentRec.layers.push(layer);
           node = layer.canvas;
         } else {
           node = this.records.get(value)?.el ?? null;

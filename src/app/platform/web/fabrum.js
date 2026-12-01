@@ -244,9 +244,17 @@ export class Fabrum {
       return;
     }
     const layer = this.layer(index);
-    const ctx = layer.ctx;
+    const targets = layer.targets?.() ?? [{ ctx: layer.ctx, x: 0, y: 0, w: layer.extent?.[0] ?? this.width, h: layer.extent?.[1] ?? this.height }];
+    for (const target of targets) this.drawTarget(view, target, offsetX, offsetY);
+  }
+
+  /**
+   * Draws the buffer into one canvas of a layer: the whole canvas of a layer
+   * of the host, or a tile of a long container's layer. `target` is the
+   * canvas's 2D context and its box in the layer's view (CSS pixels).
+   */
+  drawTarget(view, { ctx, x: tileX, y: tileY, w: layerWidth, h: layerHeight }, offsetX, offsetY) {
     const dpr = this.dpr;
-    const [layerWidth, layerHeight] = layer.extent ?? [this.width, this.height];
     let at = 8;
     const u32 = () => {
       const v = view.getUint32(at, true);
@@ -265,25 +273,27 @@ export class Fabrum {
       return s;
     };
 
-    ctx.save();
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const damageCount = u32();
+    // regions are whole points; widen them to whole device pixels, so that no
+    // edge of a clip falls inside a pixel and leaves a seam
+    const regions = [];
+    for (let i = 0; i < damageCount; i++) {
+      const x = f32(), y = f32(), w = f32(), h = f32();
+      const x0 = Math.floor(x * dpr) / dpr, y0 = Math.floor(y * dpr) / dpr;
+      const x1 = Math.ceil((x + w) * dpr) / dpr, y1 = Math.ceil((y + h) * dpr) / dpr;
+      regions.push([x0, y0, x1 - x0, y1 - y0]);
+    }
+    // a tile that no damage region touches keeps its pixels
+    if (damageCount > 0 && !regions.some(([x, y, w, h]) => x < tileX + layerWidth && tileX < x + w && y < tileY + layerHeight && tileY < y + h)) return;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0 - tileX * dpr, 0 - tileY * dpr);
     if (damageCount > 0) {
-      // regions are whole points; widen them to whole device pixels, so that no
-      // edge of a clip falls inside a pixel and leaves a seam
       ctx.beginPath();
-      const regions = [];
-      for (let i = 0; i < damageCount; i++) {
-        const x = f32(), y = f32(), w = f32(), h = f32();
-        const x0 = Math.floor(x * dpr) / dpr, y0 = Math.floor(y * dpr) / dpr;
-        const x1 = Math.ceil((x + w) * dpr) / dpr, y1 = Math.ceil((y + h) * dpr) / dpr;
-        ctx.rect(x0, y0, x1 - x0, y1 - y0);
-        regions.push([x0, y0, x1 - x0, y1 - y0]);
-      }
+      for (const r of regions) ctx.rect(...r);
       ctx.clip();
       for (const r of regions) ctx.clearRect(...r);
     } else {
-      ctx.clearRect(0, 0, layerWidth, layerHeight);
+      ctx.clearRect(tileX, tileY, layerWidth, layerHeight);
     }
     if (offsetX || offsetY) ctx.translate(-offsetX, -offsetY);
 
@@ -499,9 +509,14 @@ export class Fabrum {
     return this.exports.fabrum_layer_hits(index, x, y) !== 0;
   }
 
-  /** The theme of the controls changed (the system's color scheme): draw everything again. */
-  themeChanged() {
+  /** Draws every layer whole in the next frame: a layer got new canvases, or the theme changed. */
+  redraw() {
     this.enter((e) => e.fabrum_invalidate());
+  }
+
+  /** The theme of the controls changed (the system's color scheme). */
+  themeChanged() {
+    this.redraw();
   }
 
   /** Frames that the module ran. */
@@ -643,32 +658,111 @@ export async function start(source, options = {}) {
       host.insertBefore(canvas, before ?? null);
       const ctx = canvas.getContext("2d");
       let size = [1, 1, 1];
+      // A layer in a container is as large as the content, which can be longer than a
+      // canvas can be. It is a `div` of the content's size with tiles in it: canvases
+      // of at most TILE points, made only near the visible part (and a screen around it).
+      const wrapper = doc.createElement("div");
+      wrapper.dataset.fabrumLayer = String(index);
+      wrapper.style.cssText = "position:absolute;left:0;top:0;pointer-events:none";
+      const tiles = new Map();
+      let tiled = false;
+      const dropTiles = () => {
+        for (const tile of tiles.values()) tile.canvas.remove();
+        tiles.clear();
+      };
       const layer = {
-        canvas,
+        get canvas() {
+          return tiled ? wrapper : canvas;
+        },
         ctx,
         /** The size of the view in CSS pixels when it is not the host (a container's content). */
         extent: null,
+        scroller: null,
         resize(width, height, dpr) {
           size = [width, height, dpr];
-          layer.apply();
+          if (tiled) {
+            dropTiles();
+            layer.refresh();
+          } else {
+            applySingle();
+          }
         },
-        /** Puts the canvas in a view of this size, or in the host (null). Returns whether it was cleared. */
-        place(extent) {
-          const same = extent === layer.extent || (extent && layer.extent && extent[0] === layer.extent[0] && extent[1] === layer.extent[1]);
-          if (same) return false;
-          layer.extent = extent;
-          layer.apply();
-          return true;
+        /**
+         * Puts the layer in a view of this size and returns whether it was cleared (so the
+         * module must draw it whole). A container's view (`extent`) scrolls in `scroller`;
+         * the host's is null.
+         */
+        place(extent, scroller) {
+          if (!extent) {
+            if (!tiled && layer.extent === null) return false;
+            tiled = false;
+            layer.extent = null;
+            dropTiles();
+            wrapper.remove();
+            applySingle();
+            return true;
+          }
+          let changed = false;
+          if (!tiled) {
+            tiled = true;
+            canvas.remove();
+            changed = true;
+          }
+          if (!layer.extent || layer.extent[0] !== extent[0] || layer.extent[1] !== extent[1]) {
+            layer.extent = extent;
+            wrapper.style.width = `${extent[0]}px`;
+            wrapper.style.height = `${extent[1]}px`;
+            dropTiles();
+            changed = true;
+          }
+          layer.scroller = scroller ?? null;
+          return layer.refresh() || changed;
         },
-        apply() {
+        /** Makes the tiles near the visible part, and drops the far ones. Returns whether it made any. */
+        refresh() {
+          if (!tiled) return false;
           const [width, height, dpr] = size;
-          const [w, h] = layer.extent ?? [width, height];
-          canvas.style.width = layer.extent ? `${w}px` : "100%";
-          canvas.style.height = layer.extent ? `${h}px` : "100%";
-          // a canvas has a size limit: a longer container shows its first part drawn
-          canvas.width = Math.min(16384, Math.max(1, Math.round(w * dpr)));
-          canvas.height = Math.min(16384, Math.max(1, Math.round(h * dpr)));
+          const [w, h] = layer.extent;
+          const sx = layer.scroller?.scrollLeft ?? 0;
+          const sy = layer.scroller?.scrollTop ?? 0;
+          const vw = layer.scroller?.clientWidth || width;
+          const vh = layer.scroller?.clientHeight || height;
+          const range = (from, to, limit) => [Math.max(0, Math.floor((from - to) / TILE)), Math.min(Math.ceil(limit / TILE) - 1, Math.floor((from + to * 2) / TILE))];
+          const [x0, x1] = range(sx, vw, w);
+          const [y0, y1] = range(sy, vh, h);
+          let made = false;
+          for (let ty = y0; ty <= y1; ty++) {
+            for (let tx = x0; tx <= x1; tx++) {
+              const key = `${tx},${ty}`;
+              if (tiles.has(key)) continue;
+              const tile = doc.createElement("canvas");
+              const tw = Math.min(TILE, w - tx * TILE);
+              const th = Math.min(TILE, h - ty * TILE);
+              tile.style.cssText = `position:absolute;display:block;left:${tx * TILE}px;top:${ty * TILE}px;width:${tw}px;height:${th}px`;
+              tile.width = Math.max(1, Math.round(tw * dpr));
+              tile.height = Math.max(1, Math.round(th * dpr));
+              wrapper.appendChild(tile);
+              tiles.set(key, { canvas: tile, target: { ctx: tile.getContext("2d"), x: tx * TILE, y: ty * TILE, w: tw, h: th }, tx, ty });
+              made = true;
+            }
+          }
+          // tiles more than a screen beyond the near ones are dropped
+          for (const [key, tile] of tiles) {
+            if (tile.tx < x0 - 1 || tile.tx > x1 + 1 || tile.ty < y0 - 1 || tile.ty > y1 + 1) {
+              tile.canvas.remove();
+              tiles.delete(key);
+            }
+          }
+          return made;
         },
+        targets: () => (tiled ? [...tiles.values()].map((t) => t.target) : null),
+      };
+      const applySingle = () => {
+        const [width, height, dpr] = size;
+        canvas.style.width = "100%";
+        canvas.style.height = "100%";
+        canvas.width = Math.min(16384, Math.max(1, Math.round(width * dpr)));
+        canvas.height = Math.min(16384, Math.max(1, Math.round(height * dpr)));
       };
       return layer;
     },
@@ -740,6 +834,8 @@ function watchSize(fabrum, host, size) {
 }
 
 const LINE_PIXELS = 16;
+/** The longest side of a tile of a container's canvas layer, in CSS pixels. */
+const TILE = 2048;
 
 function attachInput(fabrum, host, size, isFocusingHost) {
   const controls = fabrum.controls;

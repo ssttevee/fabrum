@@ -449,6 +449,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     const examples = [_]struct { name: []const u8, source: []const u8, page: []const u8 }{
         .{ .name = "counter", .source = "examples/counter_web.zig", .page = "examples/web/counter.html" },
         .{ .name = "form", .source = "examples/form_web.zig", .page = "examples/web/form.html" },
+        .{ .name = "long_list", .source = "examples/long_list_web.zig", .page = "examples/web/long_list.html" },
     };
     var counter_wasm: ?std.Build.LazyPath = null;
     var form_wasm: ?std.Build.LazyPath = null;
