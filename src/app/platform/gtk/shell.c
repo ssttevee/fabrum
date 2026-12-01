@@ -16,6 +16,15 @@
 #include <stdint.h>
 #include <string.h>
 
+// The caret of a drawn text input, in points from the top left of canvas
+// layer `layer`, and which text it edits: `generation` changes when the
+// text changes under an input method session.
+typedef struct {
+    unsigned layer;
+    double x, y, height;
+    uint64_t target, generation;
+} fabrum_gtk_caret;
+
 typedef struct {
     void *ctx;
     // Runs a frame for content of `width` by `height` points.
@@ -37,6 +46,17 @@ typedef struct {
     // Space or Return while the canvas has focus.
     void (*activate)(void *ctx);
     bool (*enter)(void *ctx);
+    // A key pressed (`phase` 0), repeated (1) or released (2) while drawn
+    // content has focus, and not taken by an input method. `keyval` is
+    // GDK's, `lower` the character the key types unshifted (0 if none),
+    // and `text` what it types now, if anything. Returns whether it was taken.
+    bool (*key)(void *ctx, unsigned keyval, unsigned lower, unsigned keycode, int phase, unsigned modifiers, const char *text, size_t len);
+    // Text from the input method for the focused drawn text input: `kind` 0
+    // is a commit and 1 a pre-edit, whose cursor is the byte range from
+    // `cursor_start` to `cursor_end`, or -1 for none.
+    bool (*text)(void *ctx, int kind, const char *text, size_t len, int cursor_start, int cursor_end);
+    // Where the focused drawn text input's caret is, if one is: false if not.
+    bool (*input_caret)(void *ctx, fabrum_gtk_caret *caret);
     // What the user did to native element `id`; see `EventKind` in gtk.zig.
     void (*event)(void *ctx, uint64_t id, int kind, double number, const char *text, size_t len);
     // Whether the window may close (`quit` 0) or the app quit (1) now.
@@ -138,6 +158,8 @@ typedef struct {
     double content_w, content_h;
     // Where fabrum last put the widget in its parent.
     double x, y;
+    // The height of the last frame, for a label's line limit.
+    double frame_h;
     // A menu item's action and the menu it is in.
     GSimpleAction *action;
     char *action_name;
@@ -157,6 +179,8 @@ typedef struct {
     // Whether a radio group is in a row.
     bool horizontal;
 } Object;
+
+static void limit_label_lines(Object *object);
 
 static GtkApplication *application;
 static GPtrArray *windows;
@@ -179,6 +203,17 @@ struct WindowState {
     PendingFile *pending_file;
     Popup *popup;
     atomic_bool closed;
+    // The input method for drawn text, and whether it has focus.
+    GtkIMContext *im;
+    bool im_focused;
+    uint64_t im_generation, im_target;
+    // The key codes held down, for telling a repeat from a press.
+    guint held_keys[8];
+    unsigned held_count;
+    // The device scale of the last canvas surface drawn.
+    double draw_scale;
+    // How many canvas draws ran, and how long they took.
+    uint64_t draw_count, draw_microseconds;
 };
 
 static WindowState *retain_window(WindowState *s) {
@@ -293,7 +328,15 @@ static void canvas_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height
     WindowState *s = data;
     (void)data;
     if (s->closed) return;
+    // GTK gives a canvas a surface of the window's scale, so drawn content
+    // is sharp on a scaled display; automation reads it back
+    double scale_x = 1, scale_y = 1;
+    cairo_surface_get_device_scale(cairo_get_target(cr), &scale_x, &scale_y);
+    s->draw_scale = scale_x;
+    gint64 started = g_get_monotonic_time();
     s->host.draw_layer(s->host.ctx, (unsigned)layer_of(GTK_WIDGET(area)), cr, width, height);
+    s->draw_count++;
+    s->draw_microseconds += (uint64_t)(g_get_monotonic_time() - started);
 }
 
 static void base_resized(GtkDrawingArea *area, int width, int height, gpointer data) {
@@ -336,6 +379,9 @@ static GtkWidget *canvas_under(WindowState *s, double x, double y, double *local
     // a document's canvas can't be picked (it isn't targetable): look
     // under the picked fixed for a base canvas there
     while (picked && picked != s->overlay) {
+        // GTK 4.14 picks the host's own GtkFixed where no widget is: that is
+        // the base canvas's place (later versions pick the overlay)
+        if (picked == s->host_fixed) break;
         if (GTK_IS_FIXED(picked)) {
             for (GtkWidget *child = gtk_widget_get_first_child(picked); child; child = gtk_widget_get_next_sibling(child)) {
                 if (layer_of(child) >= 0) {
@@ -444,28 +490,132 @@ static gboolean scrolled_wheel(GtkEventControllerScroll *controller, double dx, 
     return s->host.mouse(s->host.ctx, layer_of(canvas), lx, ly, pointer_modifiers(GTK_EVENT_CONTROLLER(controller)), dx * unit, dy * unit);
 }
 
-// Keys: fabrum owns the Tab order, and the canvas's Space and Return
-// click the focused drawn element.
+// Drawn text input and the input method. A drawn text input has focus when
+// the base canvas does and the runtime has a caret for it. Its keys go to
+// the input method first (`GtkIMContext` composes and commits), then to the
+// runtime as keys.
+
+static bool text_input_focused(WindowState *s, fabrum_gtk_caret *caret) {
+    GtkWidget *focus = s->window ? gtk_window_get_focus(s->window) : NULL;
+    return focus && layer_of(focus) == 0 && s->host.input_caret(s->host.ctx, caret);
+}
+
+// Tells the input method where the caret is, so candidate windows open
+// beside it, and drops a session whose text changed under it.
+static void update_im_caret(WindowState *s) {
+    fabrum_gtk_caret caret;
+    if (!s->im || !text_input_focused(s, &caret)) return;
+    // a session belongs to one text input and one version of its text
+    if (caret.generation != s->im_generation || caret.target != s->im_target) {
+        s->im_generation = caret.generation;
+        s->im_target = caret.target;
+        gtk_im_context_reset(s->im);
+    }
+    GtkWidget *base = canvas_at(s, 0);
+    graphene_point_t in, out;
+    graphene_point_init(&in, caret.x, caret.y);
+    out = in;
+    if (caret.layer != 0 && !gtk_widget_compute_point(canvas_at(s, caret.layer), base, &in, &out)) return;
+    GdkRectangle rect = { (int)out.x, (int)out.y, 1, (int)caret.height };
+    gtk_im_context_set_cursor_location(s->im, &rect);
+}
+
+static void sync_im_focus(WindowState *s) {
+    if (!s->im || !s->window) return;
+    GtkWidget *focus = gtk_window_get_focus(s->window);
+    bool want = focus && layer_of(focus) == 0 && gtk_window_is_active(s->window);
+    if (want && !s->im_focused) {
+        gtk_im_context_focus_in(s->im);
+        s->im_focused = true;
+        update_im_caret(s);
+    } else if (!want && s->im_focused) {
+        gtk_im_context_reset(s->im);
+        gtk_im_context_focus_out(s->im);
+        s->im_focused = false;
+    }
+    // releases that happen while the window is not listening do not come
+    if (!want) s->held_count = 0;
+}
+
+static void focus_moved(GObject *window, GParamSpec *pspec, gpointer data) {
+    (void)window;
+    (void)pspec;
+    sync_im_focus(data);
+}
+
+static void im_commit(GtkIMContext *im, const char *text, gpointer data) {
+    WindowState *s = data;
+    (void)im;
+    if (s->closed) return;
+    s->host.text(s->host.ctx, 0, text, strlen(text), -1, -1);
+    update_im_caret(s);
+}
+
+static void im_preedit_changed(GtkIMContext *im, gpointer data) {
+    WindowState *s = data;
+    if (s->closed) return;
+    char *text = NULL;
+    int cursor = 0;
+    gtk_im_context_get_preedit_string(im, &text, NULL, &cursor);
+    int cursor_bytes = -1;
+    if (text && cursor >= 0 && cursor <= g_utf8_strlen(text, -1)) cursor_bytes = (int)(g_utf8_offset_to_pointer(text, cursor) - text);
+    s->host.text(s->host.ctx, 1, text ? text : "", text ? strlen(text) : 0, cursor_bytes, cursor_bytes);
+    g_free(text);
+    update_im_caret(s);
+}
+
+static unsigned key_modifiers(GdkModifierType m) {
+    return ((m & GDK_SHIFT_MASK) ? 1u : 0) | ((m & GDK_CONTROL_MASK) ? 2u : 0) | ((m & GDK_ALT_MASK) ? 4u : 0) |
+           ((m & GDK_SUPER_MASK) ? 8u : 0) | ((m & GDK_LOCK_MASK) ? 16u : 0);
+}
+
+// A key while drawn content has focus: to the input method when a text
+// input is there, then to the runtime.
+static gboolean canvas_key(WindowState *s, GtkEventController *controller, guint keyval, guint keycode, GdkModifierType state, bool released) {
+    fabrum_gtk_caret caret;
+    if (s->im && text_input_focused(s, &caret)) {
+        GdkEvent *event = gtk_event_controller_get_current_event(controller);
+        update_im_caret(s);
+        if (event && gtk_im_context_filter_keypress(s->im, event)) return TRUE;
+    }
+    int phase = 0;
+    unsigned held = 0;
+    while (held < s->held_count && s->held_keys[held] != keycode) held++;
+    if (released) {
+        phase = 2;
+        if (held < s->held_count) s->held_keys[held] = s->held_keys[--s->held_count];
+    } else if (held < s->held_count) {
+        phase = 1;
+    } else if (s->held_count < G_N_ELEMENTS(s->held_keys)) {
+        s->held_keys[s->held_count++] = keycode;
+    }
+    char text[8] = "";
+    size_t len = 0;
+    gunichar typed = gdk_keyval_to_unicode(keyval);
+    if (!released && typed >= 0x20 && typed != 0x7f && !(state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK))) len = (size_t)g_unichar_to_utf8(typed, text);
+    return s->host.key(s->host.ctx, keyval, gdk_keyval_to_unicode(gdk_keyval_to_lower(keyval)), keycode, phase, key_modifiers(state), text, len);
+}
+
+// Keys: fabrum owns the Tab order, and keys while drawn content has focus
+// go to the runtime, which clicks the focused drawn element on Space and
+// Return.
 static gboolean key_pressed(GtkEventControllerKey *controller, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
     WindowState *s = data;
     if (s->closed) return FALSE;
-    (void)controller;
-    (void)keycode;
-    (void)data;
     if (keyval == GDK_KEY_Tab || keyval == GDK_KEY_ISO_Left_Tab || keyval == GDK_KEY_KP_Tab) {
-        s->host.tab(s->host.ctx, keyval == GDK_KEY_Tab && !(state & GDK_SHIFT_MASK));
+        s->host.tab(s->host.ctx, keyval != GDK_KEY_ISO_Left_Tab && !(state & GDK_SHIFT_MASK));
         return TRUE;
     }
     GtkWidget *focus = gtk_window_get_focus(s->window);
-    if (focus && layer_of(focus) == 0) {
-        if (keyval == GDK_KEY_space) {
-            s->host.activate(s->host.ctx);
-            return TRUE;
-        }
-        if ((keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) &&
-            !(state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK))) return s->host.enter(s->host.ctx);
-    }
+    if (focus && layer_of(focus) == 0) return canvas_key(s, GTK_EVENT_CONTROLLER(controller), keyval, keycode, state, false);
     return FALSE;
+}
+
+static void key_released(GtkEventControllerKey *controller, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
+    WindowState *s = data;
+    if (s->closed) return;
+    GtkWidget *focus = gtk_window_get_focus(s->window);
+    if (focus && layer_of(focus) == 0 && keyval != GDK_KEY_Tab && keyval != GDK_KEY_ISO_Left_Tab) canvas_key(s, GTK_EVENT_CONTROLLER(controller), keyval, keycode, state, true);
 }
 
 // Bubble after native controls, so text views and focused buttons consume
@@ -500,6 +650,10 @@ static void window_destroyed(GtkWidget *w, gpointer data) {
     (void)data;
     s->overlay = NULL;
     s->window = NULL;
+    if (s->im) {
+        g_signal_handlers_disconnect_by_data(s->im, s);
+        g_clear_object(&s->im);
+    }
 }
 
 static void activate(GtkApplication *app, gpointer data) {
@@ -564,6 +718,13 @@ static void activate(GtkApplication *app, gpointer data) {
     GtkEventController *keys = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
     g_signal_connect(keys, "key-pressed", G_CALLBACK(key_pressed), s);
+    g_signal_connect(keys, "key-released", G_CALLBACK(key_released), s);
+    s->im = gtk_im_multicontext_new();
+    gtk_im_context_set_client_widget(s->im, base);
+    g_signal_connect(s->im, "commit", G_CALLBACK(im_commit), s);
+    g_signal_connect(s->im, "preedit-changed", G_CALLBACK(im_preedit_changed), s);
+    g_signal_connect(s->window, "notify::focus-widget", G_CALLBACK(focus_moved), s);
+    g_signal_connect(s->window, "notify::is-active", G_CALLBACK(focus_moved), s);
     gtk_widget_add_controller(GTK_WIDGET(s->window), keys);
     GtkEventController *returns = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(returns, GTK_PHASE_BUBBLE);
@@ -1304,7 +1465,10 @@ void fabrum_gtk_set_title(void *handle, const char *bytes, size_t len) {
     switch (object->kind) {
     case KIND_BUTTON: gtk_button_set_label(GTK_BUTTON(object->widget), title); break;
     case KIND_CHECKBOX: gtk_check_button_set_label(GTK_CHECK_BUTTON(object->widget), title); break;
-    case KIND_LABEL: gtk_label_set_text(GTK_LABEL(object->widget), title); break;
+    case KIND_LABEL:
+        gtk_label_set_text(GTK_LABEL(object->widget), title);
+        limit_label_lines(object);
+        break;
     case KIND_MENU_ITEM:
         g_free(object->title);
         object->title = g_strdup(title);
@@ -1510,7 +1674,7 @@ void fabrum_gtk_set_label_style(void *handle, bool wrap, bool selectable, double
     GtkLabel *label = GTK_LABEL(object_of(handle)->widget);
     gtk_label_set_wrap(label, wrap);
     gtk_label_set_wrap_mode(label, PANGO_WRAP_WORD_CHAR);
-    gtk_label_set_ellipsize(label, wrap ? PANGO_ELLIPSIZE_NONE : PANGO_ELLIPSIZE_END);
+    gtk_label_set_ellipsize(label, PANGO_ELLIPSIZE_END);
     gtk_label_set_selectable(label, selectable);
     if (secondary) gtk_widget_add_css_class(GTK_WIDGET(label), "dim-label");
     else gtk_widget_remove_css_class(GTK_WIDGET(label), "dim-label");
@@ -1522,6 +1686,7 @@ void fabrum_gtk_set_label_style(void *handle, bool wrap, bool selectable, double
     } else {
         gtk_label_set_attributes(label, NULL);
     }
+    limit_label_lines(object_of(handle));
 }
 
 // Puts a menu item in the menu titled `menu` of the menu bar, making the
@@ -1575,6 +1740,25 @@ void fabrum_gtk_set_key_equivalent(void *handle, const char *bytes, size_t len) 
 }
 
 // Frames: a widget's place in its parent fixed, and its size.
+// GtkFixed gives a child at least the minimum height of its content, so a
+// wrapping label in a frame shorter than its text would overflow the frame.
+// A line limit makes its minimum height fit, and the ellipsis shows that
+// text is cut. `fabrum_gtk_fitting_size` lifts the limit to measure.
+static void limit_label_lines(Object *object) {
+    GtkLabel *label = GTK_LABEL(object->widget);
+    double height = object->frame_h;
+    if (!gtk_label_get_wrap(label) || height <= 0) return;
+    PangoLayout *layout = gtk_label_get_layout(label);
+    PangoLayoutLine *line = pango_layout_get_line_readonly(layout, 0);
+    if (!line) return;
+    PangoRectangle logical;
+    pango_layout_line_get_extents(line, NULL, &logical);
+    double line_height = (double)logical.height / PANGO_SCALE;
+    if (line_height < 1) return;
+    int lines = (int)(height / line_height);
+    gtk_label_set_lines(label, lines < 1 ? 1 : lines);
+}
+
 void fabrum_gtk_set_frame(void *handle, double x, double y, double w, double h) {
     Object *object = object_of(handle);
     GtkWidget *parent = gtk_widget_get_parent(object->widget);
@@ -1582,6 +1766,8 @@ void fabrum_gtk_set_frame(void *handle, double x, double y, double w, double h) 
     object->y = y;
     if (parent && GTK_IS_FIXED(parent)) gtk_fixed_move(GTK_FIXED(parent), object->widget, x, y);
     gtk_widget_set_size_request(object->widget, (int)w, (int)h);
+    object->frame_h = h;
+    if (object->kind == KIND_LABEL) limit_label_lines(object);
 }
 
 void fabrum_gtk_set_scroll_axes(void *handle, bool horizontal, bool vertical) {
@@ -1606,6 +1792,11 @@ void fabrum_gtk_fitting_size(void *handle, double max_width, double *w, double *
         return;
     }
     int min_w, nat_w, min_h, nat_h;
+    int lines = -1;
+    if (object->kind == KIND_LABEL) {
+        lines = gtk_label_get_lines(GTK_LABEL(widget));
+        gtk_label_set_lines(GTK_LABEL(widget), -1);
+    }
     gtk_widget_measure(widget, GTK_ORIENTATION_HORIZONTAL, -1, &min_w, &nat_w, NULL, NULL);
     int width = nat_w;
     if (object->kind == KIND_LABEL && max_width > 0 && width > max_width) width = (int)max_width;
@@ -1613,6 +1804,7 @@ void fabrum_gtk_fitting_size(void *handle, double max_width, double *w, double *
     // widgets that fill their width fit to none, as AppKit's do
     *w = (object->kind == KIND_PROGRESS || object->kind == KIND_SLIDER || object->kind == KIND_TEXT_FIELD || object->kind == KIND_TEXT_AREA || object->kind == KIND_SEARCH_FIELD || object->kind == KIND_SECURE_FIELD) ? 0 : width;
     *h = nat_h;
+    if (object->kind == KIND_LABEL) gtk_label_set_lines(GTK_LABEL(widget), lines);
     if (object->kind == KIND_TEXT_AREA) *h = 3 * 20 + 8;
 }
 
@@ -1627,7 +1819,14 @@ static GtkWidget *focus_target(Object *object) {
         }
         return gtk_widget_get_first_child(object->inner);
     }
-    return object->inner ? object->inner : object->widget;
+    GtkWidget *target = object->inner ? object->inner : object->widget;
+    // an entry or a spin button hands focus to the GtkText inside it, and is
+    // not focusable itself, so Tab would skip it
+    if (target && GTK_IS_EDITABLE(target)) {
+        GtkWidget *delegate = GTK_WIDGET(gtk_editable_get_delegate(GTK_EDITABLE(target)));
+        if (delegate) return delegate;
+    }
+    return target;
 }
 
 bool fabrum_gtk_can_focus(void *handle) {
@@ -1938,6 +2137,59 @@ bool fabrum_gtk_choose_menu(WindowState *s, const char *menu, const char *title)
 
 void fabrum_gtk_resize(WindowState *s, double width, double height) {
     gtk_window_set_default_size(s->window, (int)width, (int)height);
+}
+
+// Where a native widget is, in points from the top left of the window's
+// content, and the width its label text wants: out is x, y, width,
+// height, scale factor, and (for a label) 1 if its text is cut short with
+// an ellipsis, else 0.
+bool fabrum_gtk_widget_info(void *handle, double out[6]) {
+    Object *object = object_of(handle);
+    if (!object->widget || !object->owner->overlay) return false;
+    graphene_rect_t bounds;
+    if (!gtk_widget_compute_bounds(object->widget, object->owner->overlay, &bounds)) return false;
+    out[0] = bounds.origin.x;
+    out[1] = bounds.origin.y;
+    out[2] = bounds.size.width;
+    out[3] = bounds.size.height;
+    out[4] = gtk_widget_get_scale_factor(object->widget);
+    out[5] = object->kind == KIND_LABEL && pango_layout_is_ellipsized(gtk_label_get_layout(GTK_LABEL(object->widget))) ? 1 : 0;
+    return true;
+}
+
+// The font Pango resolves for a native widget's text, as a description
+// string such as "Cantarell 11", and its pixel size.
+size_t fabrum_gtk_widget_font(void *handle, char *out, size_t cap) {
+    Object *object = object_of(handle);
+    GtkWidget *widget = object->inner ? object->inner : object->widget;
+    if (!widget || !cap) return 0;
+    if (GTK_IS_BUTTON(widget) && gtk_button_get_child(GTK_BUTTON(widget))) widget = gtk_button_get_child(GTK_BUTTON(widget));
+    PangoFontDescription *desc = pango_font_description_copy(pango_context_get_font_description(gtk_widget_get_pango_context(widget)));
+    char *text = pango_font_description_to_string(desc);
+    size_t n = strlen(text);
+    if (n > cap) n = cap;
+    memcpy(out, text, n);
+    g_free(text);
+    pango_font_description_free(desc);
+    return n;
+}
+
+// Where the content is in the window, in points: out is x, y, width,
+// height, the scale factor, and the device scale of the last canvas drawn,
+// the number of canvas draws and their total time in microseconds.
+bool fabrum_gtk_content_info(WindowState *s, double out[8]) {
+    if (!s->window || !s->overlay) return false;
+    graphene_rect_t bounds;
+    if (!gtk_widget_compute_bounds(s->overlay, GTK_WIDGET(s->window), &bounds)) return false;
+    out[0] = bounds.origin.x;
+    out[1] = bounds.origin.y;
+    out[2] = bounds.size.width;
+    out[3] = bounds.size.height;
+    out[4] = gtk_widget_get_scale_factor(s->overlay);
+    out[5] = s->draw_scale;
+    out[6] = (double)s->draw_count;
+    out[7] = (double)s->draw_microseconds;
+    return true;
 }
 
 size_t fabrum_gtk_describe_focus(WindowState *s, char *out, size_t cap) {
