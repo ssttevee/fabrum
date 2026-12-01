@@ -21,7 +21,8 @@ The platform is chosen when fabrum is built, with its `platform` option
 | `native` | macOS | `.appkit` | implemented |
 | `native` | Linux | `.gtk` | implemented |
 | `native` | Windows | `.win32` | initial implementation |
-| `native` | wasm | `.web` | compile error |
+| `native` | wasm32-freestanding | `.web` | implemented: drawn widgets, see [the web platform](#the-web-platform) |
+| `web` | wasm32-freestanding | `.web` | same as `native` on wasm |
 | `gtk` | anywhere GTK 4 is | `.gtk` | implemented |
 | `qt` | | `.qt` | compile error |
 | `sdl` | | `.sdl` | compile error |
@@ -654,6 +655,194 @@ that answers a text entry, a dialog answered with its first button).
 | `keymap` | `.macos`, `.windows` or `.linux` |
 | `services` | the table above |
 | `context` | a larger `breadth` for long lists |
+
+## The web platform
+
+`-Dplatform=web`, or `native` on `wasm32-freestanding`. A fabrum app runs in a
+browser page. The browser owns the page, the event loop and the clock. The
+app is one wasm module that owns the runtime. A small script,
+`src/app/platform/web/fabrum.js`, loads the module, runs the frames and
+forwards the input. The script is an ES module. It has no dependency and
+needs no bundler.
+
+This platform has no native controls yet, so `app.widgets` are drawn by
+fabrum. DOM controls come later: they will be elements next to the canvas
+layers (see the page layout below).
+
+### Build and run
+
+`zig build web` installs each web example into `zig-out/web/<name>/`:
+
+    zig-out/web/counter/index.html
+    zig-out/web/counter/fabrum.js
+    zig-out/web/counter/counter.wasm
+
+All URLs are relative, so the folder works under any path prefix. Serve it
+with any static server. The server needs no special headers. The module uses
+one thread and no `SharedArrayBuffer`. The build uses `ReleaseSmall` unless
+you pass another `-Doptimize`. The counter is about 210 KB.
+
+    zig build web
+    cd zig-out/web && python3 -m http.server 8000
+    # open http://localhost:8000/counter/
+
+The module has no `main`. The root file of a web program exports the app
+in a `comptime` block. `examples/counter_web.zig` does this for the same
+`Counter` component as `examples/counter.zig`:
+
+```zig
+const fabrum = @import("fabrum");
+const counter = @import("counter.zig");
+
+pub const std_options = fabrum.app.platform.web.std_options; // logs go to console
+pub const panic = fabrum.app.platform.web.panic; // a panic goes to console
+
+comptime {
+    fabrum.app.platform.web.exportApp(counter.Counter, .{ .step = 1 }, .{});
+}
+```
+
+The page starts the module with `start(url, options)`:
+
+```html
+<div id="app" style="position: fixed; inset: 0"></div>
+<script type="module">
+  import { start } from "./fabrum.js";
+  start("./counter.wasm", { element: document.getElementById("app") });
+</script>
+```
+
+`start` returns the `Fabrum` host object. The `element` is the host
+element. It takes the input, and the canvas layers are its children. The
+script gives it `position: relative` if it is not positioned, and it sets
+`touch-action: none`. Without an `element`, the script makes a full-window
+`<div>`.
+
+### What the page does
+
+- **Frames.** The script runs `fabrum_frame` from `requestAnimationFrame`
+  only when a frame is due. After each call into the module, it asks
+  `fabrum_next_frame`. If the answer is "idle", the script schedules
+  nothing: an idle page runs no frames. If the frame is in the future
+  (a caret blink, an `ui.after` timer), the script sets one timer.
+- **Drawing.** Each canvas layer is a `<canvas>` child of the host element
+  with CSS size 100%, and a backing store of `round(size * devicePixelRatio)`
+  pixels. Text is sharp at any ratio. A change of `devicePixelRatio` or of
+  the host size resizes the canvases and draws everything again.
+- **Pointer.** Pointer events (mouse, pen and touch) go to `Runtime.mouse`
+  in CSS pixels from the top left of the host. A press captures the pointer.
+  A touch that stays 500 ms without moving 10 pixels is a long press. The
+  runtime pans scroll containers under a finger, as on other touch
+  platforms. `Runtime.cursor()` sets the CSS `cursor` of the host.
+- **Wheel.** Line and page wheel units become CSS pixels. The script calls
+  `preventDefault` only when a scroll container absorbed the scroll. A wheel
+  with Control held is the browser's zoom, and it passes through.
+- **Keyboard.** The host element has `tabindex=0`. `keydown` and `keyup`
+  become `KeyEvent` values (`KeyboardEvent.key` and `code` map to `Key` and
+  `Physical`). A printable key without Control or Command carries its text.
+  The script calls `preventDefault` only when the app took the key. When the
+  host gets focus from the keyboard (Tab), focus moves to the first drawn
+  element. Tab and Shift-Tab then move between drawn elements. Drawn focus
+  wraps around, so the keyboard can leave the host only after the
+  runtime clears focus (for example with Escape). A better exit comes with
+  the accessibility work.
+- **Device.** `fabrum_start` takes flags: a coarse pointer (touch
+  capabilities, no hover), reduced motion, a dark color scheme (the theme
+  of drawn widgets) and an Apple device (macOS editing keys). The script
+  reads them once at start.
+
+Not done yet: input method composition (`isComposing` events are ignored),
+the clipboard, dialogs and file choosers (FW-006), tasks (FW-015) and
+images.
+
+### Page layout
+
+```
+<div id="app">          the host element: positioned, takes input, background = theme
+  <canvas layer 0>      drawn content; z-index = layer index
+  <canvas layer 1>      a second layer, when drawn content must cover a DOM control
+  ...                   DOM controls go between the layers, in Scene order
+</div>
+```
+
+Canvas layers are transparent. The host element has the color of
+`Theme.window_background`, which the module sets through `set_background`.
+
+### The module boundary
+
+All arguments are numbers. Strings go through the module memory. The memory
+can grow in any call, so the script keeps no view of it across calls.
+
+Imports, in the `fabrum` namespace:
+
+| Import | Signature | What it does |
+|---|---|---|
+| `now` | `() -> f64` | `performance.now()`, the time base of `requestAnimationFrame` |
+| `random` | `(ptr, len)` | fills bytes with `crypto.getRandomValues` |
+| `log` | `(level, ptr, len)` | writes a line to `console` (0 error, 1 warn, 2 info, 3 debug) |
+| `request_frame` | `()` | asks for a frame; the script schedules it after the current call |
+| `set_cursor` | `(kind)` | 0 default, 1 pointer, 2 text |
+| `set_background` | `(rgba)` | the color behind the canvas layers |
+| `measure_text` | `(text_ptr, text_len, font_ptr, font_len, letter_spacing, out_ptr)` | `measureText` on an offscreen context; writes two `f32` (width, height) |
+| `draw` | `(layer, ptr, len)` | draws a command buffer into a layer |
+
+Exports:
+
+| Export | Signature | What it does |
+|---|---|---|
+| `fabrum_start` | `(width, height, flags) -> u32` | makes the runtime; 0 is success |
+| `fabrum_resize` | `(width, height)` | a new viewport size, in CSS pixels |
+| `fabrum_invalidate` | `()` | draws everything in the next frame |
+| `fabrum_next_frame` | `() -> f64` | negative: idle. Zero: due now. Else the time it is due |
+| `fabrum_frame` | `(now_ms) -> u32` | runs a frame and draws; 1 if it drew |
+| `fabrum_frame_count` | `() -> u32` | frames run, for tests |
+| `fabrum_pointer` | `(x, y, buttons, modifiers, long_press) -> u32` | a pointer event; 1 if the app took it |
+| `fabrum_pointer_cancel` | `()` | the page lost the pointer |
+| `fabrum_wheel` | `(x, y, dx, dy, buttons, modifiers) -> u32` | a scroll by CSS pixels |
+| `fabrum_key` | `(phase, modifiers, key_len, code_len) -> u32` | a key; the names are in the scratch space |
+| `fabrum_text` | `(ptr, len) -> u32` | text committed without keys |
+| `fabrum_focus_move` | `(forward)` | moves drawn focus |
+| `fabrum_scratch` | `() -> ptr` | 256 bytes for short strings |
+| `fabrum_alloc`, `fabrum_free` | `(len)`, `(ptr, len)` | memory for longer strings |
+
+The `Fabrum` class in the script takes an `env` object (clock, canvas
+layers, timers) so a test can run a module without a DOM. `zig build
+test-web-node` does this with a fake page (see Tests).
+
+### What differs from other platforms
+
+- One thread. `Runtime.poster()` works from the thread that runs frames.
+  Posts from another thread are not possible.
+- Tasks (`Update.run`) do not run: the runtime's `std.Io` has no
+  concurrency, so a task cannot start and `run` returns an error
+  (`error.ConcurrencyUnavailable`). Web tasks are planned work (FW-015).
+- The runtime gets its `std.Io` from `app.platform.web.io`: a clock from
+  `performance.now()`, random bytes from `crypto.getRandomValues`, and
+  nothing else (it copies `std.Io.failing`). It does not use `std.Io.Threaded`,
+  which does not build for freestanding. A mutex that is not contended
+  works; the message queue uses one.
+- Logs go to `console` through `std_options.logFn`. The program's root file
+  must set `std_options` and `panic`, as in the example above.
+- There are no services yet (dialogs, menus, clipboard, choosers, quit).
+  The runtime falls back as in the service table above.
+- Text is measured by the browser, so the layout depends on the fonts of the
+  device. `Style.font_family == null` is `system-ui`. A family name is quoted,
+  and `sans-serif` follows it as the fallback.
+
+### Tests
+
+`zig build test` compiles the web examples and runs the encoder and key
+tests on the host. `zig build test-web-node` needs `node` (version 20 or
+later, no packages). It loads the counter module with a fake page and checks:
+
+- the first frame draws the whole layer, and the next ones draw damage only
+- the command buffer: header, commands, balanced clips
+- an idle page runs no frame and has no timer or animation frame scheduled
+- a frame in the future uses one timer and no animation frame
+- clicks, keys, resize and a change of pixel ratio
+- memory growth between calls
+
+Browser tests (Chromium, Firefox, WebKit) come with FW-006.
 
 ## Writing an external platform package
 
