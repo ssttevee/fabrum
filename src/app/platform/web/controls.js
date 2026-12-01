@@ -595,6 +595,14 @@ export class Controls {
     rec.control.content.style.height = `${h}px`;
   }
 
+  /** Scrolls a scroll view: the browser reports the new offset as a scroll event. */
+  scrollTo(handle, x, y) {
+    const el = this.records.get(handle)?.el;
+    if (!el || this.records.get(handle).kind !== "scroll_view") return;
+    el.scrollLeft = x;
+    el.scrollTop = y;
+  }
+
   /**
    * The natural size of a control: from a probe element of the same kind in
    * an offscreen container, with the same CSS. A negative limit is none.
@@ -621,8 +629,6 @@ export class Controls {
     }
     probe.apply(spec);
     const s = probe.el.style;
-    s.width = "auto";
-    s.height = "auto";
     s.maxWidth = maxWidth >= 0 ? `${maxWidth}px` : "";
     s.maxHeight = maxHeight >= 0 ? `${maxHeight}px` : "";
     const rect = probe.el.getBoundingClientRect();

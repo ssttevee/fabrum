@@ -20,7 +20,7 @@
 //     scratch, alloc, free
 //   - native controls (DOM elements, see controls.js): imports native_create,
 //     native_update, native_destroy, native_set_frame, native_set_content_size,
-//     native_measure, native_set_value, native_composing, native_can_focus,
+//     native_scroll_to, native_measure, native_set_value, native_composing, native_can_focus,
 //     native_focus, native_present, native_theme; exports native_event, layer_hits
 // Memory can grow in any call, so no view of it is kept across calls.
 
@@ -140,6 +140,7 @@ export class Fabrum {
       native_destroy: (handle) => c().destroy(handle),
       native_set_frame: (handle, x, y, w, h) => c().setFrame(handle, x, y, w, h),
       native_set_content_size: (handle, w, h) => c().setContentSize(handle, w, h),
+      native_scroll_to: (handle, x, y) => c().scrollTo(handle, x, y),
       native_measure: (handle, maxWidth, maxHeight, out) => {
         const [w, h] = c().measure(handle, maxWidth, maxHeight);
         const view = new DataView(this.memory.buffer);
@@ -238,7 +239,7 @@ export class Fabrum {
    * the layer's view in their coordinates. The damage regions are in the view.
    */
   draw(index, view, offsetX = 0, offsetY = 0) {
-    if (view.byteLength < 20 || view.getUint32(0, true) !== MAGIC || view.getUint32(4, true) !== VERSION) {
+    if (view.byteLength < 16 || view.getUint32(0, true) !== MAGIC || view.getUint32(4, true) !== VERSION) {
       this.env.log(0, "fabrum: a command buffer has a wrong header");
       return;
     }
@@ -704,6 +705,8 @@ export async function start(source, options = {}) {
   };
   const [width, height, dpr] = size();
   if (!fabrum.start(width, height, dpr, deviceFlags())) throw new Error("fabrum: the app failed to start; see the console");
+  // for tests and scripts that drive the page
+  host.fabrum = fabrum;
   attachInput(fabrum, host, size, () => focusingHost);
   watchSize(fabrum, host, size);
   return fabrum;

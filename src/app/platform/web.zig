@@ -93,6 +93,9 @@ const imports = struct {
     extern "fabrum" fn native_destroy(handle: u32) void;
     extern "fabrum" fn native_set_frame(handle: u32, x: f32, y: f32, w: f32, h: f32) void;
     extern "fabrum" fn native_set_content_size(handle: u32, w: f32, h: f32) void;
+    /// Scrolls a container: sets the offset of its scrolling element. The
+    /// element reports the new offset as a scroll event.
+    extern "fabrum" fn native_scroll_to(handle: u32, x: f32, y: f32) void;
     /// Writes the natural size as two `f32`. A negative limit means none.
     extern "fabrum" fn native_measure(handle: u32, max_width: f32, max_height: f32, out: *[2]f32) void;
     extern "fabrum" fn native_set_value(handle: u32, ptr: [*]const u8, len: u32) void;
@@ -235,6 +238,7 @@ pub const Backend = struct {
         .present = present,
         .theme = theme_,
         .reparent = reparent,
+        .scrollTo = scrollTo,
     };
 
     fn cast(ptr: *anyopaque) *Backend {
@@ -283,6 +287,10 @@ pub const Backend = struct {
     fn setContentSize(ptr: *anyopaque, handle: native.Handle, size: Vec2) void {
         cast(ptr).redraw_all = true;
         imports.native_set_content_size(raw(handle), size.x, size.y);
+    }
+
+    fn scrollTo(_: *anyopaque, handle: native.Handle, offset: Vec2) void {
+        imports.native_scroll_to(raw(handle), offset.x, offset.y);
     }
 
     fn measure(_: *anyopaque, handle: native.Handle, constraints: fabrum.layout.Constraints) Vec2 {
