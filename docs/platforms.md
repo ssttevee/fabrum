@@ -1030,7 +1030,8 @@ exe.root_module.addImport("fabrum-platform-inkview", platform);
 Toolkit platforms, and external packages with native widgets, implement
 `app.native.Backend`: `create`, `update`, `destroy`, `setFrame`,
 `setContentSize`, `measure`, `setValue`, `composing`, `canFocus`, `focus`,
-`present`, `theme` and the optional `reparent`. Each frame the runtime
+`present`, `theme` and the optional `reparent` and `scrollTo` (the runtime
+moves the offset of a virtual list with it, after `setContentSize`). Each frame the runtime
 reconciles the declared elements (`native.Spec` plus a `native.Value`)
 against the native objects it made, keyed by 64-bit element ID, and hands
 the backend a `native.Scene`: canvas layers interleaved with native views

@@ -278,6 +278,8 @@ pub const Scroll = runtime.Scroll;
 pub const ScrollInfo = runtime.ScrollInfo;
 pub const ScrollTarget = runtime.ScrollTarget;
 pub const ScrollOptions = runtime.ScrollOptions;
+pub const ListInfo = @import("app/list.zig").Info;
+pub const ListAlign = @import("app/list.zig").Align;
 pub const Refresh = runtime.Refresh;
 
 /// What the platform can do: pointer, hover, animation, color, keyboard.
@@ -302,6 +304,7 @@ test {
     if (platform.kind == .web) _ = platform.web;
     _ = @import("app/platform/web/keys.zig");
     _ = @import("app/hybrid_test.zig");
+    _ = @import("app/list_test.zig");
     _ = @import("app/host_test.zig");
     _ = @import("app/input_test.zig");
     _ = @import("app/rich_text_test.zig");

@@ -524,6 +524,11 @@ pub const Backend = struct {
         /// coordinates. A backend that can't move views leaves this null,
         /// and the reconciler replaces the element instead.
         reparent: ?*const fn (ptr: *anyopaque, handle: Handle, parent: ?Handle) void = null,
+        /// Scrolls a container so that `offset` of its content is at its
+        /// top left, as far as it goes, after `setContentSize`. The
+        /// runtime moves a list's offset this way. A backend that leaves
+        /// it null can not show a list that moves its own offset.
+        scrollTo: ?*const fn (ptr: *anyopaque, handle: Handle, offset: Vec2) void = null,
     };
 
     pub fn create(self: Backend, id: Id, spec: *const Spec, value: *const Value, parent: ?Handle) Error!Handle {
@@ -537,6 +542,9 @@ pub const Backend = struct {
     }
     pub fn setFrame(self: Backend, handle: Handle, frame: Rect) void {
         self.vtable.setFrame(self.ptr, handle, frame);
+    }
+    pub fn scrollTo(self: Backend, handle: Handle, offset: Vec2) void {
+        if (self.vtable.scrollTo) |f| f(self.ptr, handle, offset);
     }
     pub fn setContentSize(self: Backend, handle: Handle, size: Vec2) void {
         self.vtable.setContentSize(self.ptr, handle, size);

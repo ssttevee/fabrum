@@ -12,6 +12,7 @@ const erase = component.erase;
 const context = @import("context.zig");
 const Provided = context.Provided;
 const runtime = @import("runtime.zig");
+const list_api = @import("list.zig");
 const Core = runtime.Core;
 const Instance = runtime.Instance;
 const Storage = runtime.Storage;
@@ -366,6 +367,16 @@ pub fn Update(comptime C: type) type {
         /// runtime's pans are.
         pub fn scrollTo(self: *const Self, key: anytype, target: runtime.ScrollTarget, options: runtime.ScrollOptions) void {
             self.core.scrollTo(self.element(key).id, target, options);
+        }
+
+        /// Scrolls the virtual list `key` (`app.widgets.list`) so that row
+        /// `index` is at `place` in its view. The list lays the row out
+        /// and then puts it there with its measured height, so the result
+        /// is exact even for rows that were estimates. A list with a
+        /// stick to bottom option stays stuck if the row puts the view at
+        /// the end. Does nothing if the last frame did not show the list.
+        pub fn scrollToIndex(self: *const Self, key: anytype, index: usize, place: list_api.Align) void {
+            list_api.scrollToIndex(self.core, self.element(key).id, index, place);
         }
 
         /// Scrolls whatever scroll containers are around the element with

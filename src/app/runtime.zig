@@ -48,6 +48,7 @@ const text_editor = @import("text_editor.zig");
 const TextInput = text_editor.TextInput;
 const TextGeometry = text_editor.TextGeometry;
 const Reconciler = @import("reconciler.zig").Reconciler;
+const list_api = @import("list.zig");
 const FocusEntry = Reconciler.FocusEntry;
 const makeBorrowed = @import("message.zig").makeBorrowed;
 
@@ -475,6 +476,13 @@ pub fn Runtime(comptime config: Config) type {
             return state.info();
         }
 
+        /// What the last frame showed of the virtual list whose scroll
+        /// view has layout ID `id`, or null.
+        pub fn listInfo(self: *const Self, id: layout.Unit.Id) ?list_api.Info {
+            const state = self.core.lists.getPtr(id.id) orelse return null;
+            return state.info();
+        }
+
         /// The last frame's canvas layers and native views, for the
         /// platform to show. Valid until the next frame starts.
         pub fn scene(self: *const Self) *const native.Scene {
@@ -800,6 +808,12 @@ pub const Core = struct {
     scroll_frames: std.ArrayList(ScrollFrame) = .empty,
     /// The scroll containers open while views run, innermost last.
     scroll_open: std.ArrayList(ScrollFrame) = .empty,
+    /// Virtual lists (`app.widgets.list`), by the element ID of their
+    /// scroll view, kept while declared; the lists and rows declared this
+    /// frame.
+    lists: std.AutoHashMapUnmanaged(u64, list_api.State) = .empty,
+    list_frames: std.ArrayList(list_api.Frame) = .empty,
+    list_rows: std.ArrayList(list_api.RowRef) = .empty,
     /// This frame's scrollbar thumbs, by their element ID, to the
     /// container each scrolls.
     thumbs: std.AutoHashMapUnmanaged(u64, Thumb) = .empty,
@@ -907,6 +921,11 @@ pub const Core = struct {
         self.scrolls.deinit(self.gpa);
         self.scroll_frames.deinit(self.gpa);
         self.scroll_open.deinit(self.gpa);
+        var lists = self.lists.valueIterator();
+        while (lists.next()) |state| state.deinit(self.gpa);
+        self.lists.deinit(self.gpa);
+        self.list_frames.deinit(self.gpa);
+        self.list_rows.deinit(self.gpa);
         self.thumbs.deinit(self.gpa);
         self.timers.deinit(self.gpa);
         self.text_geometries.deinit(self.gpa);
@@ -988,6 +1007,8 @@ pub const Core = struct {
         self.native_parents.clearRetainingCapacity();
         self.scroll_frames.clearRetainingCapacity();
         self.scroll_open.clearRetainingCapacity();
+        self.list_frames.clearRetainingCapacity();
+        self.list_rows.clearRetainingCapacity();
         self.thumbs.clearRetainingCapacity();
         self.text_geometries.clearRetainingCapacity();
         self.close_guard = null;
@@ -997,6 +1018,8 @@ pub const Core = struct {
         {
             var scrolls = self.scrolls.valueIterator();
             while (scrolls.next()) |state| state.seen = false;
+            var lists = self.lists.valueIterator();
+            while (lists.next()) |state| state.seen = false;
             var timers = self.timers.valueIterator();
             while (timers.next()) |timer| timer.seen = false;
         }
@@ -1027,9 +1050,12 @@ pub const Core = struct {
         try self.context.computeLayout();
         if (comptime phase_timings_enabled) self.timings.lap(self.io, .layout, &phase_started);
         self.laid_out = true;
+        // lists measure their rows and move to their anchors
+        const uncovered = try list_api.settle(self);
         // content can shrink under a scrolled view: clamp, and show the
         // clamped position next frame
-        const clamped = self.clampScrolls();
+        const clamped = self.clampScrolls() or uncovered;
+        list_api.finish(self);
 
         if (comptime phase_timings_enabled) self.timings.lap(self.io, .scroll, &phase_started);
         var commands: std.ArrayList(layout.RenderCommand) = .empty;
@@ -1058,6 +1084,7 @@ pub const Core = struct {
         try self.sweep();
         try self.tasks.finish(self);
         try self.sweepScrolls();
+        try list_api.sweep(self);
         try self.sweepTimers();
         self.dirty = refocus or clamped;
         if (comptime phase_timings_enabled) self.timings.lap(self.io, .cleanup, &phase_started);
