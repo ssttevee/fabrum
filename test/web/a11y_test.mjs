@@ -69,6 +69,7 @@ function batch({ focused = 0n, removed = [], nodes = [] }) {
     bit(6, n.disabled);
     bit(8, n.focusable);
     bit(10, n.native != null);
+    if (n.domText) bit(14, true);
     if (n.index != null) bit(11, true);
     if (n.count != null) bit(12, true);
     w.u32(flags);
@@ -247,6 +248,24 @@ test("a unit that the page shows as DOM has no mirror element, nor do its childr
   assert.equal(t.mirror.element(3n), null);
   assert.ok(t.mirror.element(4n));
   assert.equal(t.mirror.element(1n).children.length, 1);
+});
+
+test("the mirror does not take focus from an element outside the host", () => {
+  const t = mirrorOnly();
+  const menu = t.doc.createElement("button");
+  t.doc.body.append(menu);
+  t.mirror.apply(batch({ nodes: [{ id: 1n, role: "button", label: "A", focusable: true, actions: 3 }] }));
+  menu.focus();
+  t.mirror.apply(batch({ focused: 1n, nodes: [] }));
+  assert.equal(t.doc.activeElement, menu);
+});
+
+test("a node marked dom_text has no mirror element: the page shows the text", () => {
+  const t = mirrorOnly();
+  t.mirror.apply(batch({ nodes: [{ id: 1n, role: "native", domText: true, native: 9n }, { id: 2n, prev: 1n, role: "text", label: "drawn" }] }));
+  assert.equal(t.mirror.element(1n), null);
+  assert.ok(t.mirror.element(2n));
+  assert.equal(t.mirror.root.children.length, 1);
 });
 
 test("exitFocus gives the keyboard to the page around the host", () => {

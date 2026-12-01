@@ -175,6 +175,24 @@ selected for the drawing. Selection of text uses these. The view is valid
 until the next frame is built, so read what you need before you call
 `frame` again.
 
+### Grid
+
+`ui.grid(key, options, view)` appends a screen of cells, as a terminal
+draws (see [layout.md](layout.md#grid)). It is a container with the key that
+grows to fill its parent, with the default background of the grid, and it
+takes focus on a press. The options are:
+
+| Option | Meaning |
+|---|---|
+| `style` | `layout.grid.Options`: font, size, default colors, cursor color. `focused` is set by the runtime. |
+| `on_key` | `Handler(KeyEvent)`: every key, in raw key mode. |
+| `on_text` | `Handler(TextInput)`: text from an input method. |
+| `on_resize` | `Handler(layout.grid.Size)`: the columns and rows that fit, on the first frame and when they change. |
+| `on_focus`, `on_pointer`, `cursor`, `sizing` | As for a container. |
+
+The runtime keeps the laid out rows of each grid by its key. It frees them
+when a frame does not declare the grid.
+
 ### Selecting text
 
 The user can select drawn text and rich text across blocks and across the
@@ -207,6 +225,29 @@ try widgets.list(ui, "messages", .{
   inside that row only.
 - On a touch screen (`Capabilities.pointer == .touch`) a drag scrolls. The
   runtime does not select by touch.
+
+**On the web** the browser owns the selection. A scope is not drawn there.
+The text units of a scope are DOM text (`<div>` paragraphs), and the browser
+selects, highlights and copies them. This gives touch selection handles,
+find in page and screen reader access. The rest of this section describes
+the other platforms. These parts are different on the web:
+
+- Copy works as `copy_text` says. A copy that covers a whole paragraph gives
+  its `copy_text`. A copy of a part gives that part of the shown text.
+  Paragraphs are joined with a newline.
+- `Runtime.selectedText`, `selectAllText` and the keys above do nothing on the
+  web. The browser has its own keys (Command or Control and A selects the
+  whole page, not one scope).
+- A drag can leave the scope and select text in another scope. The browser
+  decides.
+- A virtual list keeps only the rows near the view in the DOM. A selection
+  that spans more rows than that loses the rows in the middle when the
+  user scrolls. The list's `copy_text` function is not used.
+- Text with `overflow` other than `.visible`, and text in an element that
+  takes clicks, drags or focus, stays drawn and is not selectable, as on
+  the other platforms.
+
+See [the web platform](platforms.md#text-on-the-web).
 
 **Pointer.** A press on a unit starts a selection. A drag extends it, past
 the drag threshold. A double click selects the word (UAX #29, see
@@ -752,6 +793,14 @@ The last enabled default in the active modal scope wins (or in the window
 when there is no modal). A focused button or multiline text input consumes
 Return before this fallback. Disabled defaults do not respond.
 
+**Raw keys.** `Focus.raw = true` makes `on_key` take every key before
+anything else, whatever `keys` says: Tab, Escape, keys with Control or
+Command held, modifier keys and unknown keys, and also the releases. The
+keymap, the shortcuts, the ancestors and the runtime's own keys do not see
+them. `KeyEvent.text` is only a hint: it is not also committed to `on_text`,
+which gets only the text of an input method. `Ui.grid` sets it. Use it for a
+terminal, or any element that must see all keys.
+
 **Shortcuts.** `try ui.shortcut(.{ .key = .{ .char = 's' }, .shortcut = true },
 on.bind(.save))` declares one for the frame; `shortcut` means the platform's
 modifier (Command on macOS, Control elsewhere, from the `Keymap`). A
@@ -824,6 +873,10 @@ as the same messages that a click or a key gives.
 In tests, `Harness` has the tree on. Use `h.findRole(.button, "Save")`,
 `h.expectRole`, `h.findLabel`, `h.a11yTree()` and `h.a11yDiff()`, and
 `h.a11yAction(node, .press, null)` to do what assistive technology does.
+
+A grid (`ui.grid`) is a focusable `text_input` node with its `label` option. Its
+cells are not text nodes. Text that the web platform shows as DOM text is read by the
+browser, so the tree has only a `native` placeholder, marked `dom_text`, for it.
 
 Tab at the end of the Tab order leaves the app on the web, to the page around it
 (`Runtime.focusWraps`). The Tab order is the order of the focusable elements.

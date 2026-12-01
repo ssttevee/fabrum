@@ -67,6 +67,8 @@ const Layer = struct {
     paint_width: usize = 0,
     paint_height: usize = 0,
     presented: bool = false,
+    /// A test injected a failure. Log the failure at debug level, not as an error.
+    injected_failure: bool = false,
     active: bool = false,
     retry_count: u8 = 0,
     retry_attempts: usize = 0,
@@ -564,7 +566,10 @@ fn layerProc(hwnd: c.HWND, msg: c.UINT, wp: c.WPARAM, lp: c.LPARAM) callconv(.wi
                     if (fabrum_d2d_target_begin(target)) {
                         self.host.draw_layer(self.host.ctx, l.index, @ptrCast(target), @as(f64, @floatFromInt(r.right)) / dpi(hwnd), @as(f64, @floatFromInt(r.bottom)) / dpi(hwnd));
                         l.presented = if (self.options.transparent != 0) fabrum_d2d_target_end_offscreen(target) else fabrum_d2d_target_end(target);
-                        if (!l.presented) std.log.err("win32: canvas presentation failed (Win32 error {d})", .{c.GetLastError()}) else {
+                        if (!l.presented) {
+                            if (l.injected_failure) std.log.debug("win32: canvas presentation failed on purpose (Win32 error {d})", .{c.GetLastError()}) else std.log.err("win32: canvas presentation failed (Win32 error {d})", .{c.GetLastError()});
+                        } else {
+                            l.injected_failure = false;
                             l.presentations += 1;
                             l.paint_width = @intCast(r.right);
                             l.paint_height = @intCast(r.bottom);
@@ -572,7 +577,7 @@ fn layerProc(hwnd: c.HWND, msg: c.UINT, wp: c.WPARAM, lp: c.LPARAM) callconv(.wi
                             // A healthy layer DIB stays presented offscreen.
                             if (self.options.transparent != 0) _ = composeWindow(self);
                         }
-                    } else std.log.err("win32: canvas begin failed", .{});
+                    } else if (l.injected_failure) std.log.debug("win32: canvas begin failed on purpose", .{}) else std.log.err("win32: canvas begin failed", .{});
                 } else std.log.err("win32: canvas target creation failed", .{});
             }
             return 0;
@@ -2355,13 +2360,18 @@ pub fn injectCanvasDeviceLoss(p: *anyopaque, index: usize) void {
     const self = w(p);
     if (index >= self.layers.items.len) return;
     const l = self.layers.items[index];
-    fabrum_d2d_test_fail_end(l.target orelse return, true);
+    const target = l.target orelse return;
+    l.injected_failure = true;
+    fabrum_d2d_test_fail_end(target, true);
     schedulePaint(l);
 }
 pub fn failCanvasCreates(p: *anyopaque, index: usize, count: u32) void {
     const self = w(p);
     if (index >= self.layers.items.len) return;
-    fabrum_d2d_test_fail_creates(self.layers.items[index].target orelse return, count);
+    const l = self.layers.items[index];
+    const target = l.target orelse return;
+    if (count > 0) l.injected_failure = true;
+    fabrum_d2d_test_fail_creates(target, count);
 }
 fn replaceString(target: *[]const u8, value: []const u8) void {
     const owned = a.dupe(u8, value) catch @panic("out of memory");

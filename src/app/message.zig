@@ -490,6 +490,16 @@ pub fn Update(comptime C: type) type {
             try open(s.ptr, &request, .{ .poster = self.poster(), .handler = on_choose });
         }
 
+        /// Shows the platform's chooser for one file and reads it: `on_choose`
+        /// gets the file's name and bytes later, or null if the user
+        /// cancelled; the message borrows both. For hosts without paths
+        /// (the web). Other hosts return `error.Unsupported`: use `openFile`.
+        pub fn openFileData(self: *const Self, request: app_platform.FileRequest, on_choose: Handler(?app_platform.File)) app_platform.Services.Error!void {
+            const s = self.core.services orelse return error.Unsupported;
+            const open = s.vtable.openFileData orelse return error.Unsupported;
+            try open(s.ptr, &request, .{ .poster = self.poster(), .handler = on_choose });
+        }
+
         /// Shows the platform's chooser for one directory. `on_choose` gets
         /// its path later, or null if the user cancelled; the message
         /// borrows the path.
@@ -583,6 +593,30 @@ pub fn postText(poster: Poster, handler: anytype, text: ?[]const u8) Allocator.E
         ?[]const u8 => makeBorrowed(handler, gpa, copy),
         else => @compileError("postText: the handler takes " ++ @typeName(H.Payload) ++ ", not text"),
     }) catch |err| {
+        if (copy) |c| gpa.free(c);
+        return err;
+    };
+    // the message has it from here, and frees it even if it can't be queued
+    message.text = copy;
+    try poster.core.enqueue(message);
+    if (poster.core.platform) |platform| platform.requestFrame();
+}
+
+/// Posts a copy of `file` (or null) to a handler of `?File`. The name and
+/// the bytes live in one allocation that the message borrows and the
+/// runtime frees once `update` has run, as with `postText`.
+pub fn postFile(poster: Poster, handler: Handler(?app_platform.File), file: ?app_platform.File) Allocator.Error!void {
+    const gpa = poster.core.gpa;
+    var copy: ?[]u8 = null;
+    var payload: ?app_platform.File = null;
+    if (file) |f| {
+        const block = try gpa.alloc(u8, f.name.len + f.bytes.len);
+        @memcpy(block[0..f.name.len], f.name);
+        @memcpy(block[f.name.len..], f.bytes);
+        copy = block;
+        payload = .{ .name = block[0..f.name.len], .bytes = block[f.name.len..] };
+    }
+    var message = makeBorrowed(handler, gpa, payload) catch |err| {
         if (copy) |c| gpa.free(c);
         return err;
     };

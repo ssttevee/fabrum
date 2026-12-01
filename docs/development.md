@@ -19,9 +19,25 @@ is AppKit, on Linux it is GTK 4 and on Windows it is Win32.
 | `zig build build-win32-<name>` | Compile one Win32 regression test | no |
 | `zig build test-win32-<name>` | Run one Win32 regression test | yes |
 | `zig build test -Dcoverage` | Unit tests under `kcov` | no |
+| `zig build web` | Build the web examples into `zig-out/web` (with the PWA files) | no |
+| `zig build test-web-node` | Run the web modules in Node, on a fake page | no |
+| `zig build test-web` | Run the web examples in Chromium, Firefox and WebKit | no (headless browsers) |
+| `zig build test-web-setup` | Install Playwright and its browsers into `.tools/web-test` | no |
 
 Use `zig build -h` to list all steps. A "requires a desktop" step opens real
 windows. Do not run it over SSH or in a locked session.
+
+## The web tests
+
+`zig build test-web-node` needs `node`. `zig build test-web` also needs
+`npm`. The first `test-web` run downloads Playwright and the three browsers
+(about 1 GB) into `.tools/web-test`, which git ignores. Later runs reuse them.
+Use `FABRUM_WEB_ENGINES=chromium zig build test-web` to run one engine. On
+Linux, run `node test/web/setup.mjs --with-deps` once to install the system
+libraries of the browsers (it needs `sudo`). To change the Playwright version,
+edit `test/web/package.json`, run `npm install --package-lock-only` in
+`test/web`, and commit the lock file. The tests and the checks of each engine
+are in [the web platform](platforms.md#tests).
 
 ## The Linux container
 
@@ -113,13 +129,44 @@ SHA-256. The jobs cache the compiler, and the Zig build cache.
 |---|---|---|
 | `linux` | `ubuntu-24.04` | `zig build`, `zig build test`, then `test-windows` and `test-overlays` with GTK under Xvfb |
 | `linux-input` | `ubuntu-24.04` | `tools/linux/validate.sh --local --backend x11`: real input, ibus, HiDPI and AT-SPI under Xvfb |
+| `web` | `ubuntu-24.04` | `zig build web`, `test-web-node`, and `test-web` in Chromium, Firefox and WebKit (Playwright, with its system libraries) |
 | `macos` | `macos-latest` | `zig build`, `zig build test` |
-| `windows` | `windows-latest` | `zig build`, `zig build test`, the Win32 checks without a desktop, and compile of all `build-win32-*` tests |
-| `windows-desktop` | `windows-latest` | `test-windows`, `test-overlays` and the `test-win32-*` tests that need a desktop |
+| `windows` | `windows-latest` | `zig build`, `zig build test`, the Win32 checks without a desktop, compile of all `build-win32-*` tests, and the desktop tests that are listed below |
+| `windows-desktop` | `windows-latest` | `test-windows` (all native window tests) and `test-win32-services` |
 
 The `linux-input` and `windows-desktop` jobs have `continue-on-error`, so a failure does not fail
 the run. Hosted Windows runners have a desktop session, but focus and timing
 tests can be flaky there. When a step passes on many runs, move it into the
 `windows` job.
 
-To check the workflow before you push, run `actionlint` on it.
+The workflow `.github/workflows/pages.yml` runs on each push to `trunk`. It builds
+`zig build web -Doptimize=ReleaseSmall` and deploys `zig-out/web` to GitHub Pages
+(see [the web platform](platforms.md#github-pages)).
+
+### Windows desktop tests
+
+The `windows` job runs these steps one by one, so each log is separate:
+
+- `test-single-window`
+- `test-win32-text`
+- `test-win32-rendering`
+- `test-win32-capture`
+- `test-win32-scrolling`
+- `test-win32-drawn-scroll`
+- `test-overlays`
+- `test-win32-theme`
+- `test-win32-metrics`
+- `test-win32-controls`
+- `test-win32-widgets`
+
+The `windows-desktop` job runs `test-windows` and `test-win32-services`. Both stay there until they pass on
+three runs in a row.
+
+The real COM file dialog case (`native_file_select` in `test-win32-services`) needs a real
+desktop. The test skips it when the environment variable `CI` is set, and it prints the reason. Set
+`FABRUM_WIN32_REAL_FILE_DIALOG` to run it on a runner. On failure, the test prints the received path and the expected path.
+
+The rendering test injects device loss on purpose. The layer logs the expected canvas failures at debug
+level. A failure that no test injected still logs at error level.
+
+To check the workflows before you push, run `actionlint` on them.

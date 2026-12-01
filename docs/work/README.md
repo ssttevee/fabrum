@@ -11,13 +11,13 @@ Status values: Planned, In progress, Review, Merged, Blocked.
 | [FW-003](FW-003-web-core.md) | Web platform core | none | Merged |
 | [FW-004](FW-004-rich-text-layout.md) | Rich text layout | none | Merged |
 | [FW-005](FW-005-web-dom-controls.md) | Web DOM controls | FW-003 | Merged |
-| [FW-006](FW-006-web-services-pwa.md) | Web services, PWA and browser tests | FW-003 | In progress |
+| [FW-006](FW-006-web-services-pwa.md) | Web services, PWA and browser tests | FW-003 | Merged |
 | [FW-007](FW-007-virtual-list.md) | Virtual list | FW-002 | Merged |
 | [FW-008](FW-008-gtk-linux-validation.md) | GTK 4 validated on Linux | FW-001 | Merged |
 | [FW-009](FW-009-text-selection.md) | Selection and copy across text | FW-004, FW-007 | Merged |
-| [FW-010](FW-010-grid-content.md) | Grid content for terminals | FW-003 | In progress |
+| [FW-010](FW-010-grid-content.md) | Grid content for terminals | FW-003 | Merged |
 | [FW-011](FW-011-win32-parity.md) | Win32 beyond initial | FW-001 | Merged |
-| [FW-012](FW-012-web-rich-text.md) | Rich text and selection on the web | FW-004, FW-005 | In progress |
+| [FW-012](FW-012-web-rich-text.md) | Rich text and selection on the web | FW-004, FW-005 | Merged |
 | [FW-013](FW-013-touch-text-entry.md) | Inline text entry on touch devices | FW-005, FW-006 | Planned |
 | [FW-014](FW-014-a11y-core-web-appkit.md) | Accessibility of drawn content: core, web and AppKit | FW-004, FW-005 | In progress |
 | [FW-015](FW-015-web-tasks-interop.md) | Web tasks and app JS imports | FW-003 | Planned |
@@ -25,5 +25,5 @@ Status values: Planned, In progress, Review, Merged, Blocked.
 | [FW-017](FW-017-release-0-1.md) | Release 0.1 | all other items | Planned |
 | [FW-018](FW-018-rich-text-cache.md) | Rich text layout cache | FW-004, FW-007 | Planned |
 | [FW-019](FW-019-host-timed-frames.md) | Timed frames on AppKit and GTK | none | Merged |
-| [FW-020](FW-020-windows-ci-tests.md) | Windows desktop tests in CI | FW-011 | Planned |
+| [FW-020](FW-020-windows-ci-tests.md) | Windows desktop tests in CI | FW-011 | Merged |
 | [FW-021](FW-021-appkit-drawn-text-input.md) | Keys and IME for drawn content on AppKit | none | Merged |

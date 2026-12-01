@@ -332,6 +332,72 @@ after a frame. Points are relative to the box:
 the same queries take window points. The runtime gives one:
 see [app.md](app.md#rich-text).
 
+### Grid
+
+`layout.grid.Content(TextContext)` draws a screen of cells in one monospace
+font, as a terminal does. The app keeps its own cell memory and gives a
+`grid.View` on it. The grid copies nothing between frames.
+
+```zig
+const Screen = struct {
+    // the app's cells, in its own format
+    pub fn fillRow(self: *const Screen, row: u32, out: []grid.Cell) void { ... }
+    // optional: a hash that changes when anything in the row changes
+    pub fn rowFingerprint(self: *const Screen, row: u32) u64 { ... }
+};
+const view: grid.View = .init(Screen, &screen, rows, cols, .{ .row = 3, .col = 7 });
+```
+
+A `grid.Cell` has these fields:
+
+| Field | Meaning |
+|---|---|
+| `codepoint` | The first codepoint of the grapheme. 0 or a space is an empty cell. |
+| `extra` | The codepoints that follow in the same cluster (combining marks, ZWJ). It borrows the app's memory. |
+| `fg`, `bg` | A `CellColor`: `.default` (the theme in `grid.Options`) or `.fromRgb(r, g, b)`. The app resolves its own palette. |
+| `underline_color` | The color of the underline. Default is the foreground. |
+| `flags` | `bold`, `italic`, `faint`, `inverse`, `invisible`, `strikethrough`, `underline` (`none`, `single`, `double`, `curly`, `dotted`, `dashed`), `wide` and `spacer`. |
+
+A wide cell (`wide`) spans two columns. The next cell must be a `spacer`.
+The spacer draws only its background. A `Cursor` has a position, a `shape`
+(`block`, `bar`, `underline`) and `visible`. A block cursor is a hollow box
+when `Options.focused` is false. The app makes the cursor blink: it changes
+`visible`.
+
+**Commands.** The grid makes one `rich_text` render command for each row.
+Its box is the row of cells. Damage compares the commands, so a row that did
+not change is not drawn again. Every renderer already draws `rich_text`, so a
+renderer needs no code for a grid.
+
+**Rows.** `fill_row` writes the cells of one row. The grid keeps the laid
+out rows in a `grid.Cache`, one for each grid, which `Ui.grid` owns. A row
+is laid out again only when its fingerprint changes, or when the font, the
+colors, the box or the cursor change. The fingerprint is the app's
+`row_fingerprint` if it gives one, and the hash of the row's cells
+otherwise. With `row_fingerprint`, the grid does not read a row that did not
+change. The fingerprint must change when any cell of the row changes: a
+wrong one leaves a stale row on the screen.
+
+**Placement.** Each ASCII run of one style is one text fragment, since a
+monospace font gives every glyph the same advance. Every other cell is its
+own fragment at the x of its cell. A fallback font with another advance
+cannot shift the rest of the row. Spaces are not drawn. Block elements
+(U+2580 to U+259F) and the straight light and heavy box-drawing characters
+(U+2500 to U+251B) are drawn as rectangles that overlap by half a point, so
+that they join at the edge of a cell. The others (dashed, double, rounded
+lines) use the font.
+
+**Metrics.** `grid.cellMetrics(context, options)` gives the `CellMetrics` of
+the font: the width of a cell, the height and the ascent. It measures ten
+`M` characters with `measureText` and takes `fontAscent` if the text context
+has it. A text context can have its own `cellSize(style) !CellMetrics`, which
+is used first. `CellMetrics.fit(size)` gives the columns and rows that fit a
+box.
+
+The text context needs no other code to draw a grid. Faint, inverse and the
+cursor are resolved in the layout, so a renderer sees only fills and
+fragments.
+
 ## Floating
 
 A floating unit is taken out of its parent's flow: it doesn't affect the

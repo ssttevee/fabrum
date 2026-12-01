@@ -3,7 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0066d6">
 <title>Long list</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; }
   #app { position: fixed; inset: 0; }
@@ -13,7 +17,9 @@
 <div id="app"></div>
 <script type="module">
   import { start } from "./fabrum.js";
+  import { registerServiceWorker } from "./pwa.js";
   start("./long_list.wasm", { element: document.getElementById("app") });
+  registerServiceWorker();
 </script>
 </body>
 </html>

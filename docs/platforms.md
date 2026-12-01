@@ -1020,19 +1020,27 @@ Every entry is optional; the runtime falls back where it reasonably can:
 | `menu` | `MenuRequest` (`items`, `at`, `anchor`) | `IndexReply` (the `MenuItem.id`, or null) | a drawn menu |
 | `editText` | `TextRequest` (`title`, `initial`, `flags`: url, numeric, password, email, multiline; `max_len`) | `Reply` (the text, or null) | `error.Unsupported`; drawn fields take keys themselves |
 | `openFile`, `openDirectory` | `FileRequest` (`message`, `extensions`) | `Reply` (the path, or null) | `error.Unsupported` |
+| `openFileData` | `FileRequest` | `FileReply` (a `File` with `name` and `bytes`, or null) | `error.Unsupported` |
 | `writeClipboard`, `readClipboard` | text; `Reply` | | a clipboard private to the program |
 | `quit`, `close`, `cancelClose` | | | `error.Unsupported` |
 
 `Services.Error` is `error{Unsupported, OutOfMemory, ServiceFailed}`.
 `confirm` rejects zero or more than three buttons with `error.ServiceFailed`.
 Directory choosers use `FileRequest.message` and ignore its `extensions`.
+`openFileData` is for hosts that give no path (the web): the reply has the file
+name, without a directory, and all of its bytes. AppKit, GTK and Win32 do not
+provide it yet. Their apps use `openFile` and read the path. An app that runs
+on the web too calls `openFileData` and falls back to `openFile` on
+`error.Unsupported`. A later change can let the native hosts read the file for
+`openFileData`.
 GTK ignores dialog `kind`; AppKit uses it for the alert style. Hosts must
 copy request data they retain after the service call returns.
 
 Replies are thread-safe and may be sent later, from any thread:
 `reply.send(text)` copies the text and posts it as a message that borrows
 the copy, which is freed after delivery or discard. `IndexReply.send(index)`
-posts an index or null. Replies require a live runtime, and cross-thread
+posts an index or null. `FileReply.send(file)` copies the name and the bytes
+into one block that the message borrows in the same way. Replies require a live runtime, and cross-thread
 posting requires its allocator to support concurrent use. A host that can't
 do something leaves the entry null. The Kitchen's `EinkServices` in `src/none.zig` is a minimal one (a keyboard
 that answers a text entry, a dialog answered with its first button).
@@ -1071,15 +1079,17 @@ widgets instead (`controls: false`).
     zig-out/web/counter/index.html
     zig-out/web/counter/fabrum.js
     zig-out/web/counter/controls.js
+    zig-out/web/counter/text.js
     zig-out/web/counter/counter.wasm
 
 All URLs are relative, so the folder works under any path prefix. Serve it
 with any static server. The server needs no special headers. The module uses
 one thread and no `SharedArrayBuffer`. The build uses `ReleaseSmall` unless
 you pass another `-Doptimize`. The counter is about 240 KB (85 KB with gzip).
-There are three examples: `counter`, `form` (one of every control, and a
-drawn dialog over them) and `long_list` (a virtual list of 10,000 rows in a
-scrolling `<div>`).
+There are four examples: `counter`, `form` (one of every control, and a
+drawn dialog over them), `long_list` (a virtual list of 10,000 rows in a
+scrolling `<div>`) and `transcript` (a selectable chat transcript of rich
+text, see "Text on the web").
 
     zig build web
     cd zig-out/web && python3 -m http.server 8000
@@ -1154,8 +1164,7 @@ script gives it `position: relative` if it is not positioned, and it sets
 
 Letter spacing needs the canvas `letterSpacing` property (not all browsers have it). Without it, the script places each character, which loses kerning and shaping.
 
-Not done yet: the clipboard, dialogs and file choosers (FW-006), tasks
-(FW-015) and images.
+Not done yet: tasks (FW-015) and images.
 
 ### DOM controls
 
@@ -1177,6 +1186,7 @@ of a spec, a value and a scene is in `src/app/platform/web/wire.zig`.
 | `progress` | `<progress max=1>`; without a value, it shows activity |
 | `spinner` | a `<div role=progressbar>` with a CSS animation |
 | `label` | `<div>`; wraps or is cut by `wrap`; `selectable` allows selection |
+| `rich_text` | `<div>` with `<span>` runs and `<a>` links (see "Text on the web") |
 | `scroll_view` | a scrolling `<div>` with a content `<div>`, which has its children and canvas layers |
 | `menu_item`, `alert`, catalogue | no element yet (FW-006 makes menus and alerts) |
 
@@ -1231,6 +1241,75 @@ of a spec, a value and a scene is in `src/app/platform/web/wire.zig`.
   with no control in the chain cannot leave the app by Tab (FW-014 sets the
   policy). The first measure runs before web fonts load.
 
+### Text on the web
+
+On the web, rich text is DOM text. `ui.richText`, and `ui.text` and `ui.print`
+inside a selection scope (`selectable = true`), become `Spec.rich_text`
+elements. The browser lays them out and draws them. The backend says so with
+`Backend.VTable.dom_text`. On other platforms fabrum draws this text.
+`controls: false` also draws it, because it makes no DOM controls.
+
+This gives the browser's selection, its touch selection handles, copy, find
+in page and screen reader access. Text inside drawn widgets stays on the
+canvas: that is text in an element that takes clicks, drags or focus, and
+text with `overflow` other than `.visible`.
+
+- **Element.** A paragraph is a `<div>` with the base style (family, size,
+  weight, line height, color, alignment, wrap) as inline CSS. Each run is a
+  `<span>` with the styles that it changes (weight, italic, family or the
+  monospace stack, size, color, background, underline, strike). A run with a
+  link is an `<a role=link tabindex=0>`. Text goes in as text nodes, never as
+  markup. The link style of `RichTextOptions.link_style` is applied in the
+  module, so a link run carries its final look.
+- **Updates.** A changed paragraph keeps its element. Its nodes stay when
+  their look is the same, and only their text changes. A selection inside a
+  message that streams (grows at the end) stays.
+- **Links.** A click or Return on a link sends `Event.link` (kind 9 of
+  `fabrum_native_event`), and the module calls `on_link` with the link ID.
+  A link needs a keyed paragraph, as on other platforms. Tab in a paragraph
+  goes on in the page: links are tab stops of the browser, not of the
+  fabrum chain.
+- **Measure.** The browser measures a probe with the same CSS. The size is
+  cached for the content, the width limit and the theme (4,096 entries), so a
+  frame reads from the browser only for a paragraph that is new or has a new
+  width. A cached frame forces no layout. The first measure of many new
+  paragraphs (the first frame of a long page) forces one layout for each, in a
+  small hidden subtree. A paragraph is measured at its final width, so the
+  text does not clip. Web fonts that load late are not measured again.
+- **Selection.** A paragraph in a scope has `user-select: text`. Other
+  paragraphs have `pointer-events: none`, so a press goes through to what is
+  below, and the text is not selectable. Only the links take the pointer. The
+  press on a selectable paragraph goes to the browser, not to the module, so
+  the module sees no pointer events there. Touch works through the same
+  route: the page does not call `preventDefault`, does not capture the
+  pointer and does not start its long press timer on DOM text. A swipe on a
+  list still scrolls it.
+- **Copy.** The page handles `copy` when the selection touches fabrum
+  paragraphs. It walks the paragraphs in document order, takes the part of
+  each in the selection, and joins them with a newline. A paragraph that is
+  selected whole gives its `copy_text`, if it has one. The result is plain
+  text. A selection in a text field is left to the browser.
+- **Virtual list.** Rows outside the view are not in the DOM. The browser keeps
+  a selection by DOM nodes, so a selection that spans more rows than the DOM
+  has loses the middle when the list scrolls. This is the browser's limit. Fabrum does not
+  keep selected rows mounted, because that could be a very large range. The
+  list's `copy_text` function is not used on the web. Find in page (Cmd+F)
+  also sees only the mounted rows, which are the rows near the view.
+- **Order.** Elements are in the DOM in the order of the scene, which is the
+  order of declaration. Selection and the reading order of a screen reader
+  follow it. Drawn content that moves a canvas layer between paragraphs
+  does not change the order of the paragraphs.
+- **Pointer routing.** The rules of "DOM controls" apply. Drawn content over
+  a paragraph takes the press. Drawn content under it does not.
+- **`Runtime.selectedText`** and `selectAllText` do not see the browser's
+  selection. They return nothing on the web.
+- **Not done.** Links are not in the focus chain of fabrum (the browser
+  moves focus between them). The paragraph is not measured again when a web
+  font loads. A paragraph in a drawn clickable element stays drawn, and
+  has no browser selection. Touch selection handles were checked only in
+  emulation (Chromium with a touch profile). A check on Android Chrome and
+  iOS Safari is still open (see the work item FW-012).
+
 ### Page layout
 
 ```
@@ -1276,6 +1355,9 @@ Imports, in the `fabrum` namespace:
 | `native_focus` | `(kind, handle)` | 0 a control, 1 the canvas, 2 none |
 | `native_present` | `(ptr, len) -> u32` | stacks controls and layers; 1 if a layer was cleared |
 | `native_theme` | `(out_ptr)` | ten `u32`: seven colors, font size and control height as `f32`, flags |
+| `service` | `(kind, id, ptr, len) -> u32` | starts a service request (see "Services on the web"); 0 if the page can not do it |
+| `location_get` | `(ptr, cap) -> u32` | writes the page URL relative to the base; returns the length it needs |
+| `location_set` | `(mode, ptr, len) -> u32` | pushes (0) or replaces (1) the history entry; 1 if the URL is outside the base |
 
 Exports:
 
@@ -1293,9 +1375,14 @@ Exports:
 | `fabrum_key` | `(phase, modifiers, key_len, code_len) -> u32` | a key; the names are in the scratch space |
 | `fabrum_text` | `(ptr, len) -> u32` | text committed without keys |
 | `fabrum_focus_move` | `(forward)` | moves focus along the chain |
-| `fabrum_native_event` | `(id_lo, id_hi, kind, a, b, ptr, len) -> u32` | what the user did to a control (see `Controls` `EVENTS`) |
+| `fabrum_native_event` | `(id_lo, id_hi, kind, a, b, ptr, len) -> u32` | what the user did to a control (see `Controls` `EVENTS`; kind 9 is a link of rich text) |
 | `fabrum_layer_hits` | `(layer, x, y) -> u32` | whether drawn content of the layer is at the point |
 | `fabrum_focus_wraps` | `(forward) -> u32` | whether Tab (or Shift-Tab) would wrap around the chain |
+| `fabrum_reply_index` | `(id, index)` | answers a request with an index; negative is none |
+| `fabrum_reply_text` | `(id, ptr, len, has)` | answers a request with text, or none |
+| `fabrum_reply_file` | `(id, name_ptr, name_len, bytes_ptr, bytes_len, has)` | answers a file chooser |
+| `fabrum_popstate` | `(ptr, len)` | the user moved in the history; the text is the new relative URL |
+| `fabrum_should_close` | `() -> u32` | the page is about to unload; 0 if a close guard of the app holds it |
 | `fabrum_scratch` | `() -> ptr` | 256 bytes for short strings |
 | `fabrum_alloc`, `fabrum_free` | `(len)`, `(ptr, len)` | memory for longer strings |
 
@@ -1317,9 +1404,9 @@ test-web-node` does this with a fake page (see Tests).
   works; the message queue uses one.
 - Logs go to `console` through `std_options.logFn`. The program's root file
   must set `std_options` and `panic`, as in the example above.
-- There are no services yet (dialogs, menus, clipboard, choosers, quit).
-  The runtime falls back as in the service table above. Menu items and
-  alerts make no element.
+- The services are the page's own (see "Services on the web"). A page has
+  no menu bar, so declared menu items (`app.menus.item`) do nothing. A
+  declared alert (`app.dialogs.alert`) is a `<dialog>`.
 - Text is measured by the browser, so the layout depends on the fonts of the
   device. `Style.font_family == null` is `system-ui`. A family name is quoted,
   and `sans-serif` follows it as the fallback.
@@ -1350,8 +1437,15 @@ The page keeps a DOM mirror of the accessibility tree of drawn content
   At the end of the Tab order (`Runtime.focusWraps`), the script does not call the
   module. It clears drawn focus (`fabrum_blur`) and focuses the next element of
   the page that Tab reaches (`exitFocus`).
-- `isDomOwned(id)` (an option of `start`) names the nodes that the page shows
-  as DOM. The mirror makes no element for them or for what is inside them.
+- Text that the page shows as DOM text (rich text, see "Text on the web") has a
+  placeholder node with the flag `dom_text`. The mirror makes no element for it,
+  because the browser's own text is in the accessibility tree already. The app sets
+  nothing. `isDomOwned(id)` (an option of `start`) can name more nodes for tools.
+- The mirror takes DOM focus only from the host, its elements or the page body. A
+  dialog, a menu or a field of the page keeps its focus. Focus that moves into the
+  host does not end a press (the host's `blur` ignores it).
+- A grid (`ui.grid`) is a text input to assistive technology, with the `label` option,
+  and takes the focus like other drawn elements.
 
 Exports added: `fabrum_a11y_action(id_lo, id_hi, action, argument)`,
 `fabrum_a11y_resync()` and `fabrum_blur()`.
@@ -1359,6 +1453,157 @@ Exports added: `fabrum_a11y_action(id_lo, id_hi, action, argument)`,
 `test/web/a11y_test.mjs` (in `zig build test-web-node`) checks the batch
 format, the elements, order and removal, actions, focus and Tab on the fake
 DOM, with the form example's drawn widgets.
+
+### Services on the web
+
+`app.platform.web.services.Host` implements `app.platform.Services`, and
+`exportApp` installs it. A request goes to `services.js` as one `service`
+import call. It has a kind, a request number and a JSON text. The script
+shows the user interface and later calls `fabrum_reply_*` with the same
+number. If the page can not show it (an error), the answer is a cancel. The module keeps the replies that wait in a table, so a late or
+repeated answer does nothing. The script runs each request in a microtask,
+after the module's call returns. It is still in the same task as the click
+or key of the user, so the browser allows a file chooser or a clipboard write.
+
+| Service | What the page does |
+|---|---|
+| `message` | A modal `<dialog>` with an OK button. It honors `timeout_ms`. |
+| `confirm` | A modal `<dialog>` with the buttons. The default button has focus, so Enter presses it. Escape answers null. |
+| `menu` | A popover (`popover="manual"` when the browser has it) at `at`, kept inside the window. Arrow keys, Home and End move. Enter and Space choose. Escape closes (or goes up one submenu level). A press outside closes it. Disabled items are skipped. |
+| `editText` | A modal `<dialog>` with an `<input>` (or a `<textarea>` for `multiline`). The flags set the input type. Enter answers. `max_len` limits bytes. |
+| `openFile` | An `<input type=file>` with `accept` from `extensions`. The reply is the file name, not a path. |
+| `openFileData` | The same chooser. The reply has the name and all bytes. |
+| `openDirectory` | Not provided: `error.Unsupported`. |
+| `writeClipboard` | `navigator.clipboard.writeText`. If it fails, a hidden `<textarea>` and `execCommand("copy")`. The script also keeps the text. |
+| `readClipboard` | `navigator.clipboard.readText`. If the browser refuses, the reply is the text that this page copied last, or null. |
+| `quit` | Nothing. A page does not quit. |
+| `close`, `cancelClose` | `close` calls `window.close()` (it works only for a window that a script opened) and stops the unload guard from asking again. `cancelClose` makes the guard ask again. The guard works again 0.5 second after `close`, when the browser did not close the window. |
+
+Browsers allow the clipboard and the file chooser only after a user action.
+The services run in the handler of the click or key that started them, so a
+button or a copy key works. A request that starts later (a timer) can fail.
+Firefox and Safari ask the user before a script reads text that the page did
+not copy. In that case `readClipboard` waits for the answer of the user.
+Chromium refuses without a permission, and the reply is the page's own copy.
+
+**Close guard.** The script listens for `beforeunload` and calls
+`fabrum_should_close`, which is `Runtime.shouldClose(.window)`. If the app
+declared `ui.guardClose`, the guard message runs, and the script calls
+`preventDefault` so the browser asks its own generic question. A page can
+not wait for an app dialog while it unloads. A guard handler can show its
+own confirm dialog for the user who stays. It calls `ctx.close()` when the
+user agrees, and `ctx.cancelClose()` otherwise.
+
+**Declared alerts.** `app.dialogs.alert` is a `<dialog>`, as `confirm`. A
+button answers with a `response` event. Escape answers with a button that is
+named "Cancel", if there is one. Without one the alert stays.
+
+### The page URL
+
+`app.platform.web.services` has the page URL and history for apps that want
+a link for each screen. All URLs are relative to a base, so the app does not
+know the path prefix. The base is the directory of the page when it starts.
+The `base` option of `start` changes it.
+
+```zig
+const web = fabrum.app.platform.web;
+
+// in update
+var buffer: [web.services.max_url]u8 = undefined;
+const now = try web.services.location(&buffer); // "", "?page=2", "items/3#top"
+try web.services.push("items/3");               // a new history entry
+try web.services.replace("?page=2");            // changes the current entry
+web.services.onPopState(ctx.poster(), ctx.handler(.moved)); // Handler(?[]const u8)
+```
+
+- `location` returns `path?query#fragment` without a leading slash. It is
+  empty at the base. It is empty too when the page is outside the base.
+- `push` and `replace` resolve the URL against the base. A URL on another
+  origin, or outside the base path, gives `error.OutsideBase`. A `..` that
+  leaves the base is outside it. They do not reload the page. They send no
+  `onPopState` message, because the app made the change.
+- `onPopState` takes a message for each move in the history (the Back and
+  Forward buttons). The text is the new relative URL. The message borrows it
+  until `update` has run. There is one subscription: a new call replaces the
+  old one. Call it once, for example at the first message.
+- A reload or a link to a pushed URL asks the server for that URL. A static
+  server has no file there. Use query strings or fragments (`?page=2`,
+  `#top`) with a static server, or use a server that answers with the app's
+  `index.html` and set `<base href>` in the page.
+
+### PWA template
+
+`zig build web` makes each example an installable app that works offline.
+Each example folder has these files, made from the templates in
+`src/app/platform/web/pwa/`:
+
+    manifest.webmanifest   name, relative start_url and scope, icons, display
+    sw.js                  the service worker (versioned)
+    pwa.js                 registerServiceWorker(), called by the page
+    icon-192.png, icon-512.png
+
+- All URLs are relative to the page or to the worker's scope, so the app
+  works under any path prefix. The page has `<link rel="manifest">`, an
+  icon and `registerServiceWorker()` (see `examples/web/counter.html`).
+- The tool `build/web_pack.zig` fills in the templates. It writes the title
+  into the manifest. It puts the list of the app's files and a version into
+  `sw.js`. The version is a hash of the names and contents of those files, so
+  every new build has a new version.
+- The worker caches the files with `cache: "reload"` when it installs. It
+  serves them from the cache first, and ignores the query string, so a
+  pushed page URL (`?page=2`) loads the app. Anything that is not cached
+  goes to the network. Offline, it fails. A page at another path than the
+  cached ones could not run anyway: the files of the app have relative
+  URLs. Keep the routes of the app in the query string or the fragment.
+- A new version installs a new cache, takes control at once
+  (`skipWaiting` and `clients.claim`) and deletes the old caches of its own
+  scope. The cache names are `fabrum:<scope path>:<version>`, so two apps on
+  one origin do not touch each other. A page that is open keeps what it
+  loaded, and the next load uses the new files. The app loads all of its
+  files at the start, so a page does not mix two versions.
+- To make your own app a PWA, copy the example page, add the files that
+  the page loads to the `shared` list and the `web_pack` arguments in
+  `build.zig`, and give the manifest your name, colors and icons.
+- Service workers need a secure context. `https://` and `http://localhost`
+  count. Chrome offers to install an app that has a manifest with a start
+  URL, a name, a 192 and a 512 pixel icon, a `display` of `standalone`, and
+  a worker with a fetch handler.
+
+### GitHub Pages
+
+`.github/workflows/pages.yml` builds `zig build web -Doptimize=ReleaseSmall`
+on each push to `trunk` and deploys `zig-out/web/` with the Pages actions.
+The site is at `https://<owner>.github.io/<repository>/`, which is a path
+prefix. `zig-out/web/index.html` links to each example. A repository owner
+must set Pages to "GitHub Actions" in the repository settings once.
+
+### Manual checklist: Android Chrome and iOS Safari
+
+Run this before a release, on a real phone. Serve the site over `https://`
+(GitHub Pages, or a tunnel to a local server). The automated tests do not
+check any of this.
+
+1. Open the Services example, and the Counter.
+2. Install:
+   - Android Chrome: the menu has "Install app". The icon comes on the home
+     screen. It opens without the address bar (standalone).
+   - iOS Safari: Share, "Add to Home Screen". The icon is the 192 pixel PNG.
+     It opens without the address bar.
+3. Offline: open the installed app once, turn on airplane mode, close the app
+   and open it again. It must load and run. Check the Counter and Services.
+4. Touch: taps press buttons. A long press works. A drag scrolls the long
+   list. The page does not zoom on a double tap.
+5. Keyboard: tap a text field (the Form example). The on-screen keyboard
+   opens, the field stays visible, and typing works. Close the keyboard, and
+   the layout comes back.
+6. Services: Copy then Paste. Message, Confirm and Menu. Open file (the
+   chooser offers the files of the device). The Back button of the browser
+   after "Push URL" moves in the history.
+7. Safe area: the pages use `viewport-fit=cover`. Check that no control is under
+   the notch or the home bar in portrait and landscape. (Safe-area insets
+   for the layout are planned work. Record what you see.)
+8. Update: deploy a new build, open the app, close it and open it again.
+   The new build runs.
 
 ### Tests
 
@@ -1380,13 +1625,65 @@ and stacking, that a frame that changes nothing moves no node, controlled
 values, composition, focus order, scroll events, a drawn layer over controls,
 measure and its cache, and theme changes.
 
+The third (`test/web/text_test.mjs`) loads the transcript example on the same
+fake DOM and checks rich text: the paragraph and its runs, links that call the
+module, a paragraph that grows and keeps its nodes, the order of the
+elements, the measure cache and the text of a copy.
+
+`zig build test-web-text` runs `test/web/text_browser_test.mjs` in Chromium,
+Firefox and WebKit with Playwright (installed with the other browser tests, see "Browser tests" below). It checks the styles of the runs, a link click, a mouse
+selection across paragraphs and rows, copy (with the Markdown of a whole
+message), the selection staying while a message streams, find in page, the
+rows that leave the DOM, and a touch press and swipe in Chromium with a
+touch profile. The long press selection handles need a device.
+
 Real browsers were checked by hand with Playwright (Chromium, Firefox and
 WebKit, from a path prefix): typing, a simulated composition (and a real one
 through the DevTools protocol in Chromium), Tab order, the slider and the
 model, a drawn dialog over the controls, the wheel in a scroll view, a color
-scheme change and the long list. Browser tests in the repository come with
-FW-006. A real input method (macOS Japanese in Chrome and Safari) is not
-checked yet.
+scheme change and the long list. A real input method (macOS Japanese in
+Chrome and Safari) is not checked yet.
+
+**Browser tests.** `zig build test-web` runs `test/web/web_test.mjs` in
+Chromium, Firefox and WebKit with Playwright. It needs `node` and `npm`. The
+first run installs Playwright (the version in `test/web/package.json` and
+its lock file) and the three browsers into `.tools/web-test/`, which git
+ignores. Nothing goes into a global place. `zig build test-web-setup` does
+only the install, and `node test/web/setup.mjs --with-deps` also installs the
+system libraries on Linux. `FABRUM_WEB_ENGINES=chromium,webkit zig build
+test-web` runs some engines only. `test-web` also runs the DOM text tests
+(`test/web/text_browser_test.mjs`, also `zig build test-web-text`).
+
+The test serves `zig-out/web` with a small Node server on a free port,
+under the path prefix `/a/b/`, so each test also checks the prefix. The
+drawn apps give no text to read, so the Services example logs a line that
+starts with `svc ` for each answer, and the tests read the console. The
+tests check:
+
+- the counter, form and long list examples load under the prefix, and their
+  DOM controls take clicks, typing and a wheel
+- drawn input: a click, Tab and Space, typing into a drawn field and the copy
+  and paste keys
+- the clipboard (Chromium with permissions: the real system clipboard)
+- message, confirm, declared alert, text entry: buttons, Enter, Escape and focus
+- a popup menu: arrow keys, a disabled item, a submenu, Escape, a click outside
+- the file chooser (`setFiles` with bytes, an empty file and a cancel)
+- history: push, Back and Forward under the prefix
+- the unload guard
+- the manifest, the icons and the worker are served with the right types
+- offline: the worker caches the files, the server goes away, the app
+  reloads, a page with a query string loads, and a new worker deletes the
+  old cache of its scope only
+- Chromium only: `Page.getInstallabilityErrors` is empty
+
+Limits of the engines in a headless run: Firefox and WebKit refuse a
+script's clipboard read that needs a prompt, so the test checks the paste
+through the page's own copy. Firefox of Playwright sends `cancel` before
+`change` for a chosen file, so the page waits one second after a `cancel`.
+The installed Google Chrome was checked by hand with a real profile: no
+installability errors, and the `beforeinstallprompt` event fired, so Chrome
+offers to install the app. A private window (the contexts of Playwright with
+Google Chrome) reports only `in-incognito`.
 
 ## Writing an external platform package
 

@@ -26,6 +26,7 @@
 
 import { Controls, Reader } from "./controls.js";
 import { A11yMirror, ACTIONS, exitFocus, readBatch } from "./a11y.js";
+import { Services } from "./services.js";
 
 export { Controls, EVENTS } from "./controls.js";
 export { A11yMirror, ACTIONS, exitFocus, readBatch } from "./a11y.js";
@@ -131,6 +132,24 @@ export class Fabrum {
       a11y_update: (ptr, len) => this.a11y?.apply(readBatch(new DataView(this.memory.buffer, ptr, len), this.decoder)),
       draw: (layer, ptr, len, offsetX, offsetY) => this.draw(layer, new DataView(this.memory.buffer, ptr, len), offsetX, offsetY),
       ...this.nativeImports(),
+      ...this.serviceImports(),
+    };
+  }
+
+  // ---- services (see services.js) ----
+  // `env.services` is optional: a page without it (a test in Node) answers
+  // every request with "unsupported".
+
+  serviceImports() {
+    const env = this.env;
+    return {
+      service: (kind, id, ptr, len) => env.services?.request(kind, id, this.string(ptr, len)) ?? 0,
+      location_get: (ptr, cap) => {
+        const bytes = this.encoder.encode(env.services?.location() ?? "");
+        if (bytes.length <= cap) new Uint8Array(this.memory.buffer, ptr, bytes.length).set(bytes);
+        return bytes.length;
+      },
+      location_set: (mode, ptr, len) => (env.services ? env.services.setLocation(mode, this.string(ptr, len)) : 1),
     };
   }
 
@@ -605,6 +624,7 @@ export class Fabrum {
   dispose() {
     this.stop();
     this.controls?.dispose();
+    this.env.services?.dispose();
     this.a11y?.dispose();
   }
 
@@ -663,7 +683,9 @@ function deviceFlags() {
  * layers and the DOM controls are its children, and it takes input. It gets
  * `position: relative` unless it is positioned. Without one, a full-window
  * element is made. `options.controls: false` draws `app.widgets` instead of
- * making DOM controls.
+ * making DOM controls. `options.base` is the URL that the app's relative page URLs
+ * resolve against (see `app.platform.web.services`); it defaults to the directory
+ * of the page.
  * Returns the `Fabrum` host.
  */
 export async function start(source, options = {}) {
@@ -814,6 +836,9 @@ export async function start(source, options = {}) {
     },
   };
 
+  // the services of the page: dialogs, menus, clipboard, file chooser, the page URL
+  const services = new Services({ host, window, base: options.base });
+  env.services = services;
   const fabrum = new Fabrum(env);
   // the host has focus without the focus event of the keyboard (Tab) moving drawn focus
   let focusingHost = false;
@@ -840,6 +865,7 @@ export async function start(source, options = {}) {
   if (!fabrum.start(width, height, dpr, deviceFlags())) throw new Error("fabrum: the app failed to start; see the console");
   // for tests and scripts that drive the page
   host.fabrum = fabrum;
+  services.attach(fabrum);
   attachInput(fabrum, host, size, () => focusingHost);
   watchSize(fabrum, host, size);
   return fabrum;
@@ -1047,6 +1073,8 @@ function attachInput(fabrum, host, size, isFocusingHost) {
   // controls and the drawn elements together. Return reaches a default button
   // unless the control uses it. The control keeps every other key.
   const controlKey = (event, control) => {
+    // text: its links handle their own keys, and Tab goes on in the page
+    if (control.kind === "rich_text") return;
     const plain = !event.ctrlKey && !event.altKey && !event.metaKey;
     if (event.key === "Tab" && plain) {
       const forward = !event.shiftKey;
@@ -1071,9 +1099,12 @@ function attachInput(fabrum, host, size, isFocusingHost) {
   host.addEventListener("focus", () => {
     // reached by the keyboard (Tab): focus the first drawn element, or the last for Shift-Tab.
     // Not when the module gave the host focus itself.
-    if (!isFocusingHost() && host.matches(":focus-visible")) fabrum.focusMove(!lastShift);
+    if (!isFocusingHost() && !fabrum.env.services?.restoringFocus && host.matches(":focus-visible")) fabrum.focusMove(!lastShift);
   });
-  host.addEventListener("blur", () => {
+  host.addEventListener("blur", (event) => {
+    // focus that moves to an element inside the host (a mirror element that follows
+    // drawn focus, a control) does not end a press
+    if (event.relatedTarget && host.contains(event.relatedTarget)) return;
     clearLongPress();
     fabrum.pointerCancel();
   });

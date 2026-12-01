@@ -15,8 +15,8 @@
 // module as an action.
 //
 // Units that the page already shows as DOM (the rich text of the web
-// platform, once it is DOM text) are not mirrored: `isDomOwned(id)` says
-// which, by node ID (a BigInt).
+// platform) are not mirrored. The module marks them (`dom_text` of a node).
+// `isDomOwned(id)` can name more, by node ID (a BigInt).
 
 /** The roles of a node, in the order of `a11y.Role`. */
 export const ROLES = [
@@ -63,6 +63,7 @@ const FLAG = {
   indexPresent: 11,
   countPresent: 12,
   link: 13,
+  domText: 14,
 };
 
 /** The ARIA role of each role, or null for none. A native placeholder has no role. */
@@ -158,6 +159,7 @@ export function readBatch(view, decoder) {
     node.native = has("native") ? native : null;
     const link = u32();
     node.link = has("link") ? link : null;
+    node.domText = has("domText");
     node.label = str();
     const kind = u32();
     node.value = kind === 1 ? { text: str() } : kind === 2 ? { now: f64(), min: f64(), max: f64(), step: f64() } : null;
@@ -230,7 +232,8 @@ export class A11yMirror {
 
   upsert(node) {
     let entry = this.entries.get(node.id);
-    const skipped = this.isDomOwned(node.id) || (this.entries.get(node.parent)?.skipped ?? false);
+    // DOM text (rich text on the web) is read from the page already
+    const skipped = node.domText || this.isDomOwned(node.id) || (this.entries.get(node.parent)?.skipped ?? false);
     if (skipped) {
       if (entry) this.drop(node.id);
       // still known, so that its children are skipped too
@@ -396,6 +399,8 @@ export class A11yMirror {
     if (!entry || entry.skipped) return;
     const active = this.doc.activeElement;
     if (active === entry.el) return;
+    // focus that is elsewhere in the page (a dialog, a menu, a field of the page) stays there
+    if (active && active !== this.doc.body && !this.host.contains(active)) return;
     this.syncing = true;
     try {
       entry.el.focus({ preventScroll: true });

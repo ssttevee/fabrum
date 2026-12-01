@@ -174,6 +174,8 @@ pub fn Runtime(comptime config: Config) type {
         pub const Text = config.Text;
         /// The rich text content of the renderer's text context.
         pub const RichText = layout.rich_text.Content(Text.Context);
+        /// The grid content of the renderer's text context.
+        pub const GridContent = layout.grid.Content(Text.Context);
 
         pub const Options = struct {
             /// Debug-only update/view budget in milliseconds; null or zero
@@ -273,6 +275,7 @@ pub fn Runtime(comptime config: Config) type {
                     .context = try .init(gpa, options.context),
                     .make_text = makeText,
                     .make_rich_text = makeRichText,
+                    .make_grid = makeGrid,
                     .make_lines = makeLines,
                     .measure_width = measureWidth,
                     .roots = roots,
@@ -650,6 +653,13 @@ pub fn Runtime(comptime config: Config) type {
             return &t.content;
         }
 
+        fn makeGrid(core: *Core, view: layout.grid.View, options: layout.grid.Options, cache: *layout.grid.Cache) Allocator.Error!*layout.Content {
+            const self: *Self = @fieldParentPtr("core", core);
+            const g = try core.arena.allocator().create(GridContent);
+            g.* = .initContext(view, options, cache, self.text_context);
+            return &g.content;
+        }
+
         fn makeRichText(core: *Core, string: []const u8, runs: []const layout.rich_text.Run, style: layout.text.Style, link_style: layout.rich_text.RunStyle) Allocator.Error!*layout.Content {
             const self: *Self = @fieldParentPtr("core", core);
             const arena = core.arena.allocator();
@@ -821,6 +831,9 @@ pub const Core = struct {
     clicks: std.AutoHashMapUnmanaged(u64, Action) = .empty,
     /// Rich text element ID to its `on_link` handler, rebuilt every frame.
     links: std.AutoHashMapUnmanaged(u64, Handler(u32)) = .empty,
+    /// How many unkeyed DOM text paragraphs each element has had this
+    /// frame, for their IDs. Rebuilt every frame.
+    dom_ordinals: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     /// The link the primary button went down on, if any.
     link_press: ?LinkPress = null,
     /// Element ID to `on_pointer` handler, rebuilt every frame.
@@ -854,6 +867,7 @@ pub const Core = struct {
     /// Keys whose press the app took, so it takes their release too.
     keys_taken: std.ArrayList(KeyEvent.Key) = .empty,
     make_text: *const fn (core: *Core, string: []const u8, style: layout.text.Style) Allocator.Error!*layout.Content,
+    make_grid: *const fn (core: *Core, view: layout.grid.View, options: layout.grid.Options, cache: *layout.grid.Cache) Allocator.Error!*layout.Content,
     make_rich_text: *const fn (core: *Core, string: []const u8, runs: []const layout.rich_text.Run, style: layout.text.Style, link_style: layout.rich_text.RunStyle) Allocator.Error!*layout.Content,
     /// The visual lines of a text wrapped at a width, for text fields.
     make_lines: *const fn (core: *Core, string: []const u8, style: layout.text.Style, width: f32) MakeLinesError![]const TextGeometry.Line,
@@ -898,6 +912,10 @@ pub const Core = struct {
 
     /// Drawn scroll containers, by element ID, kept while declared.
     scrolls: std.AutoHashMapUnmanaged(u64, ScrollState) = .empty,
+    /// Grid element ID to its row cache and the size last reported.
+    grids: std.AutoHashMapUnmanaged(u64, *GridState) = .empty,
+    /// The grids of this frame, for the resize report after layout.
+    grid_frames: std.ArrayList(GridFrame) = .empty,
     /// The scroll containers declared this frame, with their unit index.
     scroll_frames: std.ArrayList(ScrollFrame) = .empty,
     /// The scroll containers open while views run, innermost last.
@@ -984,6 +1002,16 @@ pub const Core = struct {
     pub const MakeLinesError = Allocator.Error || layout.Content.MeasureError;
     pub const ShortcutEntry = struct { shortcut: Shortcut, action: Action };
     pub const ScrollFrame = struct { id: u64, index: usize };
+    pub const GridState = struct {
+        cache: layout.grid.Cache,
+        reported: ?layout.grid.Size = null,
+        seen: bool = true,
+    };
+    pub const GridFrame = struct {
+        id: u64,
+        content: *layout.Content,
+        on_resize: ?Handler(layout.grid.Size),
+    };
     pub const Thumb = struct { container: u64, axis: Vec2.Axis };
     const ThumbDrag = struct { container: u64, axis: Vec2.Axis, start_offset: Vec2, start_point: Vec2, scale: f32 };
 
@@ -1008,6 +1036,7 @@ pub const Core = struct {
 
         self.clicks.deinit(self.gpa);
         self.links.deinit(self.gpa);
+        self.dom_ordinals.deinit(self.gpa);
         self.pointers.deinit(self.gpa);
         self.focus_on_press.deinit(self.gpa);
         self.focus_decls.deinit(self.gpa);
@@ -1019,6 +1048,13 @@ pub const Core = struct {
         self.reconciler.deinit(self.gpa);
         self.focusable.deinit(self.gpa);
         self.scrolls.deinit(self.gpa);
+        var grid_states = self.grids.valueIterator();
+        while (grid_states.next()) |state| {
+            state.*.cache.deinit();
+            self.gpa.destroy(state.*);
+        }
+        self.grids.deinit(self.gpa);
+        self.grid_frames.deinit(self.gpa);
         self.scroll_frames.deinit(self.gpa);
         self.scroll_open.deinit(self.gpa);
         var lists = self.lists.valueIterator();
@@ -1099,6 +1135,7 @@ pub const Core = struct {
         self.default_buttons.clearRetainingCapacity();
         self.cursors.clearRetainingCapacity();
         self.links.clearRetainingCapacity();
+        self.dom_ordinals.clearRetainingCapacity();
         self.reconciler.begin();
         self.tasks.begin();
         self.focusable.clearRetainingCapacity();
@@ -1109,6 +1146,7 @@ pub const Core = struct {
         self.provider_marks.clearRetainingCapacity();
         self.native_parents.clearRetainingCapacity();
         self.scroll_frames.clearRetainingCapacity();
+        self.grid_frames.clearRetainingCapacity();
         self.scroll_open.clearRetainingCapacity();
         self.list_frames.clearRetainingCapacity();
         self.list_rows.clearRetainingCapacity();
@@ -1127,6 +1165,8 @@ pub const Core = struct {
             while (lists.next()) |state| state.seen = false;
             var timers = self.timers.valueIterator();
             while (timers.next()) |timer| timer.seen = false;
+            var grid_states = self.grids.valueIterator();
+            while (grid_states.next()) |state| state.*.seen = false;
         }
 
         var instances = self.instances.valueIterator();
@@ -1160,6 +1200,7 @@ pub const Core = struct {
         // content can shrink under a scrolled view: clamp, and show the
         // clamped position next frame
         const clamped = self.clampScrolls() or uncovered;
+        try self.reportGridSizes();
         list_api.finish(self);
         selection_api.afterLayout(self);
 
@@ -1191,6 +1232,7 @@ pub const Core = struct {
         try self.sweep();
         try self.tasks.finish(self);
         try self.sweepScrolls();
+        self.sweepGrids();
         try list_api.sweep(self);
         try self.sweepTimers();
         self.dirty = refocus or clamped;
@@ -1436,6 +1478,7 @@ pub const Core = struct {
                 try record.report(self.gpa, .{ .selection = index });
                 if (handlers.on_select) |h| try self.enqueue(try make(h, self.gpa, index));
             },
+            .link => |link| if (handlers.on_link) |h| try self.enqueue(try make(h.with(link), self.gpa, {})),
             .response => |index| if (handlers.on_response) |h| try self.enqueue(try make(h, self.gpa, index)),
             // laid out against from the next frame on
             .scroll => |offset| record.scroll = offset,
@@ -1910,6 +1953,12 @@ pub const Core = struct {
                     break;
                 }
             }
+            if (self.rawTarget()) |raw| {
+                // raw mode takes the releases too
+                try self.enqueue(try make(raw.handler, self.gpa, try self.ownKeyEvent(event)));
+                try self.processMessages();
+                return true;
+            }
             // Space and Enter click on release, as the platforms' buttons do
             if (self.activating) |id| {
                 if (event.key == .space or event.key == .enter) {
@@ -1932,6 +1981,15 @@ pub const Core = struct {
         if (taken and event.phase == .press) try self.keys_taken.append(self.gpa, event.key);
         try self.processMessages();
         return taken;
+    }
+
+    /// The focused drawn element in raw key mode, with its key handler.
+    fn rawTarget(self: *Core) ?struct { unit: u64, handler: Handler(KeyEvent) } {
+        const focus = self.focus orelse return null;
+        if (focus.native != null) return null;
+        const decl = self.focus_decls.getPtr(focus.unit) orelse return null;
+        if (!decl.raw) return null;
+        return .{ .unit = focus.unit, .handler = decl.on_key orelse return null };
     }
 
     /// Return reaches a window/dialog default only after the focused
@@ -1961,6 +2019,10 @@ pub const Core = struct {
     fn routeKey(self: *Core, target: u64, event: KeyEvent) anyerror!bool {
         // the focused element's own keys
         if (self.focus_decls.getPtr(target)) |decl| {
+            if (decl.raw) if (decl.on_key) |handler| {
+                try self.enqueue(try make(handler, self.gpa, try self.ownKeyEvent(event)));
+                return true;
+            };
             if (decl.on_key) |handler| if (decl.keys.matches(event.key, event.modifiers)) {
                 try self.enqueue(try make(handler, self.gpa, try self.ownKeyEvent(event)));
                 return true;
@@ -2086,6 +2148,51 @@ pub const Core = struct {
             if (state.clamp()) changed = true;
         }
         return changed;
+    }
+
+    /// The state of grid `id` for this frame, made on first use.
+    pub fn openGrid(self: *Core, id: u64) Allocator.Error!*GridState {
+        const gop = try self.grids.getOrPut(self.gpa, id);
+        if (!gop.found_existing) {
+            errdefer _ = self.grids.remove(id);
+            const state = try self.gpa.create(GridState);
+            state.* = .{ .cache = .init(self.gpa) };
+            gop.value_ptr.* = state;
+        }
+        gop.value_ptr.*.seen = true;
+        return gop.value_ptr.*;
+    }
+
+    /// Tells each grid with an `on_resize` how many columns and rows its
+    /// box holds, when that changed since the last report (and on the
+    /// first frame). Queues the messages for the next turn.
+    fn reportGridSizes(self: *Core) Allocator.Error!void {
+        for (self.grid_frames.items) |entry| {
+            const handler = entry.on_resize orelse continue;
+            const state = self.grids.get(entry.id) orelse continue;
+            const unit = self.context.getUnitById(.fromInt(entry.id)) orelse continue;
+            const table = entry.content.vtable.grid orelse continue;
+            const metrics = table.metrics(entry.content) orelse continue;
+            const padding = unit.data.container.layout.padding.toVec();
+            const fit = metrics.fit(.init(@max(unit.bbox.w - padding.x, 0), @max(unit.bbox.h - padding.y, 0)));
+            if (state.reported) |last| if (last.cols == fit.cols and last.rows == fit.rows) continue;
+            state.reported = fit;
+            try self.enqueue(try make(handler, self.gpa, fit));
+            self.dirty = true;
+        }
+    }
+
+    fn sweepGrids(self: *Core) void {
+        var gone: std.ArrayList(u64) = .empty;
+        var it = self.grids.iterator();
+        while (it.next()) |entry| {
+            if (!entry.value_ptr.*.seen) gone.append(self.arena.allocator(), entry.key_ptr.*) catch return;
+        }
+        for (gone.items) |id| {
+            const state = self.grids.fetchRemove(id).?.value;
+            state.cache.deinit();
+            self.gpa.destroy(state);
+        }
     }
 
     fn sweepScrolls(self: *Core) Allocator.Error!void {
@@ -2840,6 +2947,61 @@ test "messages posted from another thread wake the platform and apply next frame
     _ = try rt.frame(Loader, .{ .handler = &handler }, .init(200, 100), .zero);
     try testing.expect(hasText(&rt, "loaded 42"));
     try testing.expect(!rt.needsFrame());
+}
+
+const FilePicker = struct {
+    pub const State = struct { text: ?[]u8 = null, cancelled: bool = false };
+    pub const Msg = union(enum) { chosen: ?app_platform.File };
+    pub const Props = struct { handler: *?Handler(?app_platform.File) };
+
+    pub fn update(state: *State, msg: Msg, ctx: *Update(FilePicker)) !void {
+        switch (msg) {
+            .chosen => |file| {
+                // the message borrows the name and the bytes: copy what is kept
+                if (state.text) |old| ctx.gpa.free(old);
+                state.text = null;
+                state.cancelled = file == null;
+                if (file) |f| state.text = try std.fmt.allocPrint(ctx.gpa, "{s}:{d}:{d}", .{ f.name, f.bytes.len, if (f.bytes.len > 0) f.bytes[f.bytes.len - 1] else 0 });
+            },
+        }
+    }
+
+    pub fn deinit(state: *State, gpa: Allocator) void {
+        if (state.text) |text| gpa.free(text);
+    }
+
+    pub fn view(ui: *Ui, state: *const State, props: Props) !void {
+        props.handler.* = ui.messages(FilePicker).handler(.chosen);
+        if (state.text) |text| try ui.text(text, .{}) else try ui.text(if (state.cancelled) "cancelled" else "none", .{});
+    }
+};
+
+test "a host replies with a file: the name and the bytes come as one borrowed message" {
+    var rt: TestRuntime = try .init(testing.allocator, .{ .io = testing.io });
+    defer rt.deinit();
+    var handler: ?Handler(?app_platform.File) = null;
+    _ = try rt.frame(FilePicker, .{ .handler = &handler }, .init(300, 100), .zero);
+    try testing.expect(hasText(&rt, "none"));
+
+    const reply: app_platform.FileReply = .{ .poster = rt.poster(), .handler = handler.? };
+    // the host's buffers can go away right after `send`
+    {
+        var name = "data.bin".*;
+        var bytes = [_]u8{ 1, 2, 3, 250 };
+        try reply.send(.{ .name = &name, .bytes = &bytes });
+        @memset(&name, 'x');
+        @memset(&bytes, 0);
+    }
+    _ = try rt.frame(FilePicker, .{ .handler = &handler }, .init(300, 100), .zero);
+    try testing.expect(hasText(&rt, "data.bin:4:250"));
+
+    // an empty file, and then a cancelled chooser
+    try reply.send(.{ .name = "empty.txt", .bytes = &.{} });
+    _ = try rt.frame(FilePicker, .{ .handler = &handler }, .init(300, 100), .zero);
+    try testing.expect(hasText(&rt, "empty.txt:0:0"));
+    try reply.send(null);
+    _ = try rt.frame(FilePicker, .{ .handler = &handler }, .init(300, 100), .zero);
+    try testing.expect(hasText(&rt, "cancelled"));
 }
 
 const Owner = struct {

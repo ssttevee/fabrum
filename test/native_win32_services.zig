@@ -64,6 +64,17 @@ fn check(ok: bool, why: []const u8) void {
     std.debug.print("native-win32-services FAIL case={s} stage={s}: {s}\n", .{ @tagName(cases[probe.index]), @tagName(probe.stage), why });
     std.process.exit(1);
 }
+/// Print the received and the expected path when the check fails.
+fn selectionIs(state: *const Root.State, expected: []const u8, why: []const u8) void {
+    const ok = state.len != null and std.mem.eql(u8, state.text[0..state.len.?], expected);
+    if (!ok) {
+        if (state.len) |n|
+            std.debug.print("native-win32-services diagnostic: got {d} bytes \"{s}\", expected {d} bytes \"{s}\"\n", .{ n, state.text[0..n], expected.len, expected })
+        else
+            std.debug.print("native-win32-services diagnostic: got a null (cancelled) result, expected {d} bytes \"{s}\"\n", .{ expected.len, expected });
+    }
+    check(ok, why);
+}
 fn classIs(hwnd: Hwnd, name: []const u8) bool {
     var text: [128]u16 = undefined;
     const len = GetClassNameW(hwnd, &text, text.len);
@@ -492,8 +503,8 @@ const Probe = struct {
                 switch (which) {
                     .injected_file => check(state.len != null and std.mem.eql(u8, state.text[0..state.len.?], utf8_file), "UTF8 file reply"),
                     .injected_directory => check(state.len != null and std.mem.eql(u8, state.text[0..state.len.?], utf8_directory), "UTF8 directory reply"),
-                    .native_file_select => check(state.len != null and std.mem.eql(u8, state.text[0..state.len.?], self.assets.file_utf8), "real COM file result UTF8 conversion"),
-                    .native_directory_select => check(state.len != null and std.mem.eql(u8, state.text[0..state.len.?], self.assets.directory_utf8), "real COM directory result UTF8 conversion"),
+                    .native_file_select => selectionIs(state, self.assets.file_utf8, "real COM file result UTF8 conversion"),
+                    .native_directory_select => selectionIs(state, self.assets.directory_utf8, "real COM directory result UTF8 conversion"),
                     .injected_zero, .native_popup_zero => check(state.index == 0, "item ID zero preserved"),
                     .injected_wide, .native_popup_nested => check(state.index == wide_id, "nested full-width usize ID preserved"),
                     .injected_popup_cancel, .native_popup_cancel => check(state.index == null, "popup cancellation"),
@@ -549,6 +560,21 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, mode, "--queue-only")) {
             cases = &.{.concurrent_queue};
         } else return error.InvalidMode;
+    }
+    // A hosted CI runner cannot reliably drive the real COM file dialog.
+    // Set FABRUM_WIN32_REAL_FILE_DIALOG to run the case there anyway.
+    if (init.environ_map.get("CI") != null and init.environ_map.get("FABRUM_WIN32_REAL_FILE_DIALOG") == null) {
+        const kept = try init.arena.allocator().alloc(Case, cases.len);
+        var n: usize = 0;
+        for (cases) |case| {
+            if (case == .native_file_select) {
+                std.debug.print("native-win32-services SKIP case=native_file_select: CI is set, and a hosted runner cannot drive the real COM file dialog\n", .{});
+                continue;
+            }
+            kept[n] = case;
+            n += 1;
+        }
+        cases = kept[0..n];
     }
     probe = try init.gpa.create(Probe);
     errdefer init.gpa.destroy(probe);

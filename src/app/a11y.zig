@@ -187,6 +187,7 @@ pub const NodeFlag = enum(u5) {
     index_present,
     count_present,
     link,
+    dom_text,
 };
 
 /// A node of the tree.
@@ -220,6 +221,10 @@ pub const Node = struct {
     native: ?native.Id = null,
     /// The link ID of a link of rich text.
     link: ?u32 = null,
+    /// The placeholder of text that the platform shows as its own text (DOM
+    /// text on the web): the platform reads it already, so a bridge makes no
+    /// element for it.
+    dom_text: bool = false,
     /// The nearest native element that holds this node, or zero for the
     /// window: a node inside a native scroll view belongs to it.
     owner: u64 = 0,
@@ -251,6 +256,7 @@ pub const Node = struct {
         set(&flags, .index_present, n.index != null);
         set(&flags, .count_present, n.count != null);
         set(&flags, .link, n.link != null);
+        set(&flags, .dom_text, n.dom_text);
         return flags;
     }
 
@@ -269,7 +275,7 @@ pub const Node = struct {
             a.checked == b.checked and a.selected == b.selected and a.expanded == b.expanded and
             a.disabled == b.disabled and a.busy == b.busy and a.focusable == b.focusable and a.focused == b.focused and
             std.meta.eql(a.actions, b.actions) and a.index == b.index and a.count == b.count and
-            a.native == b.native and a.link == b.link and a.owner == b.owner and
+            a.native == b.native and a.link == b.link and a.owner == b.owner and a.dom_text == b.dom_text and
             a.frame.x == b.frame.x and a.frame.y == b.frame.y and a.frame.w == b.frame.w and a.frame.h == b.frame.h;
     }
 };
@@ -348,6 +354,7 @@ const Decl = struct {
     /// The text of what is inside, for the roles that it labels.
     captured: std.ArrayList(u8) = .empty,
     native_id: ?native.Id = null,
+    dom_text: bool = false,
 };
 
 /// An open container that has semantics.
@@ -546,7 +553,7 @@ fn appendCaptured(core: *Core, decl: u32, string: []const u8) Allocator.Error!vo
 
 /// Records a native element's place in the tree. `unit` is the index of
 /// its layout unit.
-pub fn nativeElement(core: *Core, id: native.Id, unit: usize, container: bool) Allocator.Error!void {
+pub fn nativeElement(core: *Core, id: native.Id, unit: usize, container: bool, dom_text: bool) Allocator.Error!void {
     const state = &core.a11y;
     if (state.hidden > 0) {
         if (container) try state.stack.append(core.gpa, .{ .unit = unit, .decl = none, .hides = false, .previous_capture = state.capture });
@@ -561,6 +568,7 @@ pub fn nativeElement(core: *Core, id: native.Id, unit: usize, container: bool) A
         .parent = parentDecl(state),
         .sem = .{ .role = .native },
         .native_id = id,
+        .dom_text = dom_text,
     });
     if (container) try state.stack.append(core.gpa, .{ .unit = unit, .decl = decl_index, .hides = false, .previous_capture = state.capture });
 }
@@ -629,6 +637,7 @@ pub fn build(core: *Core) Allocator.Error!void {
             .index = decl.sem.index,
             .count = decl.sem.count,
             .native = decl.native_id,
+            .dom_text = decl.dom_text,
             .owner = owner,
             .frame = visibleFrame(core, unit),
             .decl = @intCast(i),

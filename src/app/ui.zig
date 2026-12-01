@@ -21,6 +21,8 @@ const Handler = message.Handler;
 const Messages = message.Messages;
 const input_api = @import("input.zig");
 const Pointer = input_api.Pointer;
+const KeyEvent = input_api.KeyEvent;
+const TextInput = @import("text_editor.zig").TextInput;
 const Focus = input_api.Focus;
 const Shortcut = input_api.Shortcut;
 const Cursor = input_api.Cursor;
@@ -283,8 +285,15 @@ pub const Ui = struct {
     pub fn richText(self: *Ui, key: anytype, options: RichTextOptions, runs: []const layout.rich_text.Piece) !void {
         const core = self.core;
         const joined = try layout.rich_text.join(self.arena(), runs);
-        const rich = try core.make_rich_text(core, joined.text, joined.runs, options.style, options.link_style);
         const copy: ?[]const u8 = if (options.copy_text) |override| try self.arena().dupe(u8, override) else null;
+        if (domTextHere(core)) {
+            if (@TypeOf(key) == @TypeOf(null) and options.on_link != null) {
+                std.log.warn("ui.richText: on_link requires a non-null key", .{});
+                return error.KeyRequired;
+            }
+            return self.domParagraph(key, joined.text, joined.runs, options.style, options.link_style, options.on_link, copy);
+        }
+        const rich = try core.make_rich_text(core, joined.text, joined.runs, options.style, options.link_style);
         if (@TypeOf(key) == @TypeOf(null)) {
             if (options.on_link != null) {
                 std.log.warn("ui.richText: on_link requires a non-null key", .{});
@@ -303,6 +312,67 @@ pub const Ui = struct {
         if (selection_api.selectableHere(core)) try selection_api.addUnit(core, unit_id.id, rich, joined.text, copy);
     }
 
+    /// Options for `grid`.
+    pub const GridOptions = struct {
+        /// The look: font, colors, cursor color. `focused` is set by the
+        /// runtime.
+        style: layout.grid.Options = .{},
+        /// Every key the focused grid gets, with releases: raw key mode.
+        /// Without it the grid takes focus but keeps no keys.
+        on_key: ?Handler(KeyEvent) = null,
+        /// Text from an input method (and a paste, if the host gives one).
+        on_text: ?Handler(TextInput) = null,
+        /// Told how many columns and rows fit the box, on the first frame
+        /// and whenever that changes, so the app can resize its terminal.
+        on_resize: ?Handler(layout.grid.Size) = null,
+        on_focus: ?Handler(bool) = null,
+        on_pointer: ?Handler(Pointer) = null,
+        /// What assistive technology calls the grid. The grid is a text
+        /// input to it, with no text, since the cells are the app's.
+        label: []const u8 = "",
+        sizing: layout.Sizing = .growXY(.{}, .{}),
+        cursor: ?Cursor = null,
+    };
+
+    /// Appends a grid of cells, as a terminal draws: `view` is the app's
+    /// own cell memory, read through its `fill_row`. The grid draws one
+    /// render command per row, so that a changed row redraws alone. A
+    /// `View.row_fingerprint` makes an unchanged row free: it is not read.
+    ///
+    /// The element has focus on a press and takes every key through
+    /// `on_key` in raw key mode (`Focus.raw`). `view` is read during the
+    /// frame, and its cells until the commands are drawn.
+    pub fn grid(self: *Ui, key: anytype, options: GridOptions, view: layout.grid.View) !void {
+        const core = self.core;
+        if (@TypeOf(key) == @TypeOf(null)) {
+            std.log.warn("ui.grid: needs a non-null key", .{});
+            return error.KeyRequired;
+        }
+        const unit_id = self.id(key);
+        const state = try core.openGrid(unit_id.id);
+        var style = options.style;
+        style.focused = self.focused(key);
+        try self.open(key, .{
+            .layout = .{ .sizing = options.sizing },
+            .background_color = style.default_bg,
+            .clip = .{ .horizontal = true, .vertical = true },
+            .focus = .{
+                .on_key = options.on_key,
+                .on_text = options.on_text,
+                .on_focus = options.on_focus,
+                .raw = true,
+            },
+            .focus_on_press = true,
+            .on_pointer = options.on_pointer,
+            .cursor = options.cursor,
+            .a11y = .{ .role = .text_input, .label = options.label },
+        });
+        defer self.close();
+        const grid_content = try core.make_grid(core, view, style, &state.cache);
+        try core.context.appendContent(grid_content);
+        try core.grid_frames.append(core.gpa, .{ .id = unit_id.id, .content = grid_content, .on_resize = options.on_resize });
+    }
+
     /// Appends text formatted into the frame arena, as with `std.fmt`.
     /// Types with a `format` method print with `{f}`.
     pub fn print(self: *Ui, style: layout.text.Style, comptime format: []const u8, args: anytype) ContentError!void {
@@ -317,6 +387,13 @@ pub const Ui = struct {
         const core = self.core;
         // in a selection scope, text is a paragraph, which can be hit-tested
         if (style.overflow == .visible and selection_api.selectableHere(core)) {
+            if (domTextHere(core)) {
+                if (self.domParagraph(null, owned, &.{}, style, layout.rich_text.default_link_style, null, null)) |_| return else |err| switch (err) {
+                    error.OutOfMemory, error.LayoutCapacity => |e| return e,
+                    // the backend can not make it: draw the text
+                    else => std.log.warn("ui.text: native text failed: {t}", .{err}),
+                }
+            }
             const rich = try core.make_rich_text(core, owned, &.{}, style, layout.rich_text.default_link_style);
             try core.context.appendContent(rich);
             if (core.a11y.enabled) try a11y_api.text(core, owned, core.context.units.items.len - 1, semantics);
@@ -325,6 +402,70 @@ pub const Ui = struct {
         }
         try core.context.appendContent(try core.make_text(core, owned, style));
         if (core.a11y.enabled) try a11y_api.text(core, owned, core.context.units.items.len - 1, semantics);
+    }
+
+    /// Appends a paragraph as the platform's own text (`Spec.rich_text`):
+    /// the backend lays it out and owns its selection, so it is not a
+    /// selection unit of fabrum. It is selectable when it is in a scope.
+    fn domParagraph(
+        self: *Ui,
+        key: anytype,
+        string: []const u8,
+        runs: []const layout.rich_text.Run,
+        style: layout.text.Style,
+        link_style: layout.rich_text.RunStyle,
+        on_link: ?Handler(u32),
+        copy: ?[]const u8,
+    ) !void {
+        const core = self.core;
+        const out = try self.arena().alloc(native_api.Spec.RichRun, runs.len);
+        for (out, runs) |*to, run| to.* = richRun(run, link_style);
+        try self.nativeById(try self.domId(key), .{
+            .spec = .{ .rich_text = .{
+                .text = string,
+                .runs = out,
+                .font_family = style.font_family orelse "",
+                .font_weight = style.font_weight,
+                .italic = style.italic,
+                .font_size = style.font_size,
+                .line_height = style.resolvedLineHeight(),
+                .letter_spacing = style.letter_spacing,
+                .wrap = style.wrap_mode,
+                .alignment = style.alignment,
+                .color = style.color,
+                .selectable = selection_api.selectableHere(core),
+                .copy_text = copy,
+            } },
+            .handlers = .{ .on_link = on_link },
+        });
+    }
+
+    /// The element ID of a DOM paragraph: its key's, or for an unkeyed one
+    /// from its nearest keyed ancestor and its place among the unkeyed
+    /// paragraphs below it, so that it keeps its element between frames.
+    fn domId(self: *Ui, key: anytype) !u64 {
+        if (@TypeOf(key) != @TypeOf(null)) return component.elementKey(self.scope, key);
+        const core = self.core;
+        var ancestor: u64 = self.scope;
+        const units = core.context.units.items;
+        var i = core.context.stack.items.len;
+        while (i > 0) {
+            i -= 1;
+            const unit_id = units[core.context.stack.items[i]].id;
+            if (unit_id != 0) {
+                ancestor = unit_id;
+                break;
+            }
+        }
+        const gop = try core.dom_ordinals.getOrPut(core.gpa, ancestor);
+        if (!gop.found_existing) gop.value_ptr.* = 0;
+        const ordinal = gop.value_ptr.*;
+        gop.value_ptr.* += 1;
+        var hasher = std.hash.Wyhash.init(0xd0a7e47);
+        hasher.update(std.mem.asBytes(&ancestor));
+        hasher.update(std.mem.asBytes(&ordinal));
+        const hashed = hasher.final();
+        return if (hashed == 0) 1 else hashed;
     }
 
     /// Appends any layout content. `content` must live until the frame's
@@ -345,9 +486,12 @@ pub const Ui = struct {
     /// take no space. Errors with `error.NoNativeBackend` if the runtime has
     /// none.
     pub fn native(self: *Ui, key: anytype, element: native_api.Element) !void {
+        try self.nativeById(component.elementKey(self.scope, key), element);
+    }
+
+    fn nativeById(self: *Ui, native_id: u64, element: native_api.Element) !void {
         std.debug.assert(!element.spec.isContainer()); // use nativeOpen
         const core = self.core;
-        const native_id = component.elementKey(self.scope, key);
         switch (element.spec.placement()) {
             .elsewhere => try core.reconciler.declare(core.gpa, native_id, 0, element, null),
             .view => {
@@ -360,7 +504,7 @@ pub const Ui = struct {
                 const index = try ctx.openContainerId(unit_id, .{ .layout = .{ .sizing = element.sizing } });
                 try ctx.appendContent(&placeholder.content);
                 ctx.closeContainer(index);
-                if (core.a11y.enabled) try a11y_api.nativeElement(core, native_id, index, false);
+                if (core.a11y.enabled) try a11y_api.nativeElement(core, native_id, index, false, element.spec == .rich_text);
             },
         }
     }
@@ -405,7 +549,7 @@ pub const Ui = struct {
             },
         });
         core.native_parents.appendAssumeCapacity(.{ .id = native_id, .index = index });
-        if (core.a11y.enabled) try a11y_api.nativeElement(core, native_id, index, true);
+        if (core.a11y.enabled) try a11y_api.nativeElement(core, native_id, index, true, false);
         self.depth += 1;
     }
 
@@ -723,4 +867,40 @@ fn declaration(options: Ui.Container) layout.ContainerDeclaration {
         }
     }
     return decl;
+}
+
+/// Whether text here is the platform's own (`Spec.rich_text`): the backend
+/// asks for it, and no element around it takes clicks, drags or focus,
+/// which need the text drawn under fabrum's own hit tests.
+fn domTextHere(core: *const Core) bool {
+    const backend = core.reconciler.backend orelse return false;
+    if (!backend.domText()) return false;
+    const units = core.context.units.items;
+    for (core.context.stack.items) |index| {
+        const id = units[index].id;
+        if (id == 0) continue;
+        if (core.clicks.contains(id) or core.pointers.contains(id) or core.focus_on_press.contains(id) or core.focusable.contains(id)) return false;
+    }
+    return true;
+}
+
+/// A run for the platform, with the look of a link applied under the
+/// run's own style.
+fn richRun(run: layout.rich_text.Run, link_style: layout.rich_text.RunStyle) native_api.Spec.RichRun {
+    const base: layout.rich_text.RunStyle = if (run.link != null) link_style else .{};
+    const own = run.style;
+    return .{
+        .start = @intCast(run.start),
+        .end = @intCast(run.end),
+        .font_family = own.font_family orelse base.font_family orelse "",
+        .monospace = own.monospace or base.monospace,
+        .font_weight = own.font_weight orelse base.font_weight,
+        .italic = own.italic or base.italic,
+        .font_size = own.font_size orelse base.font_size,
+        .color = own.color orelse base.color,
+        .background = if (own.background.isTransparent()) base.background else own.background,
+        .underline = own.underline or base.underline,
+        .strikethrough = own.strikethrough or base.strikethrough,
+        .link = run.link,
+    };
 }

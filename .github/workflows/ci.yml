@@ -146,6 +146,64 @@ jobs:
           path: .tools/validate
           if-no-files-found: ignore
 
+  web:
+    name: Web (Chromium, Firefox, WebKit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Cache the Zig compiler
+        id: zig
+        uses: actions/cache@v4
+        with:
+          path: .tools/zig
+          key: zig-compiler-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
+
+      - name: Install Zig
+        if: steps.zig.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          sha=1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o zig.tar.xz
+          echo "$sha  zig.tar.xz" | sha256sum -c -
+          mkdir -p .tools/zig
+          tar -xJf zig.tar.xz -C .tools/zig --strip-components=1
+          rm zig.tar.xz
+
+      - name: Add Zig to the path
+        run: echo "$GITHUB_WORKSPACE/.tools/zig" >> "$GITHUB_PATH"
+
+      - name: Cache the Zig build cache
+        uses: actions/cache@v4
+        with:
+          path: .tools/zig-cache
+          key: zig-build-web-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}-${{ github.sha }}
+          restore-keys: |
+            zig-build-web-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}-
+
+      - name: Cache Playwright and its browsers
+        uses: actions/cache@v4
+        with:
+          path: .tools/web-test
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('test/web/package-lock.json', 'test/web/setup.mjs') }}
+
+      - name: Install Playwright, its browsers and their system libraries
+        run: node test/web/setup.mjs --with-deps
+
+      - name: Build the web examples
+        run: zig build web --summary all
+
+      - name: Web module tests in Node
+        run: zig build test-web-node --summary all
+
+      - name: Browser tests (the examples and the DOM text)
+        run: zig build test-web --summary all
+
   macos:
     name: macOS (AppKit)
     runs-on: macos-latest
@@ -243,11 +301,66 @@ jobs:
           zig build test-win32-palette test-win32-fonts check-win32-policies --summary all
           zig build build-win32-overlays build-win32-text build-win32-rendering \
             build-win32-capture build-win32-scrolling build-win32-services \
-            build-win32-metrics build-win32-theme build-win32-controls --summary all
+            build-win32-metrics build-win32-theme build-win32-controls build-win32-widgets --summary all
 
-  # These tests open real windows. A hosted runner has a desktop session, but
-  # the tests depend on focus and timing, so a failure here does not fail the
-  # run. Move a step into the `windows` job when it passes on many runs.
+      - name: Single-window test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-single-window --summary all
+
+      - name: Text entry tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-text --summary all
+
+      - name: Rendering tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-rendering --summary all
+
+      - name: Capture tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-capture --summary all
+
+      - name: Scrolling tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-scrolling --summary all
+
+      - name: Drawn scroll tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-drawn-scroll --summary all
+
+      - name: Overlay tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-overlays --summary all
+
+      - name: Theme tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-theme --summary all
+
+      - name: Metrics tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-metrics --summary all
+
+      - name: Controls tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-controls --summary all
+
+      - name: Widgets tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-widgets --summary all
+
+  # These tests open real windows and are less stable on a hosted runner, so a
+  # failure here does not fail the run. Move a step into the `windows` job when
+  # it passes on many runs.
   windows-desktop:
     name: Windows desktop tests (not required)
     runs-on: windows-latest
@@ -290,29 +403,11 @@ jobs:
           restore-keys: |
             zig-build-desktop-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}-
 
-      - name: Window tests
-        timeout-minutes: 10
+      - name: Window tests (all native window tests)
+        timeout-minutes: 15
         run: zig build test-windows --summary all
 
-      - name: Overlay tests
-        if: always()
+      - name: Chooser and popup service tests
+        if: ${{ !cancelled() }}
         timeout-minutes: 10
-        run: zig build test-overlays --summary all
-
-      - name: Native control tests
-        if: always()
-        timeout-minutes: 10
-        run: |
-          zig build test-win32-controls test-win32-text test-win32-metrics test-win32-theme --summary all
-
-      - name: Native rendering and service tests
-        if: always()
-        timeout-minutes: 10
-        run: |
-          zig build test-win32-rendering test-win32-capture test-win32-services --summary all
-
-      - name: Native scrolling tests
-        if: always()
-        timeout-minutes: 10
-        run: |
-          zig build test-win32-scrolling test-win32-drawn-scroll --summary all
+        run: zig build test-win32-services --summary all

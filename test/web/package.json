@@ -1,0 +1,9 @@
+{
+  "name": "fabrum-web-tests",
+  "private": true,
+  "type": "module",
+  "description": "Browser tests of the web platform. Installed into .tools/web-test by setup.mjs, not here.",
+  "dependencies": {
+    "playwright": "1.65.1"
+  }
+}

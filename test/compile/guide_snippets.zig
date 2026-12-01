@@ -826,6 +826,61 @@ test "guide custom content measures draws fingerprints and releases explicitly" 
     try std.testing.expect(tile.released);
 }
 
+// docs/guides/custom-content.md, "Draw a terminal screen"
+const GridScreen = struct {
+    state: *const GridTerminal.State,
+
+    pub fn fillRow(self: *const GridScreen, row: u32, out: []layout.grid.Cell) void {
+        // write the row of the app's cells into `out`, one Cell for each column
+        @memcpy(out, self.state.cells[row * GridTerminal.cols ..][0..GridTerminal.cols]);
+    }
+
+    pub fn rowFingerprint(self: *const GridScreen, row: u32) u64 {
+        // the app's own count of the changes of the row
+        return self.state.versions[row];
+    }
+};
+
+const GridTerminal = struct {
+    const cols = 80;
+    const rows = 24;
+    pub const State = struct {
+        cells: [cols * rows]layout.grid.Cell = @splat(.{}),
+        versions: [rows]u64 = @splat(0),
+        size: layout.grid.Size = .{ .cols = cols, .rows = rows },
+    };
+    pub const Msg = union(enum) { key: app.KeyEvent, text: app.TextInput, resize: layout.grid.Size };
+    pub const Props = struct {};
+
+    pub fn update(state: *State, msg: Msg, _: *app.Update(GridTerminal)) void {
+        switch (msg) {
+            .resize => |size| state.size = size, // resize the terminal here
+            .key, .text => {}, // send the key to the program
+        }
+    }
+
+    pub fn view(ui: *app.Ui, state: *const State, _: Props) !void {
+        const on = ui.messages(GridTerminal);
+        const screen = try ui.arena().create(GridScreen);
+        screen.* = .{ .state = state };
+        try ui.grid("screen", .{
+            .style = .{ .font_size = 14 },
+            .on_key = on.handler(.key), // every key, raw: Tab, Escape, Control keys, releases
+            .on_text = on.handler(.text), // text from an input method
+            .on_resize = on.handler(.resize), // the columns and rows that fit the box
+        }, .init(GridScreen, screen, rows, cols, .{ .row = 0, .col = 0 }));
+    }
+};
+// end-guide-snippet
+
+test "guide grid terminal view fills rows and reports its size" {
+    var h: app.testing.Harness(.{}, GridTerminal) = try .init(.{}, .{ .viewport = .init(800, 400) });
+    defer h.deinit();
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.state().size.cols != GridTerminal.cols or h.state().size.rows != GridTerminal.rows);
+}
+
 // docs/guides/custom-content.md, "Use a renderer-specific picture"
 fn pictureExample(gpa: std.mem.Allocator) !void {
     if (comptime app.platform.kind == .appkit) {
