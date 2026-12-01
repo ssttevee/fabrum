@@ -304,7 +304,7 @@ pub fn Content(comptime TextContext: type) type {
 
         // Preparation: the part of the layout that does not depend on width.
 
-        const Span = struct { start: usize, end: usize, link: ?u32, style: Style, run: RunStyle, ascent: f32, height: f32 };
+        const Span = struct { start: usize, end: usize, link: ?u32, style: Style, run: RunStyle, background: Color = .transparent, ascent: f32, height: f32 };
         const TokenKind = enum { word, space, newline };
         const PieceInfo = struct { start: usize, end: usize, span: usize, w: f32, h: f32 };
         const Token = struct { start: usize, end: usize, kind: TokenKind, first: usize, count: usize, w: f32 };
@@ -361,7 +361,7 @@ pub fn Content(comptime TextContext: type) type {
                 {
                     var run_style = apply(self.style, if (run.link != null) self.link_style else .{});
                     run_style = apply(run_style, run.style);
-                    try spans.append(a, .{ .start = start, .end = end, .link = run.link, .style = run_style, .run = run.style, .ascent = 0, .height = 0 });
+                    try spans.append(a, .{ .start = start, .end = end, .link = run.link, .style = run_style, .run = run.style, .background = if (!run.style.background.isTransparent()) run.style.background else if (run.link != null) self.link_style.background else .transparent, .ascent = 0, .height = 0 });
                     pos = end;
                 }
             }
@@ -567,7 +567,9 @@ pub fn Content(comptime TextContext: type) type {
                     .space => {
                         if (pending) |_| unreachable;
                         // spaces that start a line are indentation
-                        if (!wrapping or !l.lineHasContent()) try l.commit(token) else pending = token;
+                        if (wrapping and l.wrap == .characters and l.x + token.w > w + 0.001) {
+                            try l.splitWord(token);
+                        } else if (!wrapping or !l.lineHasContent()) try l.commit(token) else pending = token;
                     },
                     .word => {
                         const gap: f32 = if (pending) |space| space.w else 0;
@@ -591,8 +593,8 @@ pub fn Content(comptime TextContext: type) type {
             var decorations: std.ArrayList(Fill) = .empty;
             for (l.fragments.items) |frag| {
                 const span = prepared.spans[spanIndexAt(prepared, frag.start)];
-                if (!span.run.background.isTransparent()) {
-                    try backgrounds.append(self.allocator, .{ .rect = .init(frag.x, frag.y, frag.w, frag.h), .color = span.run.background });
+                if (!span.background.isTransparent()) {
+                    try backgrounds.append(self.allocator, .{ .rect = .init(frag.x, frag.y, frag.w, frag.h), .color = span.background });
                 }
                 const link_decorated = span.link != null and self.link_style.underline;
                 if (span.run.underline or link_decorated) {
@@ -1151,4 +1153,16 @@ test "a long paragraph measures each word once and reuses its measurements" {
     try std.testing.expectEqual(first, calls);
     const laid = try rich.layoutAt(300);
     try std.testing.expect(laid.lines.len > 100);
+}
+
+test "character wrapping breaks long runs of spaces, and links can have a background" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var spaced = testRich(arena.allocator(), "a     b", &.{}, base.with(.{ .wrap_mode = .characters }));
+    const laid = try spaced.layoutAt(30);
+    for (laid.lines) |line| try std.testing.expect(line.w <= 30.001);
+
+    var rich = testRich(arena.allocator(), "ab", &.{.{ .start = 0, .end = 2, .link = 1 }}, base);
+    rich.link_style.background = .rgb(1, 2, 3);
+    try std.testing.expectEqual(1, (try rich.layoutAt(100)).backgrounds.len);
 }

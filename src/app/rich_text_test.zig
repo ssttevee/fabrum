@@ -189,3 +189,21 @@ test "only the link of a loose paragraph has the hand" {
     try h.moveTo(.init(origin.x + 100, origin.y + 5));
     try testing.expectEqual(app.Cursor.default, h.runtime.cursor());
 }
+
+test "a drag away from a link and back is no click" {
+    var h: Harness = try .init(.{}, .{ .viewport = .init(300, 300) });
+    defer h.deinit();
+    try h.frame();
+    const view = h.runtime.richText(docId(&h)).?;
+    var link: Vec2 = .zero;
+    for (view.laid().?.fragments) |frag| {
+        if (frag.link != null) link = .init(view.origin.x + frag.x + 2, view.origin.y + frag.y + 2);
+    }
+    var buttons: app.MouseEvent.Buttons = .empty;
+    buttons.set(app.MouseEvent.primary);
+    _ = try h.mouse(.{ .position = link, .pressed = buttons });
+    _ = try h.mouse(.{ .position = link.add(.init(0, 40)), .pressed = buttons });
+    _ = try h.mouse(.{ .position = link, .pressed = buttons });
+    _ = try h.mouse(.{ .position = link });
+    try testing.expectEqual(0, h.state().count);
+}

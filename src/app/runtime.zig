@@ -1587,6 +1587,11 @@ pub const Core = struct {
                 }
             }
         } else if (down and was_down) {
+            // a drag away from a link cancels its click, even if it comes back
+            if (self.link_press != null) {
+                const away = event.position.sub(self.press_point);
+                if (@abs(away.x) > self.drag_threshold or @abs(away.y) > self.drag_threshold) self.link_press = null;
+            }
             if (self.thumb_drag) |drag| {
                 if (self.scrolls.getPtr(drag.container)) |state| {
                     const delta = event.position.sub(drag.start_point);
@@ -1624,6 +1629,7 @@ pub const Core = struct {
         }
         if (event.long_press and down and !self.long_pressed) {
             self.long_pressed = true;
+            self.link_press = null;
             self.input.cancelClick();
             if (self.capture) |id| try self.deliverPointer(id, .long_press, event.position);
         }

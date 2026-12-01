@@ -46,9 +46,15 @@ Lay out one paragraph with inline runs of different styles, with wrapping, hit t
   - second paragraph with the same words, from the cache: 3.3 ms
   - new width on a prepared paragraph: 0.4 ms
   - The default `CachedContext` holds 1,024 entries. A view with more different words thrashes it.
+- 2026-12-01: Codex review. Findings fixed:
+  - A drag away from a link and back, or a long press, could still fire `on_link`. A drag past the threshold or a long press now cancels the link click.
+  - With `Wrap.characters`, long runs of spaces overflowed the box. Space tokens now break at graphemes.
+  - `link_style.background` was ignored. The span now holds the resolved background.
+- Review finding rejected: merged fragment widths are the sum of separately measured pieces, so kerning inside a merged fragment can differ from the drawn string. The design accepts no kerning across a measured piece. Only the width of a merged fragment is approximate. Hit tests inside a fragment measure the shaped prefix. Recorded as a follow-up.
 
 ## Follow-ups
 
+- Fragment widths are sums of measured pieces. Measure merged fragments once if kerning drift shows in practice.
 - Selection (FW-009) uses `Runtime.richText(id)` and the `View` queries. A view is valid for one frame only.
 - A paragraph is laid out again each frame, as the view is rebuilt. A cache in the runtime, keyed by the fingerprint and width, would remove the 3 ms for a long paragraph. Raise the default `CachedContext` size or give rich text its own piece cache.
 - Line breaking is at spaces and `\n` only. There is no break after a hyphen, and no UAX #14 rules. CJK text is one long word that breaks at graphemes.
