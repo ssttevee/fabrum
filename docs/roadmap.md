@@ -1,6 +1,7 @@
 # Roadmap to 0.1: web, rich text, long lists and platform parity
 
-Status: the work stream is done and fabrum 0.1.0 is ready to tag (2026-12-01).
+Status: the work stream is done (2026-12-01). The tag of fabrum 0.1.0 waits for
+FW-016 or its removal from the release, FW-024 and the manual checks.
 The work items are in [work/README.md](work/README.md). The decisions in this
 document are the design record. Each section says what is done and what is
 left. Section 13 collects the open follow-ups.

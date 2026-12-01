@@ -139,7 +139,7 @@ platform, rich text, long lists, validated platforms and accessibility.
 
 - CI on Linux, macOS, Windows and the web. A Linux container with GTK 4, Xvfb,
   Weston, sway, ibus and AT-SPI tools (`tools/linux/run.sh`).
-- Windows desktop tests in CI (`zig build test-win32-*`).
+- Windows desktop tests in CI, as separate `test-win32-*` build steps.
 - A release checklist for manual checks:
   [docs/release-checklist.md](docs/release-checklist.md).
 - New guides: virtual lists, accessibility, and custom content. New design
