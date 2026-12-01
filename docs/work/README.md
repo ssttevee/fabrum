@@ -12,7 +12,7 @@ Status values: Planned, In progress, Review, Merged, Blocked.
 | [FW-004](FW-004-rich-text-layout.md) | Rich text layout | none | In progress |
 | [FW-005](FW-005-web-dom-controls.md) | Web DOM controls | FW-003 | Planned |
 | [FW-006](FW-006-web-services-pwa.md) | Web services, PWA and browser tests | FW-003 | Planned |
-| [FW-007](FW-007-virtual-list.md) | Virtual list | FW-002 | Planned |
+| [FW-007](FW-007-virtual-list.md) | Virtual list | FW-002 | In progress |
 | [FW-008](FW-008-gtk-linux-validation.md) | GTK 4 validated on Linux | FW-001 | Planned |
 | [FW-009](FW-009-text-selection.md) | Selection and copy across text | FW-004, FW-007 | Planned |
 | [FW-010](FW-010-grid-content.md) | Grid content for terminals | FW-003 | Planned |
