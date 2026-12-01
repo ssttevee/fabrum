@@ -16,6 +16,7 @@ Give the web platform its services, make the example an installable PWA under a 
 - Playwright tests for Chromium, Firefox and WebKit, installed in `.tools/` (ignored by git), run by `zig build test-web`.
 - A CI job for the web build and `test-web` (extends FW-001).
 - A manual checklist for Android Chrome and iOS Safari in `docs/platforms.md`.
+- Run `zig build test-web-node` in the CI web job (from FW-003).
 
 ## Acceptance criteria
 

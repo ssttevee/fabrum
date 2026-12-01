@@ -1,6 +1,6 @@
 # FW-003: Web platform core
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** none
 - **Branch:** `fw/003-web-core`
 
@@ -78,6 +78,8 @@ Run a fabrum app in the browser: `.web` platform, wasm32 build, JS host, frame l
     shapes is a follow-up.
   - Letter spacing without the canvas property draws per character. It is a rare fallback; the
     docs say so.
+- 2026-12-01: Merged into `trunk`. The merge with FW-004 needed a fix: `rich_text` in the Canvas2D encoder (fragments as `text` operations, fills as `rect` operations), `@alignCast` in the rich text content glue for wasm32, and `italic` in the CSS font string.
+- 2026-12-01: Orchestrator decisions on the open questions: CI runs `test-web-node` (FW-006 adds the web job). The keyboard exit policy for drawn focus goes to FW-014. A manual pass in Safari.app goes on the release checklist (FW-017).
 
 ## Follow-ups
 

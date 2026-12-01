@@ -8,9 +8,9 @@ Status values: Planned, In progress, Review, Merged, Blocked.
 |---|---|---|---|
 | [FW-001](FW-001-ci-linux-container.md) | CI and a Linux container | none | Merged |
 | [FW-002](FW-002-layout-breadth-bench.md) | Layout breadth without a hard limit, and a benchmark | none | Merged |
-| [FW-003](FW-003-web-core.md) | Web platform core | none | In progress |
+| [FW-003](FW-003-web-core.md) | Web platform core | none | Merged |
 | [FW-004](FW-004-rich-text-layout.md) | Rich text layout | none | Merged |
-| [FW-005](FW-005-web-dom-controls.md) | Web DOM controls | FW-003 | Planned |
+| [FW-005](FW-005-web-dom-controls.md) | Web DOM controls | FW-003 | In progress |
 | [FW-006](FW-006-web-services-pwa.md) | Web services, PWA and browser tests | FW-003 | Planned |
 | [FW-007](FW-007-virtual-list.md) | Virtual list | FW-002 | In progress |
 | [FW-008](FW-008-gtk-linux-validation.md) | GTK 4 validated on Linux | FW-001 | In progress |

@@ -14,6 +14,7 @@ Tag fabrum 0.1.0 with a change log and an up-to-date README.
 - `build.zig.zon` version 0.1.0.
 - README: platform table, known gaps, web instructions, related packages.
 - Tag `v0.1.0` locally; push only with approval.
+- A manual pass of the web example in Safari.app (from FW-003).
 
 ## Acceptance criteria
 
