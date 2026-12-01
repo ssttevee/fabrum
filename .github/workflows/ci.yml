@@ -146,6 +146,64 @@ jobs:
           path: .tools/validate
           if-no-files-found: ignore
 
+  web:
+    name: Web (Chromium, Firefox, WebKit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Cache the Zig compiler
+        id: zig
+        uses: actions/cache@v4
+        with:
+          path: .tools/zig
+          key: zig-compiler-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
+
+      - name: Install Zig
+        if: steps.zig.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          sha=1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o zig.tar.xz
+          echo "$sha  zig.tar.xz" | sha256sum -c -
+          mkdir -p .tools/zig
+          tar -xJf zig.tar.xz -C .tools/zig --strip-components=1
+          rm zig.tar.xz
+
+      - name: Add Zig to the path
+        run: echo "$GITHUB_WORKSPACE/.tools/zig" >> "$GITHUB_PATH"
+
+      - name: Cache the Zig build cache
+        uses: actions/cache@v4
+        with:
+          path: .tools/zig-cache
+          key: zig-build-web-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}-${{ github.sha }}
+          restore-keys: |
+            zig-build-web-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}-
+
+      - name: Cache Playwright and its browsers
+        uses: actions/cache@v4
+        with:
+          path: .tools/web-test
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('test/web/package-lock.json', 'test/web/setup.mjs') }}
+
+      - name: Install Playwright, its browsers and their system libraries
+        run: node test/web/setup.mjs --with-deps
+
+      - name: Build the web examples
+        run: zig build web --summary all
+
+      - name: Web module tests in Node
+        run: zig build test-web-node --summary all
+
+      - name: Browser tests
+        run: zig build test-web --summary all
+
   macos:
     name: macOS (AppKit)
     runs-on: macos-latest

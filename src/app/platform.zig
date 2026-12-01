@@ -58,6 +58,10 @@
 //! `close-request`. `Update.close` approves its window; `Update.quit` approves
 //! its window and asks the other windows. `Update.cancelClose` cancels the request.
 //!
+//! The web platform provides all of them but `openDirectory` and `quit`
+//! (which does nothing), with `<dialog>`, a popover and `<input type=file>`;
+//! see `platform/web/services.zig`.
+//!
 //! On `none`, the host passes its own `Services` in
 //! `Runtime.Options.services`, or none.
 //!

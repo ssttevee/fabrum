@@ -46,10 +46,12 @@ const stamp = createHash("sha256")
   .update(readFileSync(path.join(here, "package.json")))
   .update(existsSync(lock) ? readFileSync(lock) : "")
   .update(engines.join(","))
-  .update(withDeps ? "deps" : "")
   .digest("hex");
+const playwrightBin = path.join(toolDir, "node_modules", ".bin", "playwright");
 const marker = path.join(toolDir, ".ready");
 if (existsSync(marker) && readFileSync(marker, "utf8") === stamp && existsSync(path.join(toolDir, "node_modules", "playwright"))) {
+  // the system libraries are not in the cache of .tools: a fresh machine needs them each time
+  if (withDeps) run(playwrightBin, ["install-deps", ...engines]);
   console.log("setup: Playwright is installed in .tools/web-test");
   process.exit(0);
 }
@@ -62,6 +64,6 @@ if (existsSync(lock)) {
   cpSync(path.join(toolDir, "package-lock.json"), lock);
   console.log("setup: wrote test/web/package-lock.json; commit it");
 }
-run(path.join(toolDir, "node_modules", ".bin", "playwright"), ["install", ...(withDeps ? ["--with-deps"] : []), ...engines]);
+run(playwrightBin, ["install", ...(withDeps ? ["--with-deps"] : []), ...engines]);
 writeFileSync(marker, stamp);
 console.log("setup: done");
