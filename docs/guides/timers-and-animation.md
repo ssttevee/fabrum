@@ -152,7 +152,11 @@ the host may wait indefinitely for input or a posted message. Input and
 message delivery make it dirty. Cross-thread posts additionally call
 `Platform.requestFrame`, which must wake a sleeping host.
 
-A toolkit `App` handles this for you. A [custom host](hosting.md) should
+A toolkit `App` handles this for you. The AppKit, GTK and Win32 hosts arm
+one timer for each window for the earliest future deadline, and cancel it
+when the app is idle. The web host does the same with `setTimeout`. See
+[frame scheduling](../platforms.md#frame-scheduling) for each host. A
+[custom host](hosting.md) should
 render at an appropriate display cadence when animation asks for immediate
 frames, arm a timer for future deadlines, and sleep when there is no work.
 Do not spin in a tight loop because `ui.animate` keeps returning an
