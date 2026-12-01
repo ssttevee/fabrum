@@ -206,31 +206,8 @@ pub const Writer = struct {
         try self.id64(n.parent);
         try self.id64(n.prev);
         try self.u32_(@intFromEnum(n.role));
-        var flags: u32 = 0;
-        const set = struct {
-            fn bit(flags_: *u32, which: NodeFlag, on: bool) void {
-                if (on) flags_.* |= @as(u32, 1) << @intFromEnum(which);
-            }
-        }.bit;
-        set(&flags, .checked_present, n.checked != null);
-        set(&flags, .checked, n.checked orelse false);
-        set(&flags, .selected_present, n.selected != null);
-        set(&flags, .selected, n.selected orelse false);
-        set(&flags, .expanded_present, n.expanded != null);
-        set(&flags, .expanded, n.expanded orelse false);
-        set(&flags, .disabled, n.disabled);
-        set(&flags, .busy, n.busy);
-        set(&flags, .focusable, n.focusable);
-        set(&flags, .focused, n.focused);
-        set(&flags, .native, n.native != null);
-        set(&flags, .index_present, n.index != null);
-        set(&flags, .count_present, n.count != null);
-        set(&flags, .link, n.link != null);
-        try self.u32_(flags);
-        var actions: u32 = 0;
-        var it = n.actions.iterator();
-        while (it.next()) |kind| actions |= @as(u32, 1) << @intFromEnum(kind);
-        try self.u32_(actions);
+        try self.u32_(n.flagBits());
+        try self.u32_(n.actionBits());
         try self.f32_(n.frame.x);
         try self.f32_(n.frame.y);
         try self.f32_(n.frame.w);
@@ -274,22 +251,7 @@ pub const Writer = struct {
 };
 
 /// The bits of a node's flags in an accessibility batch.
-pub const NodeFlag = enum(u5) {
-    checked_present,
-    checked,
-    selected_present,
-    selected,
-    expanded_present,
-    expanded,
-    disabled,
-    busy,
-    focusable,
-    focused,
-    native,
-    index_present,
-    count_present,
-    link,
-};
+pub const NodeFlag = a11y.NodeFlag;
 
 /// The kinds of `native.Spec`, in the order of the union: the tags of
 /// a spec record.

@@ -206,6 +206,35 @@ const CHost = extern struct {
     event: *const fn (ctx: *anyopaque, id: u64, kind: EventKind, number: f64, text: ?[*]const u8, len: usize) callconv(.c) void,
     should_close: *const fn (ctx: *anyopaque, quit: c_int) callconv(.c) bool,
     will_terminate: *const fn (ctx: *anyopaque) callconv(.c) void,
+    ax_state: *const fn (ctx: *anyopaque, enabled: c_int) callconv(.c) void,
+    ax_action: *const fn (ctx: *anyopaque, id: u64, action: c_int, argument: f64) callconv(.c) bool,
+};
+
+/// One node of the accessibility tree, as in shell.m. Strings are valid for
+/// the call.
+const CAxNode = extern struct {
+    id: u64,
+    parent: u64,
+    owner: u64,
+    native: u64,
+    role: c_int,
+    flags: c_uint,
+    actions: c_uint,
+    level: c_uint,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    index: c_long,
+    count: c_long,
+    label: [*]const u8,
+    label_len: usize,
+    value_kind: c_int,
+    text: [*]const u8,
+    text_len: usize,
+    now: f64,
+    min: f64,
+    max: f64,
 };
 
 /// Called with text, or null for none, valid for the call.
@@ -346,6 +375,14 @@ extern fn fabrum_appkit_newline(handle: *anyopaque) callconv(.c) void;
 extern fn fabrum_appkit_slide(handle: *anyopaque, value: f64) callconv(.c) void;
 extern fn fabrum_appkit_tab(context: ?*anyopaque, forward: c_int) callconv(.c) void;
 extern fn fabrum_appkit_answer_alert(context: ?*anyopaque, index: c_int) callconv(.c) void;
+extern fn fabrum_appkit_ax_update(context: ?*anyopaque, nodes: [*]const CAxNode, count: usize, focused: u64) callconv(.c) void;
+extern fn fabrum_appkit_ax_dump(context: ?*anyopaque, out: [*]u8, cap: usize) callconv(.c) usize;
+extern fn fabrum_appkit_ax_perform(context: ?*anyopaque, role: [*:0]const u8, label: [*:0]const u8, action: c_int, argument: f64) callconv(.c) bool;
+extern fn fabrum_appkit_ax_hit(context: ?*anyopaque, x: f64, y: f64, out: [*]u8, cap: usize) callconv(.c) usize;
+extern fn fabrum_appkit_ax_focused(context: ?*anyopaque, out: [*]u8, cap: usize) callconv(.c) usize;
+extern fn fabrum_appkit_ax_notifications(context: ?*anyopaque, out: [*]u8, cap: usize) callconv(.c) usize;
+extern fn fabrum_appkit_ax_clear_notifications(context: ?*anyopaque) callconv(.c) void;
+extern fn fabrum_appkit_ax_enable(context: ?*anyopaque) callconv(.c) void;
 extern fn fabrum_appkit_choose_menu(context: ?*anyopaque, menu: [*:0]const u8, title: [*:0]const u8) callconv(.c) bool;
 extern fn fabrum_appkit_resize(context: ?*anyopaque, width: f64, height: f64) callconv(.c) void;
 extern fn fabrum_appkit_describe_focus(context: ?*anyopaque, out: [*]u8, cap: usize) callconv(.c) usize;
@@ -700,6 +737,8 @@ pub fn WindowWith(comptime RootComponent: type, comptime RendererType: type, com
         terminating: bool = false,
         application: ?*ApplicationWith(Renderer) = null,
         window_id: ?app.WindowId = null,
+        /// The accessibility tree handed to AppKit, reused between frames.
+        ax_nodes: std.ArrayList(CAxNode) = .empty,
 
         const Self = @This();
 
@@ -789,6 +828,8 @@ pub fn WindowWith(comptime RootComponent: type, comptime RendererType: type, com
                 .event = event,
                 .should_close = shouldClose,
                 .will_terminate = willTerminate,
+                .ax_state = axState,
+                .ax_action = axAction,
             });
             self.backend.window = self.native_window;
             fabrum_appkit_request_frame(self.native_window);
@@ -803,6 +844,7 @@ pub fn WindowWith(comptime RootComponent: type, comptime RendererType: type, com
             if (self.native_window) |window| fabrum_appkit_invalidate(window);
             self.runtime.cancelTasks();
             self.runtime.deinit();
+            self.ax_nodes.deinit(self.backend.gpa);
             self.backend.deinit();
             self.renderer.deinit();
             if (self.native_window) |window| fabrum_appkit_release(window);
@@ -845,7 +887,68 @@ pub fn WindowWith(comptime RootComponent: type, comptime RendererType: type, com
                 std.log.err("frame failed: {t}", .{err});
                 return;
             };
+            self.sendAccessibility();
             self.afterInput();
+        }
+
+        /// Assistive technology asked for the tree, or let it go. The
+        /// first frame after it is asked for has the tree.
+        fn axState(ctx: *anyopaque, enabled: c_int) callconv(.c) void {
+            const self = cast(ctx);
+            self.runtime.setAccessibility(enabled != 0);
+            if (self.native_window) |window| fabrum_appkit_request_frame(window);
+        }
+
+        /// Does what assistive technology asked of a node: its message
+        /// goes through the element's handler, as a click does.
+        fn axAction(ctx: *anyopaque, id: u64, action: c_int, argument: f64) callconv(.c) bool {
+            const self = cast(ctx);
+            const kind = std.enums.fromInt(app.a11y.ActionKind, action) orelse return false;
+            self.runtime.accessibilityAction(id, kind, if (kind == .set_value) argument else null) catch return false;
+            self.afterInput();
+            return true;
+        }
+
+        /// Gives AppKit the tree after a frame that changed it. AppKit
+        /// keeps its elements by node ID and posts the notifications.
+        fn sendAccessibility(self: *Self) void {
+            const window = self.native_window orelse return;
+            if (!self.runtime.accessibilityEnabled()) return;
+            if (self.runtime.accessibilityDiff().isEmpty()) return;
+            const tree = self.runtime.accessibilityTree();
+            self.ax_nodes.clearRetainingCapacity();
+            self.ax_nodes.ensureTotalCapacity(self.backend.gpa, tree.nodes.len) catch return;
+            for (tree.nodes) |n| {
+                self.ax_nodes.appendAssumeCapacity(.{
+                    .id = n.id,
+                    .parent = n.parent,
+                    .owner = n.owner,
+                    .native = n.native orelse 0,
+                    .role = @intFromEnum(n.role),
+                    .flags = n.flagBits(),
+                    .actions = n.actionBits(),
+                    .level = n.level,
+                    .x = n.frame.x,
+                    .y = n.frame.y,
+                    .w = n.frame.w,
+                    .h = n.frame.h,
+                    .index = if (n.index) |i| @intCast(i) else -1,
+                    .count = if (n.count) |c| @intCast(c) else -1,
+                    .label = n.label.ptr,
+                    .label_len = n.label.len,
+                    .value_kind = switch (n.value) {
+                        .none => 0,
+                        .text => 1,
+                        .number => 2,
+                    },
+                    .text = if (n.value == .text) n.value.text.ptr else n.label.ptr,
+                    .text_len = if (n.value == .text) n.value.text.len else 0,
+                    .now = if (n.value == .number) n.value.number.now else 0,
+                    .min = if (n.value == .number) n.value.number.min else 0,
+                    .max = if (n.value == .number) n.value.number.max else 0,
+                });
+            }
+            fabrum_appkit_ax_update(window, self.ax_nodes.items.ptr, self.ax_nodes.items.len, tree.focused);
         }
 
         fn drawLayer(ctx: *anyopaque, layer: c_uint, cg: *CGContext, width: f64, height: f64) callconv(.c) void {
@@ -1603,6 +1706,40 @@ pub const WindowAutomation = struct {
     /// Whether a menu item is enabled, as the menu bar shows it.
     pub fn menuEnabled(self: WindowAutomation, menu: [:0]const u8, title: [:0]const u8) bool {
         return fabrum_appkit_menu_enabled(self.context, menu, title);
+    }
+    /// What the accessibility API of the window's content reports: one
+    /// line for each object, depth first, as `role|subrole|label|value|frame|flags`,
+    /// the frame in screen points and the flags as two digits (enabled,
+    /// focused). Asks for the tree first, as assistive technology does.
+    pub fn accessibilityDump(self: WindowAutomation, buffer: []u8) []const u8 {
+        return buffer[0..fabrum_appkit_ax_dump(self.context, buffer.ptr, buffer.len)];
+    }
+    /// Asks for the accessibility tree, as a first query from assistive
+    /// technology does.
+    pub fn accessibilityEnable(self: WindowAutomation) void {
+        fabrum_appkit_ax_enable(self.context);
+    }
+    /// Does an action to the object with `role` and `label` through the
+    /// accessibility API, as VoiceOver would. Returns whether it found
+    /// one and the object did it.
+    pub fn accessibilityPerform(self: WindowAutomation, role: [:0]const u8, label: [:0]const u8, action: app.a11y.ActionKind, argument: f64) bool {
+        return fabrum_appkit_ax_perform(self.context, role, label, @intFromEnum(action), argument);
+    }
+    /// The role and label (`role|label`) of what `accessibilityHitTest:` finds
+    /// at a point of the content, in points from its top left.
+    pub fn accessibilityHit(self: WindowAutomation, x: f64, y: f64, buffer: []u8) []const u8 {
+        return buffer[0..fabrum_appkit_ax_hit(self.context, x, y, buffer.ptr, buffer.len)];
+    }
+    /// The role and label (`role|label`) of `accessibilityFocusedUIElement`.
+    pub fn accessibilityFocused(self: WindowAutomation, buffer: []u8) []const u8 {
+        return buffer[0..fabrum_appkit_ax_focused(self.context, buffer.ptr, buffer.len)];
+    }
+    /// The accessibility notifications posted so far, one name for each line.
+    pub fn accessibilityNotifications(self: WindowAutomation, buffer: []u8) []const u8 {
+        return buffer[0..fabrum_appkit_ax_notifications(self.context, buffer.ptr, buffer.len)];
+    }
+    pub fn clearAccessibilityNotifications(self: WindowAutomation) void {
+        fabrum_appkit_ax_clear_notifications(self.context);
     }
     pub fn synthesizeKey(self: WindowAutomation, key_code: c_ushort, characters: [:0]const u8, shift: bool) void {
         fabrum_appkit_synthesize_key(self.context, key_code, characters, shift);

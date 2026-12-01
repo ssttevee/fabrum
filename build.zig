@@ -149,6 +149,20 @@ pub fn build(b: *std.Build) void {
             b.step("build-appkit-input", "Compile the AppKit input tests without opening windows").dependOn(&input.step);
             input_run.step.dependOn(&timed_run.step);
             run.step.dependOn(&input_run.step);
+            const ax = b.addExecutable(.{
+                .name = "native-appkit-a11y-tests",
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path("test/native_appkit_a11y.zig"),
+                    .target = target,
+                    .optimize = optimize,
+                    .imports = &.{.{ .name = "fabrum", .module = mod }},
+                }),
+            });
+            const ax_run = b.addRunArtifact(ax);
+            b.step("test-appkit-a11y", "Run the accessibility tree tests of drawn content on AppKit (requires a desktop)").dependOn(&ax_run.step);
+            b.step("build-appkit-a11y", "Compile the AppKit accessibility tests without opening windows").dependOn(&ax.step);
+            ax_run.step.dependOn(&input_run.step);
+            run.step.dependOn(&ax_run.step);
         }
         if (features.win32) {
             var previous: *std.Build.Step = &single_run.step;

@@ -170,6 +170,25 @@ pub const TextSemantics = struct {
     label: ?[]const u8 = null,
 };
 
+/// The bits of `Node.flagBits`, for platform bridges that hand a node over
+/// as plain numbers.
+pub const NodeFlag = enum(u5) {
+    checked_present,
+    checked,
+    selected_present,
+    selected,
+    expanded_present,
+    expanded,
+    disabled,
+    busy,
+    focusable,
+    focused,
+    native,
+    index_present,
+    count_present,
+    link,
+};
+
 /// A node of the tree.
 pub const Node = struct {
     /// The element's layout ID (a native element's ID for a placeholder).
@@ -201,11 +220,48 @@ pub const Node = struct {
     native: ?native.Id = null,
     /// The link ID of a link of rich text.
     link: ?u32 = null,
+    /// The nearest native element that holds this node, or zero for the
+    /// window: a node inside a native scroll view belongs to it.
+    owner: u64 = 0,
     /// The declaration in this frame that made the node. Valid until the
     /// next frame; the diff does not compare it.
     decl: u32 = no_decl,
 
     pub const no_decl = std.math.maxInt(u32);
+
+    /// The states of the node as bits, see `NodeFlag`.
+    pub fn flagBits(n: Node) u32 {
+        var flags: u32 = 0;
+        const set = struct {
+            fn bit(flags_: *u32, which: NodeFlag, on: bool) void {
+                if (on) flags_.* |= @as(u32, 1) << @intFromEnum(which);
+            }
+        }.bit;
+        set(&flags, .checked_present, n.checked != null);
+        set(&flags, .checked, n.checked orelse false);
+        set(&flags, .selected_present, n.selected != null);
+        set(&flags, .selected, n.selected orelse false);
+        set(&flags, .expanded_present, n.expanded != null);
+        set(&flags, .expanded, n.expanded orelse false);
+        set(&flags, .disabled, n.disabled);
+        set(&flags, .busy, n.busy);
+        set(&flags, .focusable, n.focusable);
+        set(&flags, .focused, n.focused);
+        set(&flags, .native, n.native != null);
+        set(&flags, .index_present, n.index != null);
+        set(&flags, .count_present, n.count != null);
+        set(&flags, .link, n.link != null);
+        return flags;
+    }
+
+    /// The actions of the node as bits: bit `i` is the `ActionKind` with
+    /// index `i`.
+    pub fn actionBits(n: Node) u32 {
+        var bits: u32 = 0;
+        var it = n.actions.iterator();
+        while (it.next()) |kind| bits |= @as(u32, 1) << @intFromEnum(kind);
+        return bits;
+    }
 
     pub fn eql(a: Node, b: Node) bool {
         return a.id == b.id and a.parent == b.parent and a.prev == b.prev and a.role == b.role and
@@ -213,7 +269,7 @@ pub const Node = struct {
             a.checked == b.checked and a.selected == b.selected and a.expanded == b.expanded and
             a.disabled == b.disabled and a.busy == b.busy and a.focusable == b.focusable and a.focused == b.focused and
             std.meta.eql(a.actions, b.actions) and a.index == b.index and a.count == b.count and
-            a.native == b.native and a.link == b.link and
+            a.native == b.native and a.link == b.link and a.owner == b.owner and
             a.frame.x == b.frame.x and a.frame.y == b.frame.y and a.frame.w == b.frame.w and a.frame.h == b.frame.h;
     }
 };
@@ -535,6 +591,9 @@ pub fn build(core: *Core) Allocator.Error!void {
     const node_of = try arena.alloc(u32, state.decls.items.len);
     @memset(node_of, none);
     var last_top: u64 = 0;
+    // the native element that holds each declaration, or zero
+    const owner_of = try arena.alloc(u64, state.decls.items.len);
+    @memset(owner_of, 0);
 
     const focus = core.focus;
     const units = core.context.units.items;
@@ -543,12 +602,16 @@ pub fn build(core: *Core) Allocator.Error!void {
         const unit = &units[decl.unit];
         var parent_id: u64 = 0;
         var prev: u64 = 0;
+        var owner: u64 = 0;
         if (decl.parent != none) {
             parent_id = state.decls.items[decl.parent].id;
             prev = last_child[decl.parent];
+            const up = state.decls.items[decl.parent];
+            owner = if (up.native_id) |native_id| native_id else owner_of[decl.parent];
         } else {
             prev = last_top;
         }
+        owner_of[i] = owner;
         // an ID that repeats would make two nodes of one: the first one wins
         if (index.contains(decl.id)) continue;
 
@@ -566,6 +629,7 @@ pub fn build(core: *Core) Allocator.Error!void {
             .index = decl.sem.index,
             .count = decl.sem.count,
             .native = decl.native_id,
+            .owner = owner,
             .frame = visibleFrame(core, unit),
             .decl = @intCast(i),
         };
@@ -599,7 +663,7 @@ pub fn build(core: *Core) Allocator.Error!void {
         node_of[i] = at;
         if (decl.parent != none) last_child[decl.parent] = node.id else last_top = node.id;
 
-        if (decl.kind == .rich) try links(core, arena, &nodes, index, decl, unit, node.id, node.frame, @intCast(i));
+        if (decl.kind == .rich) try links(core, arena, &nodes, index, decl, unit, node.id, node.frame, @intCast(i), owner);
     }
 
     var tree: Tree = .{ .nodes = nodes.items, .focused = 0, .viewport = core.viewport };
@@ -679,6 +743,7 @@ fn links(
     parent_id: u64,
     parent_frame: Rect,
     decl_index: u32,
+    owner: u64,
 ) Allocator.Error!void {
     const content = decl.content orelse return;
     const view: layout.rich_text.View = .{ .content = content, .origin = .init(unit.bbox.x, unit.bbox.y) };
@@ -728,6 +793,7 @@ fn links(
             .actions = actions,
             .frame = frame,
             .link = link_id,
+            .owner = owner,
             .decl = decl_index,
         });
         try index.put(core.gpa, id, at);

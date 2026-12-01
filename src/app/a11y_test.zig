@@ -270,6 +270,9 @@ test "a virtual list has its row count, and only the rows near the view are node
     }
     try testing.expect(rows > 0 and rows < 20);
     try testing.expectEqual(0, first.?);
+    // the text of a row is a node inside the row
+    const text = try h.expectRole(.text, "name 0");
+    try testing.expect(h.a11yTree().find(text.parent).?.role == .list_item);
 
     // scrolled, the rows are other nodes, with their own indexes
     _ = try h.scroll("name 0", .init(0, 600));
@@ -279,4 +282,19 @@ test "a virtual list has its row count, and only the rows near the view are node
     }
     try testing.expect(min_index > 20);
     try testing.expect(h.findLabel("name 0") == null);
+}
+
+test "a list in a native scroll view has its rows and their texts" {
+    var h: app.testing.Harness(.{}, Names) = try .init(.{}, .{ .viewport = .init(200, 100), .widgets = .native });
+    defer h.deinit();
+    try h.frame();
+    try h.frame();
+    const list = try h.expectRole(.list, "Names");
+    try testing.expectEqual(200, list.count.?);
+    try testing.expect(list.native != null);
+    const text = try h.expectRole(.text, "name 0");
+    const row = h.a11yTree().find(text.parent).?;
+    try testing.expectEqual(a11y.Role.list_item, row.role);
+    try testing.expectEqual(list.id, row.parent);
+    try testing.expectEqual(list.native.?, text.owner);
 }
