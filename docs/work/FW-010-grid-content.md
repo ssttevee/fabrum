@@ -1,6 +1,6 @@
 # FW-010: Grid content for terminals
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** FW-003
 - **Branch:** `fw/010-grid-content`
 
@@ -81,6 +81,7 @@ Draw a cell grid (a terminal screen) on all built-in renderers, with damage by r
     not to the one that got the press. A terminal app tolerates an unmatched
     release, and tracking the recipient adds state to the runtime. `Focus.raw`
     now says that an element that loses focus should forget its held keys.
+- 2026-12-01: Merged into `trunk` (a conflict in the web example list of `build.zig`). The orchestrator made `examples/web/grid.html` a PWA page like the others and linked it from the Pages index. Orchestrator answers: the generic `cellMetrics` is accepted. Key release tracking for `Focus.raw` is a follow-up.
 
 ## Follow-ups
 
