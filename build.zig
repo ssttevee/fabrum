@@ -480,6 +480,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     };
     var counter_wasm: ?std.Build.LazyPath = null;
     var form_wasm: ?std.Build.LazyPath = null;
+    var grid_wasm: ?std.Build.LazyPath = null;
     for (examples) |example| {
         const exe = b.addExecutable(.{
             .name = example.name,
@@ -502,9 +503,10 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
         web_step.dependOn(&b.addInstallFileWithDir(b.path(example.page), dir, "index.html").step);
         if (std.mem.eql(u8, example.name, "counter")) counter_wasm = exe.getEmittedBin();
         if (std.mem.eql(u8, example.name, "form")) form_wasm = exe.getEmittedBin();
+        if (std.mem.eql(u8, example.name, "grid")) grid_wasm = exe.getEmittedBin();
     }
 
-    const node_step = b.step("test-web-node", "Run the web modules in Node, without a browser: the counter's frame loop and command buffer, and the form's DOM controls on a fake DOM (needs node)");
+    const node_step = b.step("test-web-node", "Run the web modules in Node, without a browser: the counter's frame loop and command buffer, the form's DOM controls on a fake DOM, and the grid's rows (needs node)");
     const node = b.addSystemCommand(&.{"node"});
     node.addFileArg(b.path("test/web/node_test.mjs"));
     node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
@@ -515,6 +517,11 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     controls_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
     controls_node.addFileArg(form_wasm.?);
     node_step.dependOn(&controls_node.step);
+    const grid_node = b.addSystemCommand(&.{"node"});
+    grid_node.addFileArg(b.path("test/web/grid_test.mjs"));
+    grid_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
+    grid_node.addFileArg(grid_wasm.?);
+    node_step.dependOn(&grid_node.step);
 }
 
 const Features = struct {
