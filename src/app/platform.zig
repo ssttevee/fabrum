@@ -23,7 +23,8 @@
 //! errors when used, so code naming them must sit behind a `kind` check.
 //!
 //! Only `appkit` (`native` on macOS), `gtk` (`native` on Linux, or `gtk`
-//! anywhere GTK 4 is), `win32` (`native` on Windows) and `none` exist so far.
+//! anywhere GTK 4 is), `win32` (`native` on Windows), `web` (`native` on
+//! wasm32-freestanding) and `none` exist so far.
 //! Building `fabrum.app` for any other platform is a compile error; `fabrum.layout`
 //! alone builds with any option.
 //!
@@ -83,6 +84,8 @@ pub const Option = enum {
     native,
     /// GTK 4, on any OS that has it.
     gtk,
+    /// The browser, for `wasm32-freestanding`. Same as `native` there.
+    web,
     /// Qt, on any OS that has it. Not implemented yet.
     qt,
     /// A portable window from SDL, with drawn widgets. Not implemented yet.
@@ -98,7 +101,7 @@ pub const Kind = enum { appkit, win32, web, gtk, qt, sdl, none };
 
 /// The `platform` option this fabrum was built with.
 pub const option: Option = std.meta.stringToEnum(Option, options.platform) orelse
-    @compileError("fabrum: unknown platform option '" ++ options.platform ++ "'; it is one of native, gtk, qt, sdl or none");
+    @compileError("fabrum: unknown platform option '" ++ options.platform ++ "'; it is one of native, gtk, web, qt, sdl or none");
 
 /// The platform this program uses, from `option` and the target OS.
 pub const kind: Kind = resolve(option, builtin.target.os.tag, builtin.target.cpu.arch);
@@ -112,6 +115,7 @@ pub fn resolve(o: Option, os: std.Target.Os.Tag, arch: std.Target.Cpu.Arch) Kind
             else => if (arch.isWasm()) .web else .gtk,
         },
         .gtk => .gtk,
+        .web => .web,
         .qt => .qt,
         .sdl => .sdl,
         .none => .none,
@@ -121,14 +125,16 @@ pub fn resolve(o: Option, os: std.Target.Os.Tag, arch: std.Target.Cpu.Arch) Kind
 /// Whether fabrum has the platform `k` yet.
 pub fn implemented(k: Kind) bool {
     return switch (k) {
-        .appkit, .gtk, .win32, .none => true,
-        .web, .qt, .sdl => false,
+        .appkit, .gtk, .win32, .web, .none => true,
+        .qt, .sdl => false,
     };
 }
 
 /// Fails compilation unless this build's platform exists. `fabrum.app`
 /// calls it, so layout-only programs build with any option.
 pub fn check() void {
+    if (comptime kind == .web and !builtin.target.cpu.arch.isWasm())
+        @compileError("fabrum: the web platform needs a wasm target (wasm32-freestanding), and this build is for " ++ @tagName(builtin.target.cpu.arch) ++ "; " ++ remedy);
     if (comptime implemented(kind)) return;
     const what = switch (option) {
         .native => "the native platform of " ++ @tagName(builtin.target.os.tag) ++ " (" ++ @tagName(kind) ++ ")",
@@ -301,7 +307,7 @@ pub const gtk = if (kind == .gtk) @import("platform/gtk.zig") else unavailable("
 pub const qt = unavailable("qt");
 pub const sdl = unavailable("sdl");
 pub const win32 = if (kind == .win32) @import("platform/win32.zig") else unavailable("win32");
-pub const web = unavailable("web");
+pub const web = if (kind == .web) @import("platform/web.zig") else unavailable("web");
 
 /// The namespace of `kind`.
 pub const current = @field(@This(), @tagName(kind));
@@ -316,6 +322,7 @@ test "native means the OS's toolkit; the others mean themselves on any OS" {
     try std.testing.expectEqual(Kind.gtk, resolve(.native, .linux, .x86_64));
     try std.testing.expectEqual(Kind.win32, resolve(.native, .windows, .x86_64));
     try std.testing.expectEqual(Kind.web, resolve(.native, .freestanding, .wasm32));
+    try std.testing.expectEqual(Kind.web, resolve(.web, .freestanding, .wasm32));
     try std.testing.expectEqual(Kind.gtk, resolve(.gtk, .macos, .aarch64));
     try std.testing.expectEqual(Kind.qt, resolve(.qt, .windows, .x86_64));
     try std.testing.expectEqual(Kind.sdl, resolve(.sdl, .linux, .x86_64));
@@ -323,10 +330,11 @@ test "native means the OS's toolkit; the others mean themselves on any OS" {
     try std.testing.expectEqual(Kind.none, resolve(.none, .freestanding, .wasm32));
 }
 
-test "AppKit, GTK, Win32 and none are implemented" {
+test "AppKit, GTK, Win32, web and none are implemented" {
     try std.testing.expect(implemented(.appkit));
     try std.testing.expect(implemented(.gtk));
     try std.testing.expect(implemented(.win32));
+    try std.testing.expect(implemented(.web));
     try std.testing.expect(implemented(.none));
-    for ([_]Kind{ .web, .qt, .sdl }) |k| try std.testing.expect(!implemented(k));
+    for ([_]Kind{ .qt, .sdl }) |k| try std.testing.expect(!implemented(k));
 }

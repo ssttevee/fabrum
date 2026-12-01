@@ -85,6 +85,10 @@ pub const Surface = union(enum) {
     cairo: *anyopaque,
     /// Borrowed Win32 Direct2D bridge target during an active draw session.
     direct2d: *anyopaque,
+    /// A canvas layer of the web page, by its index. The page's script owns
+    /// the `<canvas>`; its 2D context has fabrum's user space (points from
+    /// the top left, y down).
+    canvas2d: u32,
 
     pub const Kind = std.meta.Tag(Surface);
 

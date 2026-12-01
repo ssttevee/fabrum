@@ -1,12 +1,12 @@
 const std = @import("std");
 
 /// fabrum's `platform` option; see `fabrum.app.platform.Option`.
-pub const Platform = enum { native, gtk, qt, sdl, none };
+pub const Platform = enum { native, gtk, web, qt, sdl, none };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const platform = b.option(Platform, "platform", "What hosts fabrum.app: native (the default: AppKit on macOS), gtk, qt, sdl, or none for the app's own host with drawn widgets") orelse .native;
+    const platform = b.option(Platform, "platform", "What hosts fabrum.app: native (the default: AppKit on macOS, the browser on wasm32-freestanding), gtk, web, qt, sdl, or none for the app's own host with drawn widgets") orelse .native;
     const quartz = b.option(bool, "quartz", "Include fabrum.render.Quartz, to draw into CGContexts with any platform on macOS. The AppKit platform always has it, as its canvas; elsewhere it is off unless asked for, so none links nothing") orelse false;
     const cairo = b.option(bool, "cairo", "Include fabrum.render.Cairo, to draw into cairo_t contexts with any platform (links Cairo and Pango through pkg-config). The GTK platform always has it, as its canvas") orelse false;
     const direct2d = b.option(bool, "direct2d", "Include Direct2D on Windows; native Windows always includes it") orelse false;
@@ -57,6 +57,7 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&invalid_window.step);
     }
     addExamples(b, test_step, mod, features, target, optimize);
+    addWeb(b, test_step, optimize);
     const palette_tests = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/app/platform/win32/palette.zig"), .target = target, .optimize = optimize }) });
     b.step("test-win32-palette", "Test Win32 color policy without a desktop").dependOn(&b.addRunArtifact(palette_tests).step);
     if (target.result.os.tag == .windows) {
@@ -407,6 +408,59 @@ fn addExamples(b: *std.Build, test_step: *std.Build.Step, mod: *std.Build.Module
 
 /// What goes into one `fabrum` module: its platform, and the renderers
 /// that come with fabrum.
+/// The web build: `zig build web` installs each web example into
+/// `zig-out/web/<name>/` (`index.html`, `fabrum.js` and `<name>.wasm`, with
+/// relative URLs only, so the folder works under any path prefix), and
+/// `zig build test-web-node` runs the module in Node, with no browser.
+fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.OptimizeMode) void {
+    const wasm = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
+    // a debug build of wasm is large and slow to load: small unless asked
+    const web_optimize: std.builtin.OptimizeMode = if (optimize == .debug) .small else optimize;
+    const fabrum = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
+        .target = wasm,
+        .optimize = web_optimize,
+    });
+    const features: Features = .init(.native, false, false, false, wasm);
+    fabrum.addOptions("fabrum_options", features.options(b));
+    features.addSources(b, fabrum);
+    addSegmentation(b, fabrum, wasm, web_optimize);
+
+    const web_step = b.step("web", "Build the web examples into zig-out/web (wasm32-freestanding, with the page script)");
+    const examples = [_]struct { name: []const u8, source: []const u8, page: []const u8 }{
+        .{ .name = "counter", .source = "examples/counter_web.zig", .page = "examples/web/counter.html" },
+    };
+    var counter_wasm: ?std.Build.LazyPath = null;
+    for (examples) |example| {
+        const exe = b.addExecutable(.{
+            .name = example.name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(example.source),
+                .target = wasm,
+                .optimize = web_optimize,
+                .imports = &.{.{ .name = "fabrum", .module = fabrum }},
+            }),
+        });
+        // a module without `main`: the page script calls its exports
+        exe.entry = .disabled;
+        exe.rdynamic = true;
+        const dir: std.Build.InstallDir = .{ .custom = b.fmt("web/{s}", .{example.name}) };
+        web_step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = dir } }).step);
+        // `zig build test` also checks that each web example compiles
+        test_step.dependOn(&exe.step);
+        web_step.dependOn(&b.addInstallFileWithDir(b.path("src/app/platform/web/fabrum.js"), dir, "fabrum.js").step);
+        web_step.dependOn(&b.addInstallFileWithDir(b.path(example.page), dir, "index.html").step);
+        if (std.mem.eql(u8, example.name, "counter")) counter_wasm = exe.getEmittedBin();
+    }
+
+    const node_step = b.step("test-web-node", "Run the counter's wasm module in Node: frame loop, command buffer and input, without a browser (needs node)");
+    const node = b.addSystemCommand(&.{"node"});
+    node.addFileArg(b.path("test/web/node_test.mjs"));
+    node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
+    node.addFileArg(counter_wasm.?);
+    node_step.dependOn(&node.step);
+}
+
 const Features = struct {
     platform: Platform,
     phase_timings: bool = false,
@@ -423,6 +477,9 @@ const Features = struct {
     /// `fabrum.render.Cairo`: always with GTK, whose canvas it is, and
     /// when asked for.
     cairo: bool,
+    /// The browser platform, on `wasm32-freestanding`. It has its own
+    /// canvas, `fabrum.render.Canvas2D`.
+    web: bool,
 
     fn init(platform: Platform, quartz: bool, cairo: bool, direct2d: bool, target: std.Build.ResolvedTarget) Features {
         const macos = target.result.os.tag == .macos;
@@ -430,7 +487,8 @@ const Features = struct {
         const gtk = platform == .gtk or (platform == .native and target.result.os.tag == .linux);
         const windows = target.result.os.tag == .windows;
         const win32 = platform == .native and windows;
-        return .{ .platform = platform, .appkit = appkit, .gtk = gtk, .win32 = win32, .direct2d = win32 or (direct2d and windows), .quartz = appkit or (quartz and macos), .cairo = gtk or cairo };
+        const web = platform == .web or (platform == .native and target.result.cpu.arch.isWasm());
+        return .{ .platform = platform, .appkit = appkit, .gtk = gtk, .win32 = win32, .web = web, .direct2d = win32 or (direct2d and windows), .quartz = appkit or (quartz and macos), .cairo = gtk or cairo };
     }
 
     fn options(self: Features, b: *std.Build) *std.Build.Step.Options {
@@ -439,6 +497,7 @@ const Features = struct {
         o.addOption(bool, "quartz", self.quartz);
         o.addOption(bool, "cairo", self.cairo);
         o.addOption(bool, "direct2d", self.direct2d);
+        o.addOption(bool, "canvas2d", self.web);
         o.addOption(bool, "phase_timings", self.phase_timings);
         return o;
     }
@@ -544,6 +603,8 @@ fn addCompileErrorTests(b: *std.Build, test_step: *std.Build.Step, target: std.B
         // platforms that don't exist yet say so as soon as `fabrum.app` is used
         .{ .name = "qt", .source = "app_on_platform.zig", .platform = .qt, .expect = "fabrum: the qt platform is not implemented yet; " ++ remedy },
         .{ .name = "sdl", .source = "app_on_platform.zig", .platform = .sdl, .expect = "fabrum: the sdl platform is not implemented yet; " ++ remedy },
+        // the web platform exists only for wasm
+        .{ .name = "web-native-target", .source = "app_on_platform.zig", .platform = .web, .target = linux, .expect = "fabrum: the web platform needs a wasm target (wasm32-freestanding), and this build is for x86_64; " ++ remedy },
         .{ .name = "task-context", .source = "task_without_context.zig", .platform = .none, .expect = "app task: first parameter must be *app.Task" },
         .{ .name = "task-container", .source = "task_owning_container.zig", .platform = .none, .expect = "pass a slice or borrow a synchronized object with a single pointer instead" },
         .{ .name = "task-map", .source = "task_owning_map.zig", .platform = .none, .expect = "pass a slice or borrow a synchronized object with a single pointer instead" },

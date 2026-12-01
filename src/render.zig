@@ -30,6 +30,11 @@ else
 /// platform, and with fabrum's `cairo` option.
 pub const Cairo = if (options.cairo) @import("render/cairo.zig") else unavailable("Cairo", "build fabrum with -Dcairo=true (`.cairo = true`) to draw with it on the " ++ options.platform ++ " platform");
 
+/// The Canvas2D renderer, for `.canvas2d` surfaces: it encodes a canvas layer's
+/// commands into a buffer that the page's script draws. In builds with the
+/// web platform.
+pub const Canvas2D = if (options.canvas2d) @import("render/canvas2d.zig") else unavailable("Canvas2D", "it is the web platform's canvas, and this build's platform is " ++ options.platform);
+
 /// Direct2D and DirectWrite on Windows.
 pub const Direct2D = if (options.direct2d) @import("render/direct2d.zig") else unavailable("Direct2D", "enable the direct2d build option");
 
@@ -38,6 +43,9 @@ fn unavailable(comptime name: []const u8, comptime why: []const u8) type {
 }
 
 test {
+    _ = @import("render/canvas2d/encode.zig");
+    _ = @import("render/canvas2d/font.zig");
+    if (options.canvas2d) _ = @import("render/canvas2d.zig");
     if (options.quartz) _ = @import("render/quartz.zig");
     if (options.cairo) _ = @import("render/cairo.zig");
     if (options.direct2d) _ = @import("render/direct2d.zig");
