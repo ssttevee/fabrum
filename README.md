@@ -282,6 +282,8 @@ For reference, when you need every option:
   host fabrum yourself.
 - [Renderers](docs/renderers.md): the built-in renderers, using other ones,
   and writing your own.
+- [Development](docs/development.md): how to run the tests, the Linux
+  container and the CI jobs.
 - [Design record](docs/hybrid-design.md): why fabrum mixes native and drawn
   controls the way it does.
 

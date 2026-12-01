@@ -1,0 +1,245 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  ZIG_VERSION: 0.17.0
+  ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.tools/zig-cache/global
+  ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.tools/zig-cache/local
+
+jobs:
+  linux:
+    name: Linux (GTK 4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libgtk-4-dev xvfb xauth dbus-x11 at-spi2-core \
+            fonts-dejavu-core adwaita-icon-theme
+
+      - name: Cache the Zig compiler
+        id: zig
+        uses: actions/cache@v4
+        with:
+          path: .tools/zig
+          key: zig-compiler-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
+
+      - name: Install Zig
+        if: steps.zig.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          sha=1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o zig.tar.xz
+          echo "$sha  zig.tar.xz" | sha256sum -c -
+          mkdir -p .tools/zig
+          tar -xJf zig.tar.xz -C .tools/zig --strip-components=1
+          rm zig.tar.xz
+
+      - name: Add Zig to the path
+        run: echo "$GITHUB_WORKSPACE/.tools/zig" >> "$GITHUB_PATH"
+
+      - name: Cache the Zig build cache
+        uses: actions/cache@v4
+        with:
+          path: .tools/zig-cache
+          key: zig-build-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}-${{ github.sha }}
+          restore-keys: |
+            zig-build-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}-
+
+      - name: Build
+        run: zig build --summary all
+
+      - name: Test
+        run: zig build test --summary all
+
+      - name: GTK window tests (Xvfb)
+        env:
+          GDK_BACKEND: x11
+          GSK_RENDERER: cairo
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" \
+            zig build test-windows --summary all
+
+      - name: GTK overlay tests (Xvfb)
+        env:
+          GDK_BACKEND: x11
+          GSK_RENDERER: cairo
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" \
+            zig build test-overlays --summary all
+
+  macos:
+    name: macOS (AppKit)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache the Zig compiler
+        id: zig
+        uses: actions/cache@v4
+        with:
+          path: .tools/zig
+          key: zig-compiler-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
+
+      - name: Install Zig
+        if: steps.zig.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          case "$(uname -m)" in
+            arm64) arch=aarch64; sha=b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a ;;
+            *) echo "unsupported CPU" >&2; exit 1 ;;
+          esac
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-${arch}-macos-${ZIG_VERSION}.tar.xz" -o zig.tar.xz
+          echo "$sha  zig.tar.xz" | shasum -a 256 -c -
+          mkdir -p .tools/zig
+          tar -xJf zig.tar.xz -C .tools/zig --strip-components=1
+          rm zig.tar.xz
+
+      - name: Add Zig to the path
+        run: echo "$GITHUB_WORKSPACE/.tools/zig" >> "$GITHUB_PATH"
+
+      - name: Cache the Zig build cache
+        uses: actions/cache@v4
+        with:
+          path: .tools/zig-cache
+          key: zig-build-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}-${{ github.sha }}
+          restore-keys: |
+            zig-build-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}-
+
+      - name: Build
+        run: zig build --summary all
+
+      - name: Test
+        run: zig build test --summary all
+
+  windows:
+    name: Windows (Win32)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache the Zig compiler
+        id: zig
+        uses: actions/cache@v4
+        with:
+          path: .tools/zig
+          key: zig-compiler-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
+
+      - name: Install Zig
+        if: steps.zig.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $sha = "b5663f69581dcf391293fbf16c06cb80d81d806545ce618b4d0bab7f0eb8c428"
+          Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-x86_64-windows-$env:ZIG_VERSION.zip" -OutFile zig.zip
+          if ((Get-FileHash zig.zip -Algorithm SHA256).Hash.ToLower() -ne $sha) { throw "Zig checksum mismatch" }
+          Expand-Archive zig.zip -DestinationPath zig-extract
+          New-Item -ItemType Directory -Force .tools | Out-Null
+          Move-Item (Get-ChildItem zig-extract)[0].FullName .tools/zig
+          Remove-Item zig.zip
+
+      - name: Add Zig to the path
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value "$env:GITHUB_WORKSPACE\.tools\zig"
+
+      - name: Cache the Zig build cache
+        uses: actions/cache@v4
+        with:
+          path: .tools/zig-cache
+          key: zig-build-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}-${{ github.sha }}
+          restore-keys: |
+            zig-build-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}-
+
+      - name: Build
+        run: zig build --summary all
+
+      - name: Test (no desktop needed)
+        run: zig build test --summary all
+
+      - name: Win32 checks without a desktop
+        run: |
+          zig build test-win32-palette test-win32-fonts check-win32-policies --summary all
+          zig build build-win32-overlays build-win32-text build-win32-rendering \
+            build-win32-capture build-win32-scrolling build-win32-services \
+            build-win32-metrics build-win32-theme build-win32-controls --summary all
+
+  # These tests open real windows. A hosted runner has a desktop session, but
+  # the tests depend on focus and timing, so a failure here does not fail the
+  # run. Move a step into the `windows` job when it passes on many runs.
+  windows-desktop:
+    name: Windows desktop tests (not required)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache the Zig compiler
+        id: zig
+        uses: actions/cache@v4
+        with:
+          path: .tools/zig
+          key: zig-compiler-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
+
+      - name: Install Zig
+        if: steps.zig.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $sha = "b5663f69581dcf391293fbf16c06cb80d81d806545ce618b4d0bab7f0eb8c428"
+          Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-x86_64-windows-$env:ZIG_VERSION.zip" -OutFile zig.zip
+          if ((Get-FileHash zig.zip -Algorithm SHA256).Hash.ToLower() -ne $sha) { throw "Zig checksum mismatch" }
+          Expand-Archive zig.zip -DestinationPath zig-extract
+          New-Item -ItemType Directory -Force .tools | Out-Null
+          Move-Item (Get-ChildItem zig-extract)[0].FullName .tools/zig
+          Remove-Item zig.zip
+
+      - name: Add Zig to the path
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value "$env:GITHUB_WORKSPACE\.tools\zig"
+
+      - name: Cache the Zig build cache
+        uses: actions/cache@v4
+        with:
+          path: .tools/zig-cache
+          key: zig-build-desktop-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}-${{ github.sha }}
+          restore-keys: |
+            zig-build-desktop-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}-
+
+      - name: Window tests
+        timeout-minutes: 10
+        run: zig build test-windows --summary all
+
+      - name: Overlay tests
+        if: always()
+        timeout-minutes: 10
+        run: zig build test-overlays --summary all
+
+      - name: Native control tests
+        if: always()
+        timeout-minutes: 10
+        run: |
+          zig build test-win32-controls test-win32-text test-win32-metrics test-win32-theme --summary all
