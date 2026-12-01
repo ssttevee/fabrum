@@ -228,8 +228,8 @@ platform creates for the common widget kind.
 | `openFile`, `openDirectory` | yes | yes | yes | FW-005 |
 | clipboard | yes | yes | yes | FW-005 |
 | `editText` | no | no | yes | FW-005 |
-| IME in a drawn editor | marked text | preedit | IMM `WM_IME_*` | FW-005 |
-| Candidate window at the caret | system | system | IMM and `IMR_QUERYCHARPOSITION` | FW-005 |
+| IME in a drawn editor | `NSTextInputClient` marked text | preedit | IMM `WM_IME_*` | FW-005, FW-021 |
+| Candidate window at the caret | `firstRectForCharacterRange:` | system | IMM and `IMR_QUERYCHARPOSITION` | FW-005, FW-021 |
 | Per-monitor scale change | system | system | `WM_DPICHANGED` | FW-005 |
 | High contrast | system | system | system colors | FW-005 |
 | `Options.dark` | per window | process wide | per window | FW-005 |
@@ -590,7 +590,82 @@ Foundation and UniformTypeIdentifiers; the Objective-C half is
   `answerAlert`, `answerPopup`, `chooseMenu`, `resize`, `describeFocus`,
   `describeHit`, and `windowClick` and `windowKey`, which send events
   through the window (only while the session is unlocked). The Kitchen's
-  script is built on these.
+  script is built on these. `WindowAutomation` also has `postKey` (a key
+  with modifiers), `imeMark`, `imeInsert`, `imeUnmark`, `imeRanges`,
+  `imeRect` (the `NSTextInputClient` calls of the canvas), `sendAction` and
+  `menuEnabled`.
+
+### Keys and input methods
+
+Native controls keep their own keys. The canvas view (layer 0) takes keys only
+while a drawn element has focus, because then it is the first responder.
+
+- **Keys.** The view sends each key press, repeat and release to
+  `Runtime.key`. It sends the key code, the character without modifiers and
+  the modifiers. Tab, Space and Return are not special in the view. The
+  runtime handles them as on the other platforms. Space and Return click the
+  focused drawn element on release. Tab with no drawn focus still moves
+  focus.
+- **Drawn text input.** The canvas view is an `NSTextInputClient`. A key that
+  types text goes first to `interpretKeyEvents:`. The input method calls
+  `insertText:` for a commit and `setMarkedText:` for a pre-edit. The view
+  sends them to `Runtime.textInput` as `TextInput.commit` and
+  `TextInput.preedit`. A key that is a command (arrows, Backspace, Return,
+  Tab, Escape, function keys, and keys with Command or Control) goes first to
+  the runtime and its `Keymap`. While a composition is open, all keys go to
+  the input method.
+- **The document of the input method.** The view tells the input method only
+  about the marked text. `markedRange` and `selectedRange` are in UTF-16
+  units of that text. The pre-edit cursor goes to the runtime as a UTF-8 byte
+  range. The input method cannot read the text around the caret, so it has no
+  reconversion. An explicit `replacementRange` is ignored.
+- **Candidate window.** `firstRectForCharacterRange:` gives the drawn caret
+  (`ui.textGeometry`) as a rectangle in screen coordinates, for any range. The
+  view asks the input method to update this rectangle after each frame.
+- **Lost composition.** After each frame, the view ends a composition when the
+  drawn text input loses focus, or when the runtime changes the text under
+  it. `unmarkText` commits the marked text as it is. An empty `setMarkedText:`
+  and Escape cancel it.
+- **Edit menu.** The default Edit menu sends `copy:`, `cut:`, `paste:`,
+  `selectAll:`, `undo:` and `redo:` to the first responder. The canvas view
+  answers them for a drawn text input as `EditCommand`s. For drawn text
+  selection (see "Selecting text" in `app.md`), it answers `copy:` and
+  `selectAll:`. The view validates the items: Copy and Select All need a
+  drawn text input or a selection. Cut, Paste, Undo and Redo need a drawn text
+  input. With a native field in focus, the field answers them.
+- **Not built.** A raw key mode for an element that wants every key. The
+  runtime gives the key to `Focus.on_key` first, so a terminal grid can use
+  that. Reconversion and the surrounding text for the input method. Selectors
+  that the `Keymap` does not know (for example Control-D).
+
+Tests: `zig build test-appkit-input` posts real `NSEvent` keys through the
+window and calls the `NSTextInputClient` methods of the canvas. It covers a
+drawn editor (typed text, marked text, commit, cancel, `unmarkText`, caret
+rectangle, Backspace), the Edit actions and their validation, a drawn
+focusable element (Space and Return), a drawn selection (Cmd+A, Cmd+C), and a
+native field that keeps its keys. It is part of `zig build test-windows`. The
+test window is not the key window, so the test sends the actions along the
+responder chain itself.
+
+Manual check with a real input method (open, needs a person at the screen):
+
+- [ ] Add the Japanese input source (Kotoeri, "Hiragana") in System Settings.
+  Run an app that has an `app.drawn.textEditor` and a native text field. The
+  test program closes its window by itself, so do not use it.
+- [ ] Click in the drawn editor. Type "nihon". Check the underlined marked
+  text "にほん" inside the editor.
+- [ ] Check that the candidate window opens at the drawn caret, below the
+  line of text, and follows it when you type more.
+- [ ] Press Space to convert, Return to commit. Check that the editor shows
+  "日本" and no marked text stays.
+- [ ] Type "nihon", press Escape. Check that the marked text goes and the
+  text before it stays.
+- [ ] Type "nihon", then click in a native text field. Check that the marked
+  text does not move to the field and the drawn editor shows no marked text.
+- [ ] Scroll the window so the editor moves. Type "nihon". Check that the
+  candidate window is at the new caret place.
+- [ ] Press Cmd+C, Cmd+X, Cmd+V, Cmd+Z in the editor. Check the Edit menu
+  items are enabled, and that they are disabled when a drawn button has focus.
 
 ```zig
 // Counter is the component from getting-started.md.
