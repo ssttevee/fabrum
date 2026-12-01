@@ -1680,6 +1680,13 @@ fake DOM and checks rich text: the paragraph and its runs, links that call the
 module, a paragraph that grows and keeps its nodes, the order of the
 elements, the measure cache and the text of a copy.
 
+The fourth (`test/web/tasks_test.mjs`) loads the fetch example with a fake
+`tasks.fetch` that the test settles by hand. It checks async imports (a
+result as a string or as bytes, a rejection, a throw, a missing function and a
+result of a wrong type), cancel and replacement (the signal aborts and a late
+answer posts nothing), the app's own import, `fabrum.post` with a live and a
+dead number, the reserved `fabrum` module name, and `dispose`.
+
 `zig build test-web-text` runs `test/web/text_browser_test.mjs` in Chromium,
 Firefox and WebKit with Playwright (installed with the other browser tests, see "Browser tests" below). It checks the styles of the runs, a link click, a mouse
 selection across paragraphs and rows, copy (with the Markdown of a whole
