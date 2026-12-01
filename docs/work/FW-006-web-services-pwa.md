@@ -118,6 +118,7 @@ Give the web platform its services, make the example an installable PWA under a 
   job runs `test-web`, so it runs both. Results: `zig build test` ok, `test-web-node` 16 + 10
   checks ok, `test-web` 52 + 29 checks ok.
 - 2026-12-01: Merged into `trunk`. On this Mac, `test-web` passed in Firefox and WebKit (34 and 18 checks) but timed out in Chromium: headless Chromium fired no `requestAnimationFrame` at all, even on an empty page (the display likely slept). The CI web job on Linux covers Chromium. `FABRUM_WEB_ENGINES=firefox,webkit` limits the engines.
+- 2026-12-01: GitHub Pages deploy run 46697287631 passed. `https://ssttevee.github.io/fabrum/` and the examples are live.
 
 ## Follow-ups
 

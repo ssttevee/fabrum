@@ -1,6 +1,6 @@
 # FW-022: Stream imports
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** FW-015
 - **Branch:** `fw/022-stream-imports`
 
@@ -42,6 +42,7 @@ Let one start of async work give many results, so a WebSocket or a server-sent e
   - Fixed (high): `Core.requeue` discarded messages while it held `queue_mutex`. A stream item takes its stream lock on discard, and a producer holds that lock while it waits for `queue_mutex`. Now the discard runs after the unlock.
   - Fixed (medium): the web input limit was a fixed 64 KiB and let a first big input pass. The page now gets `StreamBudget.input_bytes` in `stream_start` and refuses an input that does not fit.
   - Rejected (medium): a terminal event that fails to allocate is only logged. The stream cannot report that it ended without memory. A one-shot import drops its answer in the same case. The record is done, so the runtime reclaims it.
+- 2026-12-01: Merged into `trunk`. All checks pass after the merge. Orchestrator answer for the `net` package: `options.overflow` with `.fail` and `.drop`; the default is `.fail`, so lost data is never silent.
 
 ## Follow-ups
 
