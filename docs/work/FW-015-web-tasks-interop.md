@@ -1,6 +1,6 @@
 # FW-015: Web tasks and app JS imports
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** FW-003
 - **Branch:** `fw/015-web-tasks-interop`
 
@@ -47,6 +47,7 @@ Give web apps async work and their own JS functions, as input for networking and
   - Two task IDs could share a JS map key above 2^53. The key is now `hi:lo`.
   Also fixed (found by the test run): the guide snippet check needs each Zig block of a guide in `guide_snippets.zig`.
   Not fixed: none rejected.
+- 2026-12-01: Merged into `trunk`. Checks after the merge pass (native, GTK, Node, Win32 cross build, Firefox and WebKit). Orchestrator answer: the stream import goes into core first (FW-022). Q5 (where the networking package lives) stays open for the app port.
 
 ## Follow-ups
 
