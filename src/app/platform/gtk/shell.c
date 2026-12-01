@@ -206,8 +206,10 @@ struct WindowState {
     // The input method for drawn text, and whether it has focus.
     GtkIMContext *im;
     bool im_focused;
-    uint64_t im_generation;
-    guint held_keyval, held_keycode;
+    uint64_t im_generation, im_target;
+    // The key codes held down, for telling a repeat from a press.
+    guint held_keys[8];
+    unsigned held_count;
     // The device scale of the last canvas surface drawn.
     double draw_scale;
     // How many canvas draws ran, and how long they took.
@@ -503,8 +505,10 @@ static bool text_input_focused(WindowState *s, fabrum_gtk_caret *caret) {
 static void update_im_caret(WindowState *s) {
     fabrum_gtk_caret caret;
     if (!s->im || !text_input_focused(s, &caret)) return;
-    if (caret.generation != s->im_generation) {
+    // a session belongs to one text input and one version of its text
+    if (caret.generation != s->im_generation || caret.target != s->im_target) {
         s->im_generation = caret.generation;
+        s->im_target = caret.target;
         gtk_im_context_reset(s->im);
     }
     GtkWidget *base = canvas_at(s, 0);
@@ -529,6 +533,8 @@ static void sync_im_focus(WindowState *s) {
         gtk_im_context_focus_out(s->im);
         s->im_focused = false;
     }
+    // releases that happen while the window is not listening do not come
+    if (!want) s->held_count = 0;
 }
 
 static void focus_moved(GObject *window, GParamSpec *pspec, gpointer data) {
@@ -573,14 +579,15 @@ static gboolean canvas_key(WindowState *s, GtkEventController *controller, guint
         if (event && gtk_im_context_filter_keypress(s->im, event)) return TRUE;
     }
     int phase = 0;
+    unsigned held = 0;
+    while (held < s->held_count && s->held_keys[held] != keycode) held++;
     if (released) {
         phase = 2;
-        s->held_keyval = 0;
-    } else if (s->held_keyval == keyval && s->held_keycode == keycode) {
+        if (held < s->held_count) s->held_keys[held] = s->held_keys[--s->held_count];
+    } else if (held < s->held_count) {
         phase = 1;
-    } else {
-        s->held_keyval = keyval;
-        s->held_keycode = keycode;
+    } else if (s->held_count < G_N_ELEMENTS(s->held_keys)) {
+        s->held_keys[s->held_count++] = keycode;
     }
     char text[8] = "";
     size_t len = 0;
@@ -596,7 +603,7 @@ static gboolean key_pressed(GtkEventControllerKey *controller, guint keyval, gui
     WindowState *s = data;
     if (s->closed) return FALSE;
     if (keyval == GDK_KEY_Tab || keyval == GDK_KEY_ISO_Left_Tab || keyval == GDK_KEY_KP_Tab) {
-        s->host.tab(s->host.ctx, keyval == GDK_KEY_Tab && !(state & GDK_SHIFT_MASK));
+        s->host.tab(s->host.ctx, keyval != GDK_KEY_ISO_Left_Tab && !(state & GDK_SHIFT_MASK));
         return TRUE;
     }
     GtkWidget *focus = gtk_window_get_focus(s->window);

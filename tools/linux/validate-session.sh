@@ -294,6 +294,8 @@ check_drawn_typing() {
     wait_for 5 is_quoted editor ab || { echo "after Backspace editor='$(quoted editor)'"; return 1; }
     echo "typed 'abc', Backspace left 'ab'"
 }
+row0_moved_above() { [ "$(rect row0 | cut -d' ' -f2 | awk -v b="$1" '{ print ($1 < b - 10) }')" = 1 ]; }
+slider_in_range() { [ "$(field slider_value | awk '{ print ($1 > 0.6 && $1 < 0.9) }')" = 1 ]; }
 check_wheel() {
     local before after x y w h
     read -r _ before _ _ < <(rect row0)
@@ -301,7 +303,7 @@ check_wheel() {
     mouse_to "$(awk -v x="$x" -v w="$w" 'BEGIN { print x + w / 2 }')" "$(awk -v y="$y" -v h="$h" 'BEGIN { print y + h / 2 }')"
     sleep 0.2
     for _ in 1 2 3; do wheel_down; sleep 0.15; done
-    wait_for 5 test "$(rect row0 | cut -d' ' -f2 | awk -v b="$before" '{ print ($1 < b - 10) }')" = 1 || {
+    wait_for 5 row0_moved_above "$before" || {
         read -r _ after _ _ < <(rect row0)
         echo "the first row stayed at $before ($after)"
         return 1
@@ -321,7 +323,7 @@ check_slider() {
         sleep 0.15
     done
     mouse_up
-    wait_for 5 test "$(field slider_value | awk '{ print ($1 > 0.6 && $1 < 0.9) }')" = 1 || { echo "slider=$(field slider_value)"; return 1; }
+    wait_for 5 slider_in_range || { echo "slider=$(field slider_value)"; return 1; }
     echo "slider=$(field slider_value)"
 }
 

@@ -542,19 +542,45 @@ const Features = struct {
 /// Links `package` as `pkg-config --cflags --libs` describes it. Zig's own
 /// pkg-config support stops at a flag it does not know, and Ubuntu's
 /// `gtk4.pc` has some on x86_64 (`-mfpmath=sse -msse -msse2`, from
-/// graphene). Only the include and library paths, the libraries and the
-/// macros reach the build here: they are all that linking needs.
+/// graphene). Only the include and library paths, the libraries, the
+/// frameworks and the macros reach the build here: they are all that
+/// linking needs.
 fn linkPkgConfig(b: *std.Build, mod: *std.Build.Module, package: []const u8) void {
     var code: u8 = 0;
     const output = b.runAllowFail(&.{ "pkg-config", "--cflags", "--libs", package }, &code, .inherit) catch |err| {
         std.log.err("pkg-config could not describe '{s}' ({t}); install its development package", .{ package, err });
         std.process.exit(1);
     };
-    var flags = std.mem.tokenizeAny(u8, output, " \t\r\n");
-    while (flags.next()) |flag| {
+    var words = std.mem.splitScalar(u8, output, ' ');
+    var flags: std.ArrayList([]const u8) = .empty;
+    // pkg-config separates flags with spaces and escapes a space in a path
+    // with a backslash
+    var pending: std.ArrayList(u8) = .empty;
+    while (words.next()) |word| {
+        const text = std.mem.trim(u8, word, "\t\r\n");
+        if (text.len == 0 and pending.items.len == 0) continue;
+        if (std.mem.endsWith(u8, text, "\\")) {
+            pending.appendSlice(b.allocator, text[0 .. text.len - 1]) catch @panic("OOM");
+            pending.append(b.allocator, ' ') catch @panic("OOM");
+            continue;
+        }
+        pending.appendSlice(b.allocator, text) catch @panic("OOM");
+        if (pending.items.len > 0) flags.append(b.allocator, pending.toOwnedSlice(b.allocator) catch @panic("OOM")) catch @panic("OOM");
+    }
+    var index: usize = 0;
+    while (index < flags.items.len) : (index += 1) {
+        const flag = flags.items[index];
+        if (std.mem.eql(u8, flag, "-framework") and index + 1 < flags.items.len) {
+            index += 1;
+            mod.linkFramework(flags.items[index], .{});
+            continue;
+        }
         if (flag.len < 2 or flag[0] != '-' or std.mem.indexOfScalar(u8, "ILlD", flag[1]) == null) continue;
         // a value may follow its flag as the next word: `-I /usr/include`
-        const value = if (flag.len > 2) flag[2..] else flags.next() orelse continue;
+        const value = if (flag.len > 2) flag[2..] else if (index + 1 < flags.items.len) blk: {
+            index += 1;
+            break :blk flags.items[index];
+        } else continue;
         switch (flag[1]) {
             'I' => mod.addSystemIncludePath(.{ .cwd_relative = value }),
             'L' => mod.addLibraryPath(.{ .cwd_relative = value }),
