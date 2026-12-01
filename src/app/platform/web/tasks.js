@@ -42,10 +42,10 @@ export class Tasks {
         const name = this.fabrum.string(namePtr, nameLen);
         // the module's memory can move: copy now
         const arg = new Uint8Array(this.fabrum.memory.buffer, argPtr, argLen).slice();
-        this.start(idHi * 4294967296 + idLo, idLo, idHi, name, arg);
+        this.start(`${idHi}:${idLo}`, idLo, idHi, name, arg);
         return 1;
       },
-      task_cancel: (idLo, idHi) => this.cancel(idHi * 4294967296 + idLo),
+      task_cancel: (idLo, idHi) => this.cancel(`${idHi}:${idLo}`),
     };
   }
 

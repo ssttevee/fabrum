@@ -450,13 +450,14 @@ export class Fabrum {
    * For the app's own imports: never keep `ptr` after `use` returns.
    */
   withBytes(data, use) {
-    const bytes = typeof data === "string" ? this.encoder.encode(data) : new Uint8Array(data.buffer ?? data, data.byteOffset ?? 0, data.byteLength);
+    // copy first: a view into the module's memory is lost when `fabrum_alloc` grows it
+    const bytes = typeof data === "string" ? this.encoder.encode(data) : new Uint8Array(data.buffer ?? data, data.byteOffset ?? 0, data.byteLength).slice();
     const size = bytes.length || 1;
     const ptr = this.exports.fabrum_alloc(size);
     if (!ptr) throw new Error("fabrum: the module is out of memory");
-    // the memory can have grown in the call: look at the buffer again
-    new Uint8Array(this.memory.buffer, ptr, bytes.length).set(bytes);
     try {
+      // the memory can have grown in the call: look at the buffer again
+      new Uint8Array(this.memory.buffer, ptr, bytes.length).set(bytes);
       return use(ptr, bytes.length);
     } finally {
       this.exports.fabrum_free(ptr, size);

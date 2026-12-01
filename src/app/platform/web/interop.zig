@@ -55,8 +55,12 @@ pub fn attach(core: *Core) void {
     active = core;
 }
 
+/// The runtime is going away: its handler numbers die with it.
 pub fn detach(core: *Core) void {
-    if (active == core) active = null;
+    if (active == core) {
+        active = null;
+        posts.clear();
+    }
 }
 
 // ---- posts from the app's JS code ----
@@ -79,6 +83,16 @@ pub const Posts = struct {
 
     pub fn deinit(self: *Posts, gpa: Allocator) void {
         self.slots.deinit(gpa);
+    }
+
+    /// Removes every handler. Old numbers stay dead.
+    pub fn clear(self: *Posts) void {
+        for (self.slots.items) |*slot| {
+            if (slot.entry != null) {
+                slot.entry = null;
+                slot.generation = if (slot.generation == std.math.maxInt(u16)) 1 else slot.generation + 1;
+            }
+        }
     }
 
     /// Stores the handler. Returns its number, never zero.
@@ -174,4 +188,7 @@ test "post numbers die when removed, and a reused slot has a new number" {
     try std.testing.expect(!posts_.post(a, "x"));
     posts_.remove(a);
     try std.testing.expect(posts_.find(b) != null);
+    posts_.clear();
+    try std.testing.expect(posts_.find(b) == null);
+    try std.testing.expect(!posts_.post(b, "x"));
 }

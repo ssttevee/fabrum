@@ -246,14 +246,15 @@ const Fetch = struct {
     pub const name = "fetch";
     // Used when no page performs imports (a native build).
     pub fn run(task: *app.Task, url: []const u8) app.ImportReply {
-        const body = download(task, url) catch |err| return .{ .failed = @errorName(err) };
+        const body = task.gpa.dupe(u8, url) catch return .{ .failed = "out of memory" };
         return .{ .ok = body };
     }
 };
-
-// in update
-try ctx.runImportKey("page", Fetch, url, ctx.handler(.reply)); // reply: app.ImportReply
 ```
+
+Start it from `update` with
+`try ctx.runImportKey("page", Fetch, url, ctx.handler(.reply))`. The handler
+takes an `app.ImportReply`.
 
 The caller is the same on every platform. Keys, `ctx.cancel(key)`,
 `ui.taskImport(key, .{ .restart = value }, ...)` and the harness work as for
@@ -275,7 +276,7 @@ tasks. Follow these rules:
 Test an import with the fake page of the harness. `Options.imports = .fake`
 records starts and cancels. The test answers when it wants:
 
-```zig
+```text
 var h: Harness = try .init(.{}, .{ .imports = .fake });
 defer h.deinit();
 try h.frame();
@@ -285,7 +286,7 @@ const id = h.importsStarted()[0].id; // .name and .arg are there too
 try h.completeImport(id, .{ .ok = "{}" });
 ```
 
-`importsCanceled()` lists the IDs that the runtime dropped. An answer for a
+`src/app/import_test.zig` has complete tests. `importsCanceled()` lists the IDs that the runtime dropped. An answer for a
 canceled or finished import does nothing. With the default
 (`.threads`), `runTasks` runs `Op.run`, like any queued task.
 

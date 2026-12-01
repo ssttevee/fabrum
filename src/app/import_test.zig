@@ -210,3 +210,17 @@ test "shutdown aborts imports that are still out" {
     h.runtime.cancelTasks();
     try testing.expectEqual(1, h.importsCanceled().len);
 }
+
+test "a page that refuses the start gives a failure, also for a declared import" {
+    var h: H = try .init(.{ .declared = true }, .{ .imports = .fake });
+    defer h.deinit();
+    h.refuseImports(true);
+    try h.frame();
+    try h.runTasks();
+    try testing.expectEqual(0, h.importsStarted().len);
+    try testing.expect(h.state().failed);
+    try h.expectText("the import did not start");
+    // the record is done: it does not start again
+    try h.runTasks();
+    try testing.expectEqual(1, h.state().messages);
+}

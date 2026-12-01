@@ -218,19 +218,19 @@ fn ImportWrapper(comptime Op: type) type {
         handler: message.Handler(Reply),
         const Self = @This();
 
+        /// A back end that refuses the start gives the app a failure message.
         fn launch(record: *Record) !void {
             const self: *Self = @fieldParentPtr("record", record);
-            try record.core.imports.?.vtable.start(record.core.imports.?.ptr, record.id, Op.name, self.arg);
             record.started = true;
+            record.core.imports.?.vtable.start(record.core.imports.?.ptr, record.id, Op.name, self.arg) catch |err| {
+                std.log.warn("app task: import {s} did not start: {t}", .{ Op.name, err });
+                try finish(record, .{ .failed = "the import did not start" });
+            };
         }
 
         /// The harness starts queued imports here.
         fn run(record: *Record) void {
-            launch(record) catch |err| {
-                std.log.err("app task: import {s} did not start: {t}", .{ Op.name, err });
-                record.started = true;
-                finish(record, .{ .failed = "the import did not start" }) catch {};
-            };
+            launch(record) catch |err| std.log.warn("app task: import {s} dropped: {t}", .{ Op.name, err });
         }
 
         fn finish(record: *Record, reply: Reply) !void {

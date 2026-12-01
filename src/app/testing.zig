@@ -92,6 +92,8 @@ pub const FakeImports = struct {
     gpa: Allocator,
     started: std.ArrayList(Started) = .empty,
     canceled: std.ArrayList(u64) = .empty,
+    /// Makes the next starts fail, as a page that can not run imports.
+    refuse: bool = false,
 
     pub const Started = struct { id: u64, name: []u8, arg: []u8 };
 
@@ -110,6 +112,7 @@ pub const FakeImports = struct {
 
     fn start(ptr: ?*anyopaque, id: u64, name: []const u8, arg: []const u8) anyerror!void {
         const self: *FakeImports = @ptrCast(@alignCast(ptr.?));
+        if (self.refuse) return error.Unsupported;
         const owned_name = try self.gpa.dupe(u8, name);
         errdefer self.gpa.free(owned_name);
         const owned_arg = try self.gpa.dupe(u8, arg);
@@ -273,6 +276,11 @@ pub fn Harness(comptime config: Config, comptime Root: type) type {
         /// in order. A canceled import stays in the list.
         pub fn importsStarted(self: *Self) []const FakeImports.Started {
             return self.fake.?.started.items;
+        }
+
+        /// Makes the fake page refuse to start imports (or accept again).
+        pub fn refuseImports(self: *Self, refuse: bool) void {
+            self.fake.?.refuse = refuse;
         }
 
         /// The IDs of the imports that the fake page was told to drop.
