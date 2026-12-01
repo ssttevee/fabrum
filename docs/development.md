@@ -26,7 +26,9 @@ is AppKit, on Linux it is GTK 4 and on Windows it is Win32.
 | `zig build test-web-touch` | Test inline text entry with touch profiles (Pixel 7 in Chromium, iPhone 15 in WebKit) | no (headless browsers) |
 | `zig build test-web-setup` | Install Playwright and its browsers into `.tools/web-test` | no |
 
-Use `zig build -h` to list all steps. A "requires a desktop" step opens real
+Use `zig build -h` to list all steps. The manual checks that no test can do
+(Safari.app, a real input method, real phones, screen readers, Windows) are in
+the [release checklist](release-checklist.md). A "requires a desktop" step opens real
 windows. Do not run it over SSH or in a locked session.
 
 ## The web tests
