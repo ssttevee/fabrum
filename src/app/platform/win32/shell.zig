@@ -481,6 +481,7 @@ fn windowProc(hwnd: c.HWND, msg: c.UINT, wp: c.WPARAM, lp: c.LPARAM) callconv(.w
         },
         c.WM_IME_STARTCOMPOSITION, c.WM_IME_COMPOSITION, c.WM_IME_ENDCOMPOSITION => return imeMessage(self, hwnd, msg, wp, lp),
         c.WM_IME_SETCONTEXT => return c.DefWindowProcW(hwnd, msg, wp, lp & ~@as(isize, c.ISC_SHOWUICOMPOSITIONWINDOW)),
+        c.WM_IME_REQUEST => return imeRequest(self, hwnd, wp, lp),
         c.WM_KILLFOCUS => {
             if (self.ime_hwnd == hwnd) cancelComposition(self, hwnd);
         },
@@ -609,6 +610,7 @@ fn layerProc(hwnd: c.HWND, msg: c.UINT, wp: c.WPARAM, lp: c.LPARAM) callconv(.wi
         },
         c.WM_IME_STARTCOMPOSITION, c.WM_IME_COMPOSITION, c.WM_IME_ENDCOMPOSITION => return imeMessage(self, hwnd, msg, wp, lp),
         c.WM_IME_SETCONTEXT => return c.DefWindowProcW(hwnd, msg, wp, lp & ~@as(isize, c.ISC_SHOWUICOMPOSITIONWINDOW)),
+        c.WM_IME_REQUEST => return imeRequest(self, hwnd, wp, lp),
         c.WM_KILLFOCUS => {
             if (self.ime_hwnd == hwnd) cancelComposition(self, hwnd);
         },
@@ -2730,6 +2732,33 @@ fn imeMessage(self: *Window, hwnd: c.HWND, msg: c.UINT, wp: c.WPARAM, lp: c.LPAR
         }
     }
     return 0;
+}
+
+/// The layout of the `IMR_QUERYCHARPOSITION` request (`IMECHARPOSITION`).
+const ImeCharPosition = extern struct { size: c.DWORD, char_pos: c.DWORD, pt: c.POINT, line_height: c.UINT, document: c.RECT };
+const imr_query_char_position = 6;
+/// Text services and modern input methods ask where a character is on the
+/// screen, to place their candidate list. The drawn editor answers with its
+/// caret for every character of the composition. Other requests, such as
+/// reconversion and document feed, get the default answer: not supported.
+fn imeRequest(self: *Window, hwnd: c.HWND, wp: c.WPARAM, lp: c.LPARAM) c.LRESULT {
+    if (wp != imr_query_char_position or lp == 0 or self.ime_hwnd != hwnd) return c.DefWindowProcW(hwnd, c.WM_IME_REQUEST, wp, lp);
+    const info: *ImeCharPosition = @ptrFromInt(@as(usize, @bitCast(lp)));
+    if (info.size < @sizeOf(ImeCharPosition)) return 0;
+    var caret: abi.CInputCaret = undefined;
+    if (!self.host.input_caret(self.host.ctx, &caret) or caret.layer >= self.layers.items.len) return 0;
+    const layer = self.layers.items[caret.layer];
+    const scale = dpi(layer.hwnd);
+    var point = c.POINT{ .x = int(caret.x * scale), .y = int(caret.y * scale) };
+    layerDocumentPointToWindow(layer, null, &point);
+    info.pt = point;
+    info.line_height = @intCast(@max(1, int(caret.height * scale)));
+    var area: c.RECT = undefined;
+    _ = c.GetClientRect(hwnd, &area);
+    var corner = c.POINT{ .x = area.left, .y = area.top };
+    _ = c.ClientToScreen(hwnd, &corner);
+    info.document = .{ .left = corner.x, .top = corner.y, .right = corner.x + area.right - area.left, .bottom = corner.y + area.bottom - area.top };
+    return 1;
 }
 
 /// Host caret coordinates are document-local points, exactly like draw_layer.
