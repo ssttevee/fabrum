@@ -1,6 +1,6 @@
 # FW-012: Rich text and selection on the web
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** FW-004, FW-005
 - **Branch:** `fw/012-web-rich-text`
 
@@ -103,6 +103,7 @@ Show rich text on the web with selection and copy.
   - "Rich text ignores `overflow` on the web." `layout.RichText` ignores `overflow` on every platform
     (see its doc comment), so the DOM text has the same behavior.
   The reviewer could not run `test-web-node` (a cache permission error in its sandbox). I ran it.
+- 2026-12-01: Merged into `trunk`. The orchestrator checked the GTK build and the Win32 cross build after the merge; both pass. Orchestrator answer: no `selectionchange` bridge now; it comes when an app needs `Runtime.selectedText` on the web. FW-006 folds `test-web-text` into its Playwright setup and the CI web job.
 
 ## Follow-ups
 
