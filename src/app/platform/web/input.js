@@ -134,6 +134,11 @@ export class InlineText {
     return !!(x && x.fabrum_text_client && x.fabrum_text_edit);
   }
 
+  /** Whether `element` is the mirror. */
+  owns(element) {
+    return !!element && element === this.mirror;
+  }
+
   /** Whether the mirror has the keyboard. */
   focused() {
     return !!this.mirror && this.doc.activeElement === this.mirror;

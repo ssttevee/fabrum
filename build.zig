@@ -627,6 +627,15 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     const touch_step = b.step("test-web-touch", "Test inline text entry with touch device profiles (Playwright; installs it like test-web)");
     touch_step.dependOn(&touch_browser.step);
     browser_step.dependOn(&touch_browser.step);
+
+    // inline text entry on a desktop profile: Chromium, Firefox and WebKit
+    const desktop_browser = b.addSystemCommand(&.{"node"});
+    desktop_browser.addFileArg(b.path("test/web/desktop_text_test.mjs"));
+    desktop_browser.addDirectoryArg(site.getDirectory());
+    desktop_browser.step.dependOn(&setup.step);
+    const desktop_step = b.step("test-web-desktop", "Test inline text entry in desktop browsers (Playwright; installs it like test-web)");
+    desktop_step.dependOn(&desktop_browser.step);
+    browser_step.dependOn(&desktop_browser.step);
 }
 
 const Features = struct {

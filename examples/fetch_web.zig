@@ -100,7 +100,9 @@ pub const FetchExample = struct {
     pub fn view(ui: *app.Ui, state: *const State, _: Props) !void {
         const on = ui.messages(FetchExample);
         const theme = ui.use(app.native.Theme);
-        try ui.open(null, .{ .layout = .{ .sizing = .grow(.{}), .axis = .y, .padding = .all(16), .child_gap = 10 } });
+        // the notch and the home indicator must not cover the content
+        const safe = ui.safeArea();
+        try ui.open(null, .{ .layout = .{ .sizing = .grow(.{}), .axis = .y, .padding = .init(16 + safe.left, 16 + safe.right, 16 + safe.top, 16 + safe.bottom), .child_gap = 10 } });
         defer ui.close();
         try ui.text("Fetch", .{ .font_size = theme.font_size * 1.5, .color = theme.text });
         {

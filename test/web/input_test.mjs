@@ -418,3 +418,11 @@ test("a composition does not carry over to another editor", () => {
   t.fire("compositionend", { data: "n" });
   assert.deepEqual(t.edits(), []);
 });
+
+test("owns tells the mirror from another element", () => {
+  const t = setup();
+  assert.equal(t.input.owns(null), false);
+  t.frame({ text: "a", anchor: 0, head: 0 });
+  assert.equal(t.input.owns(t.input.mirror), true);
+  assert.equal(t.input.owns(t.host), false);
+});

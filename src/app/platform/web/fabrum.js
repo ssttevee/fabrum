@@ -913,10 +913,9 @@ export async function start(source, options = {}) {
     return [rect.width, rect.height, window.devicePixelRatio || 1];
   };
   const [width, height, dpr] = size();
-  // drawn text editors are edited in place with a hidden text input (input.js): by default on
-  // a touch device, where the alternative is a modal text request
-  const coarse = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-  const inline = (options.inlineText ?? coarse) && InlineText.supported(fabrum);
+  // drawn text editors are edited in place with a hidden text input (input.js): on by default
+  // in every browser, so that drawn editors have an input method; `inlineText: false` turns it off
+  const inline = (options.inlineText ?? true) && InlineText.supported(fabrum);
   if (!fabrum.start(width, height, dpr, deviceFlags() | (inline ? FLAGS.inlineText : 0))) throw new Error("fabrum: the app failed to start; see the console");
   // for tests and scripts that drive the page
   host.fabrum = fabrum;
@@ -1111,8 +1110,24 @@ function attachInput(fabrum, host, size, isFocusingHost) {
       controlKey(event, control);
       return;
     }
+    // Tab in the hidden text input of a drawn editor goes on in the page at the ends of the
+    // chain, as it does in a DOM control (see `controlKey`)
+    if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey && fabrum.input?.owns(event.target)) {
+      const forward = !event.shiftKey;
+      if (fabrum.focusWraps(forward)) {
+        leaveHost(forward);
+        return;
+      }
+    }
     if (fabrum.key(event.repeat ? 1 : 0, modifiersOf(event), event.key, event.code)) event.preventDefault();
   });
+  // The keyboard goes on to the page. Shift-Tab would meet the host first (it is a tab stop),
+  // so the host is not one for this key.
+  const leaveHost = (forward) => {
+    if (forward) return;
+    host.tabIndex = -1;
+    setTimeout(() => (host.tabIndex = 0), 0);
+  };
   host.addEventListener("keyup", (event) => {
     if (event.isComposing || event.keyCode === 229) return;
     // a DOM control has its own keys
@@ -1130,12 +1145,8 @@ function attachInput(fabrum, host, size, isFocusingHost) {
     if (event.key === "Tab" && plain) {
       const forward = !event.shiftKey;
       if (fabrum.focusWraps(forward)) {
-        // the end of the chain: the keyboard goes on to the page. Shift-Tab would
-        // meet the host first (it is a tab stop), so it is not one for this key.
-        if (!forward) {
-          host.tabIndex = -1;
-          setTimeout(() => (host.tabIndex = 0), 0);
-        }
+        // the end of the chain: the keyboard goes on to the page
+        leaveHost(forward);
         return;
       }
       event.preventDefault();
