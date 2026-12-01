@@ -353,3 +353,62 @@ test "native scroll view: stick to bottom" {
     try h.frame();
     try testing.expectEqual(@as(f32, 3820), view.scroll.y);
 }
+
+/// A row that is a component, with a count of its own.
+const CounterRow = struct {
+    pub const State = struct { clicks: u32 = 0 };
+    pub const Msg = union(enum) { click };
+    pub const Props = struct { index: usize };
+    pub fn update(state: *State, _: Msg, _: *app.Update(CounterRow)) void {
+        state.clicks += 1;
+    }
+    pub fn view(ui: *app.Ui, state: *const State, props: CounterRow.Props) !void {
+        const on = ui.messages(CounterRow);
+        try ui.open("box", .{ .layout = .{ .sizing = .{ .width = .grow(.{}), .height = .fixed(40) } }, .on_click = on.bind(.click) });
+        defer ui.close();
+        try ui.print(.{}, "row {d}: {d}", .{ props.index, state.clicks });
+    }
+};
+
+
+/// A list of those.
+const Counters = struct {
+    pub const State = struct {};
+    pub const Msg = union(enum) { noop };
+    pub const Props = struct {};
+    pub fn update(_: *State, _: Msg, _: *app.Update(Counters)) void {}
+
+    fn key(_: void, index: usize) usize {
+        return index;
+    }
+
+    fn row(_: void, ui: *app.Ui, index: usize) !void {
+        try ui.child(CounterRow, index, .{ .index = index });
+    }
+
+    pub fn view(ui: *app.Ui, _: *const State, _: Props) !void {
+        try widgets.list(ui, "list", .{ .count = 1000, .context = {}, .key = key, .row = row, .estimate = 40, .overscan = 100 });
+    }
+};
+
+test "a row can be a component with its own state, kept while it is declared" {
+    var h: app.testing.Harness(.{}, Counters) = try .init(.{}, .{ .viewport = .init(200, 300), .widgets = .drawn });
+    defer h.deinit();
+    try h.frame();
+    try h.frame();
+    try h.click("row 2: 0");
+    try h.click("row 2: 1");
+    try h.expectText("row 2: 2");
+    try h.expectText("row 3: 0");
+    // the row stays declared while it is in the overscan
+    _ = try h.scrollAt(.init(100, 100), .init(0, 60));
+    try h.frame();
+    try h.expectText("row 2: 2");
+    // far away, the instance is gone: the state of a row is not kept
+    _ = try h.scrollAt(.init(100, 100), .init(0, 20_000));
+    try h.frame();
+    try h.expectNoText("row 2: 2");
+    _ = try h.scrollAt(.init(100, 100), .init(0, -40_000));
+    try h.frame();
+    try h.expectText("row 2: 0");
+}

@@ -125,11 +125,15 @@ test "the view stays at the end while the last row streams" {
     try h.frame();
     const id = h.root().native("transcript");
     const view = try h.expectWidget(id);
-    const end = view.content_size.?.y - 640;
-    try std.testing.expectApproxEqAbs(end, view.scroll.y, 1);
-    // thirty frames of the stream and the end stays at the end
-    for (0..30) |_| try h.advance(.fromMilliseconds(33));
-    try std.testing.expect(view.scroll.y >= end);
+    const tick = h.root().handler(Transcript, .tick);
+    try std.testing.expectApproxEqAbs(view.content_size.?.y - 640, view.scroll.y, 1);
+    // thirty ticks of the stream: the last row grows and the end stays at the end
+    const before = view.content_size.?.y;
+    for (1..31) |n| {
+        try h.post(tick, n);
+        try h.frame();
+    }
+    try std.testing.expect(view.content_size.?.y > before);
     try std.testing.expectApproxEqAbs(view.content_size.?.y - 640, view.scroll.y, 1);
     // the user scrolls up, and the stream does not move the view
     try h.scrollNative(id, .init(0, 100_000));
@@ -137,7 +141,10 @@ test "the view stays at the end while the last row streams" {
     // the view settles on the row it showed, then stays
     try h.frame();
     const stays = view.scroll.y;
-    for (0..30) |_| try h.advance(.fromMilliseconds(33));
-    try std.testing.expectApproxEqAbs(stays, view.scroll.y, 0.5);
     try std.testing.expect(@abs(stays - 100_000) < 2_000);
+    for (31..61) |n| {
+        try h.post(tick, n);
+        try h.frame();
+    }
+    try std.testing.expectApproxEqAbs(stays, view.scroll.y, 0.5);
 }
