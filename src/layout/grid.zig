@@ -143,6 +143,10 @@ pub const SliceSource = struct {
     }
 };
 
+/// How many columns and rows fit the box of a grid, as `Ui.grid` reports
+/// them to the app so it can resize its terminal.
+pub const Size = struct { cols: u32, rows: u32 };
+
 /// What the app asks of the look of the grid.
 pub const Options = struct {
     /// The font. Null is the platform's fixed-width family.
@@ -172,7 +176,7 @@ pub const CellMetrics = struct {
     }
 
     /// How many columns and rows fit a box of `size`.
-    pub fn fit(self: CellMetrics, size: Vec2) struct { cols: u32, rows: u32 } {
+    pub fn fit(self: CellMetrics, size: Vec2) Size {
         if (!self.valid() or size.x <= 0 or size.y <= 0) return .{ .cols = 0, .rows = 0 };
         return .{
             .cols = @intFromFloat(@floor(@min(size.x / self.width, 65535))),

@@ -426,6 +426,7 @@ fn addExamples(b: *std.Build, test_step: *std.Build.Step, mod: *std.Build.Module
         .{ .name = "windows", .source = "examples/windows.zig", .needs_window = true },
         .{ .name = "overlay", .source = "examples/overlay.zig", .needs_window = true },
         .{ .name = "long-list", .source = "examples/long_list.zig", .needs_window = true },
+        .{ .name = "grid", .source = "examples/grid.zig", .needs_window = true },
         .{ .name = "tasks", .source = "examples/tasks.zig" },
         .{ .name = "headless", .source = "examples/headless.zig" },
         .{ .name = "layout-only", .source = "examples/layout_only.zig" },
@@ -475,6 +476,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
         .{ .name = "counter", .source = "examples/counter_web.zig", .page = "examples/web/counter.html" },
         .{ .name = "form", .source = "examples/form_web.zig", .page = "examples/web/form.html" },
         .{ .name = "long_list", .source = "examples/long_list_web.zig", .page = "examples/web/long_list.html" },
+        .{ .name = "grid", .source = "examples/grid_web.zig", .page = "examples/web/grid.html" },
     };
     var counter_wasm: ?std.Build.LazyPath = null;
     var form_wasm: ?std.Build.LazyPath = null;
