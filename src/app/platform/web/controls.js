@@ -23,7 +23,7 @@ export const KINDS = [
 ];
 
 /** The kinds of events of `fabrum_native_event`. */
-export const EVENTS = { activate: 0, toggle: 1, number: 2, text: 3, select: 4, submit: 5, focus: 6, compositionEnd: 7, scroll: 8, link: 9 };
+export const EVENTS = { activate: 0, toggle: 1, number: 2, text: 3, select: 4, submit: 5, focus: 6, compositionEnd: 7, scroll: 8, link: 9, response: 10 };
 
 /** Reads the records of wire.zig from a `DataView`. */
 export class Reader {
@@ -104,6 +104,8 @@ export class Reader {
         return { kind, text: this.str(), wrap: this.flag(), selectable: this.flag(), fontSize: this.optional(), secondary: this.flag() };
       case "scroll_view":
         return { kind, horizontal: this.flag(), vertical: this.flag() };
+      case "alert":
+        return { kind, title: this.str(), message: this.str(), buttons: this.strings() };
       case "rich_text":
         return readRichText(this);
       default:
@@ -548,6 +550,8 @@ export class Controls {
       if (NO_POINTER.has(spec.kind)) rec.el.style.pointerEvents = "none";
     }
     this.records.set(rec.handle, rec);
+    // a declared alert is shown by the services, until it is answered or no longer declared
+    if (spec.kind === "alert") this.fabrum.env?.services?.showAlert(this, rec, spec);
     return rec.handle;
   }
 
@@ -563,6 +567,7 @@ export class Controls {
     const rec = this.records.get(handle);
     if (!rec) return;
     this.records.delete(handle);
+    if (rec.kind === "alert") this.fabrum.env?.services?.dismissAlert(rec);
     if (!rec.el) return;
     this.byElement.delete(rec.el);
     // removing the focused element must not report a loss that the runtime caused

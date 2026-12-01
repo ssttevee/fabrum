@@ -41,7 +41,9 @@
 //! - The runtime gets its `std.Io` from `io`: a clock from `performance.now()`
 //!   and random bytes from `crypto.getRandomValues`, and nothing else.
 //! - Logs go to `console`.
-//! - Services (dialogs, clipboard, choosers) are not provided yet.
+//! - Services (dialogs, menus, the clipboard, a file chooser) are `Services`
+//!   of `services.Host`, and the page URL has an API in `services`
+//!   (`location`, `push`, `replace`, `onPopState`).
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
@@ -54,6 +56,9 @@ const Color = fabrum.Color;
 const native = @import("../native.zig");
 const input = @import("../input.zig");
 const keys = @import("web/keys.zig");
+/// The services of the page (dialogs, menus, clipboard, file chooser) and
+/// the page URL: `location`, `push`, `replace`, `onPopState`.
+pub const services = @import("web/services.zig");
 const wire = @import("web/wire.zig");
 
 comptime {
@@ -202,8 +207,9 @@ pub const panic = std.debug.FullPanic(panicToConsole);
 /// wire format (`web/wire.zig`). A handle is the script's number for the
 /// element.
 ///
-/// Menu items, alerts and widgets from a catalogue get a handle and no
-/// element: services come with the web services work.
+/// Menu items and widgets from a catalogue get a handle and no element: a
+/// page has no menu bar. A declared alert gets a handle and a `<dialog>` of the
+/// services (`services.js`), which answers with a `response` event.
 pub const Backend = struct {
     gpa: Allocator,
     /// The buffer of the record being written. Calls do not nest.
@@ -247,7 +253,7 @@ pub const Backend = struct {
     }
 
     fn raw(handle: native.Handle) u32 {
-        return @intCast(@intFromEnum(handle));
+        return @intCast(@backingInt(handle));
     }
 
     fn create(ptr: *anyopaque, id: native.Id, spec: *const native.Spec, value: *const native.Value, parent: ?native.Handle) native.Backend.Error!native.Handle {
@@ -267,7 +273,7 @@ pub const Backend = struct {
             if (parent) |p| raw(p) else 0,
         );
         if (handle == 0) return error.NativeCreateFailed;
-        return @enumFromInt(handle);
+        return @fromBackingInt(@intCast(handle));
     }
 
     fn update(ptr: *anyopaque, handle: native.Handle, _: *const native.Spec, new: *const native.Spec) void {
@@ -442,6 +448,8 @@ pub fn App(comptime RootComponent: type) type {
         /// Frames run, for tests: an idle page runs none.
         frames: u32 = 0,
         shown_cursor: input.Cursor = .default,
+        /// The services of the page (`services.zig`).
+        host: services.Host,
         /// The DOM controls, when the page makes them.
         controls: Backend,
         native_controls: bool,
@@ -463,6 +471,7 @@ pub fn App(comptime RootComponent: type) type {
                 .props = props,
                 .viewport = viewport,
                 .controls = .init(gpa),
+                .host = .init(gpa),
                 .native_controls = controls,
             };
             errdefer self.renderer.deinit();
@@ -477,6 +486,7 @@ pub fn App(comptime RootComponent: type) type {
                 .native = if (controls) self.controls.backend() else null,
                 .text_context = self.renderer.text_context,
                 .platform = .{ .ptr = self, .vtable = &platform_vtable },
+                .services = self.host.services(),
                 .capabilities = capabilities(flags),
                 .theme = look,
                 .keymap = if (flags & Flags.apple != 0) .macos else .linux,
@@ -490,6 +500,7 @@ pub fn App(comptime RootComponent: type) type {
             self.runtime.deinit();
             self.canvas_damage.deinit(self.gpa);
             self.controls.deinit();
+            self.host.deinit();
             self.renderer.deinit();
             self.* = undefined;
         }
@@ -776,11 +787,19 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
             if (started) instance.focusMove(forward != 0);
         }
 
+        /// The page is about to unload: whether the app lets it (a close guard
+        /// asks the app; see `Runtime.shouldClose`).
+        fn shouldClose() callconv(.c) u32 {
+            if (!started) return 1;
+            return if (instance.runtime.shouldClose(.window) catch true) 1 else 0;
+        }
+
         /// An event of the control with ID `id_lo | id_hi << 32`. `kind`
         /// is 0 activate, 1 toggle (`a` is 0 or 1), 2 number (`a`), 3 text
         /// (`ptr` and `len`), 4 select (`a` is the index), 5 submit, 6 focus
         /// (`a` is 0 or 1), 7 composition end, 8 scroll (`a` and `b` are the
-        /// offset), 9 link (`a` is the link ID). Returns 0 for an unknown kind.
+        /// offset), 9 link (`a` is the link ID), 10 alert response (`a` is the button
+        /// index). Returns 0 for an unknown kind.
         fn nativeEvent(id_lo: u32, id_hi: u32, kind: u32, a: f64, b: f64, ptr: [*]const u8, len: u32) callconv(.c) u32 {
             if (!started) return 0;
             const id = @as(u64, id_lo) | @as(u64, id_hi) << 32;
@@ -795,6 +814,7 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
                 7 => .composition_end,
                 8 => .{ .scroll = .init(@floatCast(a), @floatCast(b)) },
                 9 => .{ .link = @intFromFloat(@max(a, 0)) },
+                10 => .{ .response = @intFromFloat(@max(a, 0)) },
                 else => return 0,
             };
             instance.nativeEvent(id, event);
@@ -836,6 +856,8 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
         @export(&exports.key, .{ .name = "fabrum_key" });
         @export(&exports.text, .{ .name = "fabrum_text" });
         @export(&exports.focusMove, .{ .name = "fabrum_focus_move" });
+        @export(&exports.shouldClose, .{ .name = "fabrum_should_close" });
+        services.exportServices();
         @export(&exports.nativeEvent, .{ .name = "fabrum_native_event" });
         @export(&exports.focusWraps, .{ .name = "fabrum_focus_wraps" });
         @export(&exports.layerHits, .{ .name = "fabrum_layer_hits" });
@@ -847,5 +869,6 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
 
 test {
     _ = keys;
+    _ = services;
     _ = wire;
 }

@@ -2769,6 +2769,61 @@ test "messages posted from another thread wake the platform and apply next frame
     try testing.expect(!rt.needsFrame());
 }
 
+const FilePicker = struct {
+    pub const State = struct { text: ?[]u8 = null, cancelled: bool = false };
+    pub const Msg = union(enum) { chosen: ?app_platform.File };
+    pub const Props = struct { handler: *?Handler(?app_platform.File) };
+
+    pub fn update(state: *State, msg: Msg, ctx: *Update(FilePicker)) !void {
+        switch (msg) {
+            .chosen => |file| {
+                // the message borrows the name and the bytes: copy what is kept
+                if (state.text) |old| ctx.gpa.free(old);
+                state.text = null;
+                state.cancelled = file == null;
+                if (file) |f| state.text = try std.fmt.allocPrint(ctx.gpa, "{s}:{d}:{d}", .{ f.name, f.bytes.len, if (f.bytes.len > 0) f.bytes[f.bytes.len - 1] else 0 });
+            },
+        }
+    }
+
+    pub fn deinit(state: *State, gpa: Allocator) void {
+        if (state.text) |text| gpa.free(text);
+    }
+
+    pub fn view(ui: *Ui, state: *const State, props: Props) !void {
+        props.handler.* = ui.messages(FilePicker).handler(.chosen);
+        if (state.text) |text| try ui.text(text, .{}) else try ui.text(if (state.cancelled) "cancelled" else "none", .{});
+    }
+};
+
+test "a host replies with a file: the name and the bytes come as one borrowed message" {
+    var rt: TestRuntime = try .init(testing.allocator, .{ .io = testing.io });
+    defer rt.deinit();
+    var handler: ?Handler(?app_platform.File) = null;
+    _ = try rt.frame(FilePicker, .{ .handler = &handler }, .init(300, 100), .zero);
+    try testing.expect(hasText(&rt, "none"));
+
+    const reply: app_platform.FileReply = .{ .poster = rt.poster(), .handler = handler.? };
+    // the host's buffers can go away right after `send`
+    {
+        var name = "data.bin".*;
+        var bytes = [_]u8{ 1, 2, 3, 250 };
+        try reply.send(.{ .name = &name, .bytes = &bytes });
+        @memset(&name, 'x');
+        @memset(&bytes, 0);
+    }
+    _ = try rt.frame(FilePicker, .{ .handler = &handler }, .init(300, 100), .zero);
+    try testing.expect(hasText(&rt, "data.bin:4:250"));
+
+    // an empty file, and then a cancelled chooser
+    try reply.send(.{ .name = "empty.txt", .bytes = &.{} });
+    _ = try rt.frame(FilePicker, .{ .handler = &handler }, .init(300, 100), .zero);
+    try testing.expect(hasText(&rt, "empty.txt:0:0"));
+    try reply.send(null);
+    _ = try rt.frame(FilePicker, .{ .handler = &handler }, .init(300, 100), .zero);
+    try testing.expect(hasText(&rt, "cancelled"));
+}
+
 const Owner = struct {
     pub const State = struct {
         name: ?[]u8 = null,

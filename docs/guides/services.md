@@ -202,6 +202,22 @@ service callback returns `Unsupported`, that error is returned directly;
 the runtime does not retry it as though the callback were absent. Leave a
 service entry null to request its automatic fallback.
 
+### Files on the web
+
+A browser gives no path. On the web, `ctx.openFile` replies with the file's
+name, and `ctx.openFileData` replies with the name and all bytes (an
+`app.platform.File`, borrowed until `update` returns, like other replies).
+`ctx.openDirectory` returns `error.Unsupported`. An app that runs on the
+desktop and on the web asks for data first:
+
+    .file => ctx.openFileData(.{ .extensions = &.{"png"} }, ctx.handler(.chosen)) catch |err| switch (err) {
+        error.Unsupported => try ctx.openFile(.{ .extensions = &.{"png"} }, ctx.handler(.path)),
+        else => return err,
+    },
+
+The [web platform](../platforms.md#services-on-the-web) lists what each
+service does in a page, and the limits of the clipboard.
+
 ## Use the clipboard
 
 Write with `ctx.writeClipboard(text)` and read with

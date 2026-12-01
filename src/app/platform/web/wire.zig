@@ -80,12 +80,12 @@ pub const Writer = struct {
     }
 
     pub fn spec(self: *Writer, s: *const Spec) Allocator.Error!void {
-        try self.u32_(@intFromEnum(std.meta.activeTag(s.*)));
+        try self.u32_(@backingInt(std.meta.activeTag(s.*)));
         switch (s.*) {
             .button => |b| {
                 try self.str(b.title);
                 try self.flag(b.enabled);
-                try self.u32_(@intFromEnum(b.role));
+                try self.u32_(@backingInt(b.role));
             },
             .checkbox, .@"switch" => |t| {
                 try self.str(t.title);
@@ -101,7 +101,7 @@ pub const Writer = struct {
                 try self.flag(t.enabled);
             },
             .progress => |p| try self.optional(p.value),
-            .spinner => |p| try self.u32_(@intFromEnum(p.size)),
+            .spinner => |p| try self.u32_(@backingInt(p.size)),
             .dropdown, .radio_group => |i| {
                 try self.flag(i.enabled);
                 try self.flag(i.horizontal);
@@ -125,8 +125,14 @@ pub const Writer = struct {
                 try self.flag(v.vertical);
             },
             .rich_text => |r| try self.richText(r),
-            // elsewhere or from a catalogue: the page makes no element
-            .menu_item, .alert, .extension => {},
+            // a declared alert is a `<dialog>` of the services (`services.js`), not an element
+            .alert => |a| {
+                try self.str(a.title);
+                try self.str(a.message);
+                try self.strings(a.buttons);
+            },
+            // a page has no menu bar, and a catalogue widget has no element
+            .menu_item, .extension => {},
         }
     }
 
@@ -137,7 +143,7 @@ pub const Writer = struct {
 
     /// A weight as a number from 0 (ultralight) to 8 (black).
     fn weight(self: *Writer, w: anytype) Allocator.Error!void {
-        try self.u32_(@intFromEnum(w));
+        try self.u32_(@backingInt(w));
     }
 
     fn richText(self: *Writer, r: Spec.RichText) Allocator.Error!void {
@@ -148,8 +154,8 @@ pub const Writer = struct {
         try self.f64_(r.font_size);
         try self.f64_(r.line_height);
         try self.f64_(r.letter_spacing);
-        try self.u32_(@intFromEnum(r.wrap));
-        try self.u32_(@intFromEnum(r.alignment));
+        try self.u32_(@backingInt(r.wrap));
+        try self.u32_(@backingInt(r.alignment));
         try self.color(r.color);
         try self.flag(r.selectable);
         try self.flag(r.copy_text != null);
@@ -201,7 +207,7 @@ pub const Writer = struct {
     pub fn scene(self: *Writer, s: *const native.Scene) Allocator.Error!void {
         try self.u32_(@intCast(1 + s.containers.len));
         try self.scope(0, s.slots);
-        for (s.containers) |container| try self.scope(@intCast(@intFromEnum(container.handle)), container.slots);
+        for (s.containers) |container| try self.scope(@intCast(@backingInt(container.handle)), container.slots);
         try self.u32_(@intCast(s.layers.len));
         for (s.layers) |layer| {
             try self.f32_(layer.offset.x);
@@ -219,7 +225,7 @@ pub const Writer = struct {
             },
             .native => |handle_| {
                 try self.u32_(1);
-                try self.u32_(@intCast(@intFromEnum(handle_)));
+                try self.u32_(@intCast(@backingInt(handle_)));
             },
         };
     }
@@ -276,18 +282,18 @@ test "a rich text spec has its base style, text and runs" {
 }
 
 test "the tag of a spec is its index in the union" {
-    try std.testing.expectEqual(@as(u32, 0), @intFromEnum(Kind.button));
-    try std.testing.expectEqual(@as(u32, 13), @intFromEnum(Kind.label));
-    try std.testing.expectEqual(@as(u32, 16), @intFromEnum(Kind.scroll_view));
-    try std.testing.expectEqual(@as(u32, 17), @intFromEnum(Kind.rich_text));
+    try std.testing.expectEqual(@as(u32, 0), @backingInt(Kind.button));
+    try std.testing.expectEqual(@as(u32, 13), @backingInt(Kind.label));
+    try std.testing.expectEqual(@as(u32, 16), @backingInt(Kind.scroll_view));
+    try std.testing.expectEqual(@as(u32, 17), @backingInt(Kind.rich_text));
 }
 
 test "a scene lists the host's slots, the containers' and the layers" {
     var w: Writer = .init(std.testing.allocator);
     defer w.deinit();
     const inner = [_]native.Scene.Slot{.{ .canvas = 1 }};
-    const host = [_]native.Scene.Slot{ .{ .canvas = 0 }, .{ .native = @enumFromInt(7) } };
-    const containers = [_]native.Scene.Container{.{ .handle = @enumFromInt(7), .slots = &inner }};
+    const host = [_]native.Scene.Slot{ .{ .canvas = 0 }, .{ .native = @fromBackingInt(@intCast(7)) } };
+    const containers = [_]native.Scene.Container{.{ .handle = @fromBackingInt(@intCast(7)), .slots = &inner }};
     const layers = [_]native.Scene.Layer{
         .{ .commands = &.{}, .hit = &.{}, .base = true },
         .{ .commands = &.{}, .hit = &.{}, .offset = .init(0, 4) },

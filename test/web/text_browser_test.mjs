@@ -1,7 +1,5 @@
 // Browser tests of rich text as DOM text: Chromium, Firefox and WebKit, with
-// Playwright (the package must be in .tools/web-test, with its browsers in
-// .tools/web-test/browsers: `npm install playwright@1.65.1` there, then
-// `playwright install chromium firefox webkit`).
+// Playwright (installed by test/web/setup.mjs into .tools/web-test; `zig build test-web-setup`).
 //
 //   node test/web/text_browser_test.mjs <web_dir>      (zig build test-web-text)
 //
@@ -26,7 +24,7 @@ const webDir = path.resolve(process.argv[2] ?? "zig-out/web");
 const toolDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../.tools/web-test");
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= path.join(toolDir, "browsers");
 if (!existsSync(path.join(toolDir, "node_modules", "playwright"))) {
-  console.error("Playwright is not installed in .tools/web-test (see the top of this file)");
+  console.error("Playwright is not installed in .tools/web-test (run: node test/web/setup.mjs)");
   process.exit(1);
 }
 const playwright = await import(pathToFileURL(path.join(toolDir, "node_modules", "playwright", "index.mjs")));
