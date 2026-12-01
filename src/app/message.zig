@@ -13,6 +13,7 @@ const context = @import("context.zig");
 const Provided = context.Provided;
 const runtime = @import("runtime.zig");
 const list_api = @import("list.zig");
+const selection_api = @import("selection.zig");
 const Core = runtime.Core;
 const Instance = runtime.Instance;
 const Storage = runtime.Storage;
@@ -377,6 +378,25 @@ pub fn Update(comptime C: type) type {
         /// the end. Does nothing if the last frame did not show the list.
         pub fn scrollToIndex(self: *const Self, key: anytype, index: usize, place: list_api.Align) void {
             list_api.scrollToIndex(self.core, self.element(key).id, index, place);
+        }
+
+        /// Selects all the text of the selection scope the user last
+        /// pressed in, or of the only one the last frame declared. Returns
+        /// whether it selected. The keys do the same (Command or Control
+        /// and A).
+        pub fn selectAllText(self: *const Self) bool {
+            return selection_api.selectAll(self.core);
+        }
+
+        /// The selected text of selection scopes (`Ui.Container.selectable`),
+        /// in document order, or null. The caller frees it with `gpa`.
+        pub fn selectedText(self: *const Self, gpa: Allocator) Allocator.Error!?[]u8 {
+            return selection_api.selectedText(self.core, gpa);
+        }
+
+        /// Clears the text selection. Returns whether there was one.
+        pub fn clearSelection(self: *const Self) bool {
+            return selection_api.clear(self.core);
         }
 
         /// Scrolls whatever scroll containers are around the element with
