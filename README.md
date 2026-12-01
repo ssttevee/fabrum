@@ -277,7 +277,7 @@ For reference, when you need every option:
   widgets, input, focus, scrolling, text editing, dialogs, menus, background
   tasks and testing.
 - [The layout engine](docs/layout.md): sizing, alignment, text wrapping,
-  floating and clipping.
+  rich text, floating and clipping.
 - [Platforms](docs/platforms.md): what each platform provides, and how to
   host fabrum yourself.
 - [Renderers](docs/renderers.md): the built-in renderers, using other ones,

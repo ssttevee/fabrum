@@ -45,7 +45,9 @@ only accepts pixels cannot simply replace a context canvas.
 ## Implement command dispatch in paint order
 
 Read the command stream once for each damage region. Handle rectangle,
-border, content, scissor-start and scissor-end. Preserve depth-first order;
+border, content, rich-text, scissor-start and scissor-end. A rich-text command
+holds laid out fragments: draw its backgrounds, each fragment's text, then its
+decorations (see [renderers.md](../renderers.md)). Preserve depth-first order;
 `z_index` is metadata and must not be used to sort commands independently
 of their clips. Rounded radii use `CornerRadius.fitted` to avoid overlap.
 Draw borders inside the box; between-child dividers already arrive as
