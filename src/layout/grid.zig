@@ -1060,7 +1060,7 @@ test "one changed row damages only that row, and only that row is laid out again
     // with a fingerprint, only the changed row was read
     try testing.expectEqual(1, reads);
     try testing.expectEqual(1, frame_damage.len);
-    try testing.expectEqual(Rect.init(0, 70, 400, 10), frame_damage[0]);
+    try testing.expectEqual(Rect.init(0, 70, 232, 10), frame_damage[0]);
 }
 
 test "without fingerprints, every row is read and an unchanged row is not laid out again" {
