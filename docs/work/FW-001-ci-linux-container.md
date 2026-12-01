@@ -1,6 +1,6 @@
 # FW-001: CI and a Linux container
 
-- **Status:** Planned
+- **Status:** Review
 - **Depends on:** none
 - **Branch:** `fw/001-ci-linux-container`
 
@@ -26,7 +26,26 @@ Run the tests of fabrum on Linux, macOS and Windows on each push, and run the GT
 ## Log
 
 - 2026-12-01: Planned.
+- 2026-12-01: A Codex design child gave a plan. Decisions: Ubuntu 24.04 image; manual Zig download with SHA-256 check (not `setup-zig`, which was not verified for 0.17.0); the Windows desktop tests go in a separate job with `continue-on-error`.
+- 2026-12-01: Added `tools/linux/{Dockerfile,entry.sh,run.sh}`, `.github/workflows/ci.yml` and `docs/development.md`. The README links to the new page.
+- 2026-12-01: Container results (aarch64, Docker Desktop):
+  - `run.sh zig build test` passes (about 3.5 min with an empty cache; seconds when cached). Linux `native` is GTK, so this is the GTK build.
+  - `run.sh zig build test -Dplatform=gtk` passes.
+  - `--xvfb zig build test-windows` and `test-overlays` pass. Five repeats each: all pass.
+  - `--weston` (headless) `test-windows` and `test-overlays` pass. Overlay transparent coverage is `yes` on Weston and `unavailable` on Xvfb.
+  - `pyatspi`, `xdotool` and `ibus` run in the image.
+- 2026-12-01: `zig build test` prints a line `failed command: ...test --listen=-` after some warnings, but the build summary says success and the exit code is 0. The cause is not known. It is noise from one test step, not a failure.
+- 2026-12-01: `actionlint` 1.7.12 (in `.tools/`) reports no problem for `ci.yml`.
+- 2026-12-01: The x86_64 image also builds (`docker build --platform linux/amd64`, emulated) and prints `zig 0.17.0`.
+- 2026-12-01: Review by a Codex child. Two findings, both fixed:
+  - The `windows-desktop` job missed `test-win32-rendering`, `-capture`, `-scrolling`, `-drawn-scroll` and `-services`. I added them.
+  - `run.sh` shared one `passwd` file between runs. It now makes a unique file for each run and removes it on exit. The exit status of the command still passes through (tested with exit 7).
+  - No finding was rejected.
+- The Linux CI job runs the GTK desktop tests under Xvfb as required steps, because they passed 5 of 5 locally. The Windows desktop tests are not required, because nobody could run them before the first push.
 
 ## Follow-ups
 
 - Web jobs come with FW-003 and FW-006.
+- After the first CI runs, check the `windows-desktop` job. Move the steps that pass into the `windows` job.
+- FW-008 uses `--xvfb` and `--weston` for X11 and Wayland checks. It can add AT-SPI and IME scripts in `tools/linux/`.
+- Find the cause of the `failed command` line in the `zig build test` output.
