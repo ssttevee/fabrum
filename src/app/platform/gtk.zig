@@ -116,6 +116,8 @@ extern fn fabrum_gtk_window_release(window: *anyopaque) callconv(.c) void;
 extern fn fabrum_gtk_present(window: *anyopaque) callconv(.c) void;
 extern fn fabrum_gtk_run() callconv(.c) noreturn;
 extern fn fabrum_gtk_request_frame(window: *anyopaque) callconv(.c) void;
+extern fn fabrum_gtk_schedule_frame(window: *anyopaque, delay_ms: c_uint) callconv(.c) void;
+extern fn fabrum_gtk_cancel_frame(window: *anyopaque) callconv(.c) void;
 extern fn fabrum_gtk_run_on_main(callback: *const fn (ctx: ?*anyopaque) callconv(.c) void, ctx: ?*anyopaque) callconv(.c) void;
 extern fn fabrum_gtk_cancel_main(ctx: *anyopaque) callconv(.c) void;
 extern fn fabrum_gtk_quit() callconv(.c) void;
@@ -900,8 +902,19 @@ pub fn WindowWith(comptime RootComponent: type, comptime CanvasRenderer: type, c
             self.afterInput();
         }
 
+        /// Makes sure that a frame runs when one is due: now if something
+        /// changed, at the time a timer or `Ui.frameAt` asked for, and
+        /// never while the app is idle.
         fn afterInput(self: *Self) void {
-            if (self.runtime.needsFrame()) fabrum_gtk_request_frame(self.native_window);
+            if (self.runtime.needsFrame()) {
+                // the frame sets the timeout again
+                fabrum_gtk_cancel_frame(self.native_window);
+                fabrum_gtk_request_frame(self.native_window);
+            } else if (self.runtime.nextFrame()) |due| {
+                const remaining = due.nanoseconds - std.Io.Timestamp.now(self.io, .awake).nanoseconds;
+                const ms = @divTrunc(remaining + std.time.ns_per_ms - 1, std.time.ns_per_ms);
+                fabrum_gtk_schedule_frame(self.native_window, @intCast(std.math.clamp(ms, 1, std.math.maxInt(c_uint))));
+            } else fabrum_gtk_cancel_frame(self.native_window);
         }
 
         fn willTerminate(ctx: *anyopaque) callconv(.c) void {
