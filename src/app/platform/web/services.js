@@ -86,8 +86,28 @@ export class Services {
 
   // ---- the requests ----
 
-  /** Starts a request. Returns 1 if the page can do it, else 0. */
+  /**
+   * Starts a request. Returns 1 if the page can do it, else 0.
+   *
+   * The call comes from inside the module. Showing a dialog or moving focus
+   * fires events (`blur` of the host) that call into the module again, which
+   * it must not get in the middle of a call. So the request runs in a
+   * microtask: after the module's call returns, and still in the same task
+   * as the user's click or key, so the browser still allows a file chooser
+   * or a clipboard write.
+   */
   request(kind, id, payload) {
+    if (!Object.values(KIND).includes(kind)) return 0;
+    queueMicrotask(() => {
+      if (!this.dispatch(kind, id, payload)) {
+        // the page can not do it: the app gets no answer, so it must not wait for one
+        console.error(`fabrum: service request ${kind} is not available`);
+      }
+    });
+    return 1;
+  }
+
+  dispatch(kind, id, payload) {
     try {
       switch (kind) {
         case KIND.message:
@@ -513,7 +533,9 @@ export class Services {
       }
     };
     input.addEventListener("change", () => finish(input.files?.[0] ?? null));
-    input.addEventListener("cancel", () => finish(null));
+    // Playwright's Firefox sends `cancel` before `change` for a chosen file, so a
+    // cancel waits a moment for a change that follows it
+    input.addEventListener("cancel", () => setTimeout(() => finish(input.files?.[0] ?? null), 250));
     this.doc.body.append(input);
     // the call runs inside the click that asked: the browser allows the chooser
     input.click();

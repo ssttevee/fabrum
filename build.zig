@@ -459,7 +459,10 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     const web_dir = "src/app/platform/web/";
     // what each example's folder gets as it is, next to its page and module
     const shared = [_][]const u8{ "fabrum.js", "services.js", "pwa/pwa.js", "pwa/icon-192.png", "pwa/icon-512.png" };
-    web_step.dependOn(&b.addInstallFileWithDir(b.path("examples/web/index.html"), .{ .custom = "web" }, "index.html").step);
+    // the whole site, as a directory in the build cache: installed into zig-out/web,
+    // and served by the browser tests
+    const site = b.addWriteFiles();
+    _ = site.addCopyFile(b.path("examples/web/index.html"), "index.html");
     var counter_wasm: ?std.Build.LazyPath = null;
     for (examples) |example| {
         const exe = b.addExecutable(.{
@@ -474,11 +477,10 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
         // a module without `main`: the page script calls its exports
         exe.entry = .disabled;
         exe.rdynamic = true;
-        const dir: std.Build.InstallDir = .{ .custom = b.fmt("web/{s}", .{example.name}) };
-        web_step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = dir } }).step);
         // `zig build test` also checks that each web example compiles
         test_step.dependOn(&exe.step);
-        web_step.dependOn(&b.addInstallFileWithDir(b.path(example.page), dir, "index.html").step);
+        _ = site.addCopyFile(exe.getEmittedBin(), b.fmt("{s}/{s}.wasm", .{ example.name, example.name }));
+        _ = site.addCopyFile(b.path(example.page), b.fmt("{s}/index.html", .{example.name}));
 
         const run = b.addRunArtifact(pack);
         const generated = run.addOutputDirectoryArg(b.fmt("web-pwa-{s}", .{example.name}));
@@ -491,11 +493,12 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
         for (shared) |file| {
             const source = b.path(b.fmt("{s}{s}", .{ web_dir, file }));
             run.addFileArg(source);
-            web_step.dependOn(&b.addInstallFileWithDir(source, dir, std.fs.path.basename(file)).step);
+            _ = site.addCopyFile(source, b.fmt("{s}/{s}", .{ example.name, std.fs.path.basename(file) }));
         }
-        web_step.dependOn(&b.addInstallDirectory(.{ .source_dir = generated, .install_dir = dir, .install_subdir = "" }).step);
+        _ = site.addCopyDirectory(generated, example.name, .{});
         if (std.mem.eql(u8, example.name, "counter")) counter_wasm = exe.getEmittedBin();
     }
+    web_step.dependOn(&b.addInstallDirectory(.{ .source_dir = site.getDirectory(), .install_dir = .{ .custom = "web" }, .install_subdir = "" }).step);
 
     const node_step = b.step("test-web-node", "Run the counter's wasm module in Node: frame loop, command buffer and input, without a browser (needs node)");
     const node = b.addSystemCommand(&.{"node"});
@@ -503,6 +506,18 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
     node.addFileArg(counter_wasm.?);
     node_step.dependOn(&node.step);
+
+    // browser tests: Playwright in .tools/web-test (installed once by setup.mjs)
+    const setup = b.addSystemCommand(&.{"node"});
+    setup.addFileArg(b.path("test/web/setup.mjs"));
+    const setup_step = b.step("test-web-setup", "Install Playwright and its browsers into .tools/web-test (needs node and npm)");
+    setup_step.dependOn(&setup.step);
+    const browser_step = b.step("test-web", "Run the web examples in Chromium, Firefox and WebKit (Playwright; FABRUM_WEB_ENGINES=chromium,... chooses engines)");
+    const browsers = b.addSystemCommand(&.{"node"});
+    browsers.addFileArg(b.path("test/web/web_test.mjs"));
+    browsers.addDirectoryArg(site.getDirectory());
+    browsers.step.dependOn(&setup.step);
+    browser_step.dependOn(&browsers.step);
 }
 
 const Features = struct {

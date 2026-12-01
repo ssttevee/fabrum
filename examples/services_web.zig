@@ -47,6 +47,7 @@ pub const Services = struct {
         answer: ?usize,
         chosen: ?app.platform.File,
         moved: ?[]const u8,
+        closing: app.platform.CloseReason,
     };
 
     fn setResult(state: *State, gpa: std.mem.Allocator, comptime format: []const u8, args: anytype) !void {
@@ -107,6 +108,11 @@ pub const Services = struct {
                 for (f.bytes) |byte| sum +%= byte;
                 try setResult(state, ctx.gpa, "file={s} size={d} sum={d}", .{ f.name, f.bytes.len, sum });
             } else try setResult(state, ctx.gpa, "file=null", .{}),
+            .closing => {
+                // a page can not wait for an answer: the browser asks, and the app keeps its text
+                try setResult(state, ctx.gpa, "closing", .{});
+                try ctx.cancelClose();
+            },
             .moved => |url| try setResult(state, ctx.gpa, "moved {s}", .{url orelse ""}),
         }
     }
@@ -116,6 +122,8 @@ pub const Services = struct {
         const theme = ui.use(app.native.Theme);
         try ui.open(null, .{ .layout = .{ .sizing = .grow(.{}), .axis = .y, .padding = .all(16), .child_gap = 10 } });
         defer ui.close();
+        // text that the page would lose if it closed
+        if (state.draft.len > 0) ui.guardClose(on.handler(.closing));
         try ui.text("Services", .{ .font_size = theme.font_size * 1.5, .color = theme.text });
         {
             try ui.open(null, .{ .layout = .{ .child_gap = 8 } });
@@ -131,6 +139,7 @@ pub const Services = struct {
             try widgets.button(ui, "menu", .{ .label = "Menu", .on_click = on.bind(.menu) });
             try widgets.button(ui, "edit", .{ .label = "Edit text", .on_click = on.bind(.edit) });
             try widgets.button(ui, "file", .{ .label = "Open file", .on_click = on.bind(.file_data) });
+            try widgets.button(ui, "folder", .{ .label = "Folder", .on_click = on.bind(.directory) });
             try widgets.button(ui, "push", .{ .label = "Push URL", .on_click = on.bind(.push) });
         }
         try widgets.textField(ui, "draft", .{ .text = state.draft, .placeholder = "Type here", .on_change = on.handler(.typed) });
