@@ -16,6 +16,31 @@
 #include <stdint.h>
 #import <objc/runtime.h>
 
+// Where the caret of the focused drawn text input is, in points from the top
+// left of canvas layer `layer`. `target` and `generation` change when the
+// composition no longer belongs to the caret.
+typedef struct {
+    unsigned layer;
+    double x, y, height;
+    uint64_t target, generation;
+} fabrum_appkit_caret;
+
+// The Edit menu commands that reach drawn content.
+enum {
+    EDIT_COPY,
+    EDIT_CUT,
+    EDIT_PASTE,
+    EDIT_SELECT_ALL,
+    EDIT_UNDO,
+    EDIT_REDO,
+};
+
+// Bits of `edit_state`.
+enum {
+    EDIT_STATE_TEXT_INPUT = 1, // a drawn text input has focus
+    EDIT_STATE_SELECTION = 2,  // drawn text is selected
+};
+
 typedef struct {
     void *ctx;
     // Runs a frame for content of `width` by `height` points.
@@ -39,6 +64,21 @@ typedef struct {
     void (*activate)(void *ctx);
     // Unconsumed Return: drawn focused controls, then the window default.
     bool (*enter)(void *ctx);
+    // A key (or its release, `phase` 2; a repeat is 1) while drawn content has
+    // focus. `key_code` is the macOS virtual key code, `scalar` the first
+    // character the key types ignoring modifiers but Shift (0: none), and
+    // `modifiers` has shift 1, control 2, option 4, command 8, caps lock 16.
+    // `text` is what the key types, or empty. Returns whether the app took it.
+    bool (*key)(void *ctx, unsigned key_code, unsigned scalar, int phase, unsigned modifiers, const char *text, size_t len);
+    // Text from the input method for the drawn text input: `kind` 0 commits,
+    // 1 is the pre-edit (empty cancels it) with a cursor of a byte range, or -1.
+    bool (*text)(void *ctx, int kind, const char *text, size_t len, int cursor_start, int cursor_end);
+    // The caret of the focused drawn text input. False without one.
+    bool (*input_caret)(void *ctx, fabrum_appkit_caret *caret);
+    // An Edit menu command. Returns whether drawn content took it.
+    bool (*edit_action)(void *ctx, int action);
+    // `EDIT_STATE_*` bits, to validate the Edit menu.
+    unsigned (*edit_state)(void *ctx);
     // What the user did to native element `id`; see `EventKind` in appkit.zig.
     void (*event)(void *ctx, uint64_t id, int kind, double number, const char *text, size_t len);
     // Whether the window may close (`quit` 0) or the app quit (1) now.
@@ -191,11 +231,15 @@ static void report(FabrumWindowContext *owner, uint64_t id, int kind, double num
     const char *utf8 = text ? text.UTF8String : NULL;
     owner.host.event(owner.host.ctx, id, kind, number, utf8, utf8 ? strlen(utf8) : 0);
 }
+@protocol FabrumInputSync
+- (void)syncInput;
+@end
 static void run_frame(FabrumWindowContext *owner) {
     owner.frameRequested = NO;
     if (!owner || owner.closed || !owner.ready || !owner.hostView) return;
     NSSize size = owner.hostView.bounds.size;
     owner.host.frame(owner.host.ctx, size.width, size.height);
+    if (owner.layers.count > 0) [(id<FabrumInputSync>)owner.layers[0] syncInput];
 }
 
 // Native controls report focus by their element ID.
@@ -770,13 +814,62 @@ FABRUM_FOCUS_REPORTING
 // Canvas layer 0 takes all the pointer input native views leave; higher
 // layers only where they have something drawn. Every layer forwards to
 // fabrum's runtime, which hit-tests its whole layout.
-@interface FabrumCanvasView : NSView
+//
+// Layer 0 is also the text input client of the window's drawn text input: the
+// input method's marked text is a pre-edit of the runtime's editor, and its
+// candidate window sits at the drawn caret. The view keeps only the marked
+// text, so the document the input method sees is that text alone.
+@interface FabrumCanvasView : NSView <NSTextInputClient, NSUserInterfaceValidations>
 @property(nonatomic) unsigned index;
+- (void)syncInput;
 @end
+
+// Wire modifiers of `fabrum_appkit_host.key`.
+static unsigned key_modifiers(NSEvent *event) {
+    NSEventModifierFlags m = event.modifierFlags;
+    return ((m & NSEventModifierFlagShift) ? 1u : 0) |
+           ((m & NSEventModifierFlagControl) ? 2u : 0) |
+           ((m & NSEventModifierFlagOption) ? 4u : 0) |
+           ((m & NSEventModifierFlagCommand) ? 8u : 0) |
+           ((m & NSEventModifierFlagCapsLock) ? 16u : 0);
+}
+
+// The first Unicode scalar of `string`, or 0.
+static unsigned first_scalar(NSString *string) {
+    if (string.length == 0) return 0;
+    unichar high = [string characterAtIndex:0];
+    if (CFStringIsSurrogateHighCharacter(high) && string.length > 1) {
+        return CFStringGetLongCharacterForSurrogatePair(high, [string characterAtIndex:1]);
+    }
+    return high;
+}
+
+// Keys that mean a command, not text: they go to the app before the input
+// method sees them, unless the input method is composing.
+static bool command_key(NSEvent *event) {
+    if (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) return true;
+    switch (event.keyCode) {
+    case 36: case 76: // Return, keypad Enter
+    case 48:          // Tab
+    case 51:          // Delete
+    case 53:          // Escape
+    case 114: case 115: case 116: case 117: case 119: case 121: // Help, Home, Page Up, Forward Delete, End, Page Down
+    case 123: case 124: case 125: case 126: // arrows
+    case 122: case 120: case 99: case 118: case 96: case 97: case 98: case 100: case 101: case 109: case 103: case 111: // F1 to F12
+        return true;
+    default:
+        return false;
+    }
+}
 
 @implementation FabrumCanvasView {
     unsigned _buttons;
     bool _scrollOwned;
+    NSString *_marked;          // the input method's marked text, or nil
+    NSRange _markedSelection;   // the selection inside it, in UTF-16 units
+    bool _imeHandled;           // the input method took the key being interpreted
+    bool _markKnown;            // `_markTarget` and `_markGeneration` are set
+    uint64_t _markTarget, _markGeneration;
 }
 
 - (BOOL)isOpaque {
@@ -844,23 +937,233 @@ FABRUM_FOCUS_REPORTING
     if (!owned) [super scrollWheel:event];
 }
 
+// Sends a key to the runtime. `with_text` adds what the key types, for the
+// runtime to insert when it has no input method. Returns whether the app took it.
+- (BOOL)forwardKey:(NSEvent *)event phase:(int)phase withText:(BOOL)with_text {
+    FabrumWindowContext *owner = owner_of(self);
+    if (!owner || owner.closed) return NO;
+    unsigned modifiers = key_modifiers(event);
+    unsigned scalar = first_scalar(event.charactersIgnoringModifiers.lowercaseString);
+    const char *text = "";
+    if (with_text && phase != 2 && !(modifiers & (2u | 8u))) {
+        NSString *typed = event.characters;
+        unsigned first = first_scalar(typed);
+        if (first >= 0x20 && first != 0x7f && !(first >= 0xf700 && first <= 0xf8ff)) text = typed.UTF8String ?: "";
+    }
+    return owner.host.key(owner.host.ctx, event.keyCode, scalar, phase, modifiers, text, strlen(text));
+}
+
 - (void)keyDown:(NSEvent *)event {
     FabrumWindowContext *owner = owner_of(self);
     if (!owner || owner.closed) return;
-    switch (event.keyCode) {
-    case 48: // Tab
+    int phase = event.isARepeat ? 1 : 0;
+    bool text_focus = owner.host.edit_state(owner.host.ctx) & EDIT_STATE_TEXT_INPUT;
+    BOOL composing = _marked.length > 0;
+    if (text_focus && (composing || !command_key(event))) {
+        // the input method has the first say on keys that type text
+        _imeHandled = false;
+        [self interpretKeyEvents:@[ event ]];
+        if (_imeHandled || _marked.length > 0 || composing) return;
+        // not for the input method: the app may use the key, but never types it
+        [self forwardKey:event phase:phase withText:NO];
+        return;
+    }
+    if ([self forwardKey:event phase:phase withText:YES]) return;
+    if (event.keyCode == 48 && !(event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption))) {
+        // Tab with no drawn focus still moves focus
         owner.host.tab(owner.host.ctx, !(event.modifierFlags & NSEventModifierFlagShift));
         return;
-    case 49: // Space
-        owner.host.activate(owner.host.ctx);
-        return;
-    case 36: // Return
-        if (!(event.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagCommand)) && owner.host.enter(owner.host.ctx)) return;
-        [super keyDown:event];
-        return;
-    default:
-        [super keyDown:event];
     }
+    [super keyDown:event];
+}
+
+- (void)keyUp:(NSEvent *)event {
+    FabrumWindowContext *owner = owner_of(self);
+    if (!owner || owner.closed) return;
+    if (![self forwardKey:event phase:2 withText:NO]) [super keyUp:event];
+}
+
+// The Edit menu, answered for drawn content while the canvas has focus.
+- (void)edit:(int)action {
+    FabrumWindowContext *owner = owner_of(self);
+    if (!owner || owner.closed) return;
+    owner.host.edit_action(owner.host.ctx, action);
+}
+- (void)copy:(id)sender { [self edit:EDIT_COPY]; }
+- (void)cut:(id)sender { [self edit:EDIT_CUT]; }
+- (void)paste:(id)sender { [self edit:EDIT_PASTE]; }
+- (void)selectAll:(id)sender { [self edit:EDIT_SELECT_ALL]; }
+- (void)undo:(id)sender { [self edit:EDIT_UNDO]; }
+- (void)redo:(id)sender { [self edit:EDIT_REDO]; }
+
+- (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
+    FabrumWindowContext *owner = owner_of(self);
+    if (!owner || owner.closed) return NO;
+    unsigned state = owner.host.edit_state(owner.host.ctx);
+    SEL action = item.action;
+    // Select All also starts a selection, so it is always on while drawn content has focus
+    if (action == @selector(selectAll:)) return YES;
+    if (action == @selector(copy:)) return state != 0;
+    if (action == @selector(cut:) || action == @selector(paste:) || action == @selector(undo:) || action == @selector(redo:)) {
+        return (state & EDIT_STATE_TEXT_INPUT) != 0;
+    }
+    return YES;
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    return [self validateUserInterfaceItem:item];
+}
+
+// MARK: NSTextInputClient
+
+- (BOOL)resignFirstResponder {
+    BOOL resigned = [super resignFirstResponder];
+    if (resigned && _marked.length > 0) [self cancelMarkedNotifying:YES];
+    return resigned;
+}
+
+// Drops the marked text, as the input method no longer has it.
+// `notify` tells the runtime. It does not when focus moved to another text
+// input: the runtime dropped the old pre-edit then, and the new input must not
+// get the cancel.
+- (void)cancelMarkedNotifying:(BOOL)notify {
+    FabrumWindowContext *owner = owner_of(self);
+    _marked = nil;
+    _markKnown = false;
+    if (notify && owner && !owner.closed) owner.host.text(owner.host.ctx, 1, "", 0, -1, -1);
+    [self.inputContext discardMarkedText];
+}
+
+// After each frame: ends a composition whose text input is gone or changed
+// by something else, and tells the input method where the caret moved.
+- (void)syncInput {
+    if (_marked.length == 0) return;
+    FabrumWindowContext *owner = owner_of(self);
+    if (!owner || owner.closed) return;
+    fabrum_appkit_caret caret;
+    if (!owner.host.input_caret(owner.host.ctx, &caret)) {
+        [self cancelMarkedNotifying:NO];
+        return;
+    }
+    if (!_markKnown) {
+        _markTarget = caret.target;
+        _markGeneration = caret.generation;
+        _markKnown = true;
+    } else if (caret.target != _markTarget || caret.generation != _markGeneration) {
+        [self cancelMarkedNotifying:caret.target == _markTarget];
+        return;
+    }
+    [self.inputContext invalidateCharacterCoordinates];
+}
+
+static NSString *plain(id string) {
+    return [string isKindOfClass:[NSAttributedString class]] ? [(NSAttributedString *)string string] : (NSString *)string;
+}
+
+static size_t utf8_length(NSString *string, NSUInteger utf16_end) {
+    return [[string substringToIndex:MIN(utf16_end, string.length)] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+}
+
+- (BOOL)hasMarkedText {
+    return _marked.length > 0;
+}
+
+- (NSRange)markedRange {
+    return _marked.length > 0 ? NSMakeRange(0, _marked.length) : NSMakeRange(NSNotFound, 0);
+}
+
+- (NSRange)selectedRange {
+    return _marked.length > 0 ? _markedSelection : NSMakeRange(0, 0);
+}
+
+- (void)setMarkedText:(id)string selectedRange:(NSRange)selected replacementRange:(NSRange)replacement {
+    FabrumWindowContext *owner = owner_of(self);
+    _imeHandled = true;
+    if (!owner || owner.closed) return;
+    NSString *text = plain(string) ?: @"";
+    if (text.length == 0) {
+        // an empty mark cancels the composition
+        BOOL had = _marked.length > 0;
+        _marked = nil;
+        _markKnown = false;
+        if (had) owner.host.text(owner.host.ctx, 1, "", 0, -1, -1);
+        return;
+    }
+    if (_marked.length == 0) _markKnown = false;
+    _marked = [text copy];
+    if (selected.location == NSNotFound || selected.location > text.length) selected = NSMakeRange(text.length, 0);
+    selected.length = MIN(selected.length, text.length - selected.location);
+    _markedSelection = selected;
+    const char *bytes = text.UTF8String;
+    int start = (int)utf8_length(text, selected.location);
+    int end = (int)utf8_length(text, selected.location + selected.length);
+    owner.host.text(owner.host.ctx, 1, bytes, strlen(bytes), start, end);
+}
+
+// Accepts the marked text as it is, as AppKit's own text views do when the
+// input method is deactivated.
+- (void)unmarkText {
+    FabrumWindowContext *owner = owner_of(self);
+    NSString *text = _marked;
+    _marked = nil;
+    _markKnown = false;
+    if (!owner || owner.closed || text.length == 0) return;
+    const char *bytes = text.UTF8String;
+    owner.host.text(owner.host.ctx, 0, bytes, strlen(bytes), -1, -1);
+}
+
+- (void)insertText:(id)string replacementRange:(NSRange)replacement {
+    FabrumWindowContext *owner = owner_of(self);
+    _imeHandled = true;
+    BOOL had = _marked.length > 0;
+    _marked = nil;
+    _markKnown = false;
+    if (!owner || owner.closed) return;
+    NSString *text = plain(string) ?: @"";
+    if (text.length == 0) {
+        if (had) owner.host.text(owner.host.ctx, 1, "", 0, -1, -1);
+        return;
+    }
+    // a commit also drops the pre-edit
+    const char *bytes = text.UTF8String;
+    owner.host.text(owner.host.ctx, 0, bytes, strlen(bytes), -1, -1);
+}
+
+- (void)doCommandBySelector:(SEL)selector {
+    if (selector == @selector(cancelOperation:) && _marked.length > 0) {
+        _imeHandled = true;
+        [self cancelMarkedNotifying:YES];
+    }
+    // Other commands are keys the keymap already turned into edit commands.
+}
+
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actual {
+    if (_marked.length == 0 || range.location == NSNotFound) return nil;
+    NSRange all = NSMakeRange(0, _marked.length);
+    NSRange clipped = NSIntersectionRange(range, all);
+    if (actual) *actual = clipped;
+    return [[NSAttributedString alloc] initWithString:[_marked substringWithRange:clipped]];
+}
+
+- (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText {
+    return @[];
+}
+
+// The candidate window sits at the drawn caret, whatever the range.
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
+    FabrumWindowContext *owner = owner_of(self);
+    if (actual) *actual = range;
+    fabrum_appkit_caret caret;
+    if (!owner || owner.closed || !self.window || !owner.host.input_caret(owner.host.ctx, &caret)) {
+        return [self.window convertRectToScreen:[self convertRect:NSMakeRect(0, 0, 0, 0) toView:nil]];
+    }
+    NSView *layer = caret.layer < owner.layers.count ? owner.layers[caret.layer] : self;
+    NSRect rect = NSMakeRect(caret.x, layer.bounds.size.height - caret.y - caret.height, 1, caret.height);
+    return [self.window convertRectToScreen:[layer convertRect:rect toView:nil]];
+}
+
+- (NSUInteger)characterIndexForPoint:(NSPoint)point {
+    return NSNotFound;
 }
 
 - (void)drawRect:(NSRect)dirty {
@@ -2307,6 +2610,105 @@ void fabrum_appkit_synthesize_key(void *context, unsigned short key_code, const 
                                            keyCode:key_code];
         [window sendEvent:event];
     }
+}
+
+// Posts a key down or up to the window, with `modifiers` (shift 1, control 2,
+// option 4, command 8), as the keyboard would. `characters` is what the key
+// types and `ignoring` what it types without modifiers. Window-level events:
+// only for an unlocked session.
+void fabrum_appkit_post_key(void *context, unsigned short key_code, const char *characters, const char *ignoring, unsigned modifiers, bool down) {
+    FabrumWindowContext *owner = context ? (__bridge FabrumWindowContext *)context : active_owner();
+    NSWindow *window = owner.window;
+    NSEventModifierFlags flags = ((modifiers & 1) ? NSEventModifierFlagShift : 0) | ((modifiers & 2) ? NSEventModifierFlagControl : 0) |
+                                 ((modifiers & 4) ? NSEventModifierFlagOption : 0) | ((modifiers & 8) ? NSEventModifierFlagCommand : 0);
+    NSEvent *event = [NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp
+                                      location:NSZeroPoint
+                                 modifierFlags:flags
+                                     timestamp:[[NSProcessInfo processInfo] systemUptime]
+                                  windowNumber:window.windowNumber
+                                       context:nil
+                                    characters:[NSString stringWithUTF8String:characters]
+                   charactersIgnoringModifiers:[NSString stringWithUTF8String:ignoring]
+                                     isARepeat:NO
+                                       keyCode:key_code];
+    [window sendEvent:event];
+}
+
+static FabrumCanvasView *first_canvas(void *context) {
+    FabrumWindowContext *owner = context ? (__bridge FabrumWindowContext *)context : active_owner();
+    return owner.layers.count > 0 ? (FabrumCanvasView *)owner.layers[0] : nil;
+}
+
+// What an input method does to the window's drawn text input, by calling the
+// `NSTextInputClient` methods of the canvas: `op` 0 sets marked text (with
+// selection `a`, `b` in UTF-16 units), 1 inserts text, 2 unmarks, 3 asks
+// whether text is marked, 4 gives the marked range into `out` (location, length)
+// and the selected one (location, length) after it.
+bool fabrum_appkit_ime(void *context, int op, const char *bytes, size_t len, long a, long b, long *out) {
+    FabrumCanvasView *canvas = first_canvas(context);
+    if (!canvas) return false;
+    NSString *text = string(bytes, len);
+    switch (op) {
+    case 0: [canvas setMarkedText:text selectedRange:NSMakeRange(a, b) replacementRange:NSMakeRange(NSNotFound, 0)]; return true;
+    case 1: [canvas insertText:text replacementRange:NSMakeRange(NSNotFound, 0)]; return true;
+    case 2: [canvas unmarkText]; return true;
+    case 3: return [canvas hasMarkedText];
+    case 4: {
+        NSRange marked = [canvas markedRange], selected = [canvas selectedRange];
+        out[0] = marked.location == NSNotFound ? -1 : (long)marked.location;
+        out[1] = marked.length;
+        out[2] = selected.location == NSNotFound ? -1 : (long)selected.location;
+        out[3] = selected.length;
+        return true;
+    }
+    }
+    return false;
+}
+
+// The candidate window's anchor: the rectangle `firstRectForCharacterRange:`
+// gives, in points from the top left of the window's content, into `out`
+// (x, y, width, height). Also whether the rectangle lies inside the screen
+// rectangle of the window.
+bool fabrum_appkit_ime_rect(void *context, double *out) {
+    FabrumCanvasView *canvas = first_canvas(context);
+    if (!canvas) return false;
+    NSRect screen = [canvas firstRectForCharacterRange:NSMakeRange(0, 0) actualRange:NULL];
+    NSWindow *window = canvas.window;
+    NSRect content = [window convertRectToScreen:[window.contentView convertRect:window.contentView.bounds toView:nil]];
+    out[0] = screen.origin.x - content.origin.x;
+    out[1] = NSMaxY(content) - NSMaxY(screen);
+    out[2] = screen.size.width;
+    out[3] = screen.size.height;
+    return NSContainsRect(window.frame, screen);
+}
+
+// Sends the action `selector` (such as "copy:") up the responder chain from the
+// window's first responder, as a menu item with no target does when the window
+// is key. Returns whether a responder took it.
+bool fabrum_appkit_send_action(void *context, const char *selector) {
+    FabrumWindowContext *owner = context ? (__bridge FabrumWindowContext *)context : active_owner();
+    return [owner.window.firstResponder tryToPerform:NSSelectorFromString([NSString stringWithUTF8String:selector]) with:nil];
+}
+
+// Whether the item titled `title` in the menu titled `menu` would be enabled:
+// the first responder up the chain that takes its action validates it. Unlike
+// the menu bar, it works while the window is not key.
+bool fabrum_appkit_menu_enabled(void *context, const char *menu, const char *title) {
+    FabrumWindowContext *owner = context ? (__bridge FabrumWindowContext *)context : active_owner();
+    // the built-in menus carry their titles on the submenu, not on the bar item
+    NSMenu *submenu = nil;
+    for (NSMenuItem *holder in owner.menu.itemArray) {
+        if ([holder.submenu.title isEqualToString:[NSString stringWithUTF8String:menu]]) submenu = holder.submenu;
+    }
+    NSMenuItem *item = [submenu itemWithTitle:[NSString stringWithUTF8String:title]];
+    if (!item) return false;
+    for (NSResponder *responder = owner.window.firstResponder; responder; responder = responder.nextResponder) {
+        if (![responder respondsToSelector:item.action]) continue;
+        if ([responder respondsToSelector:@selector(validateMenuItem:)]) return [(id<NSMenuItemValidation>)responder validateMenuItem:item];
+        if ([responder respondsToSelector:@selector(validateUserInterfaceItem:)]) return [(id<NSUserInterfaceValidations>)responder validateUserInterfaceItem:item];
+        return true;
+    }
+    return false;
 }
 
 // Uses a private pasteboard as the clipboard from now on, for automation.

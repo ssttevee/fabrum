@@ -134,6 +134,22 @@ pub fn build(b: *std.Build) void {
         const timed_run = b.addRunArtifact(timed);
         timed_run.step.dependOn(&single_run.step);
         run.step.dependOn(&timed_run.step);
+        if (features.appkit) {
+            const input = b.addExecutable(.{
+                .name = "native-appkit-input-tests",
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path("test/native_appkit_input.zig"),
+                    .target = target,
+                    .optimize = optimize,
+                    .imports = &.{.{ .name = "fabrum", .module = mod }},
+                }),
+            });
+            const input_run = b.addRunArtifact(input);
+            b.step("test-appkit-input", "Run key, input method and Edit menu tests for drawn content on AppKit (requires a desktop)").dependOn(&input_run.step);
+            b.step("build-appkit-input", "Compile the AppKit input tests without opening windows").dependOn(&input.step);
+            input_run.step.dependOn(&timed_run.step);
+            run.step.dependOn(&input_run.step);
+        }
         if (features.win32) {
             var previous: *std.Build.Step = &single_run.step;
             const text_test = b.addExecutable(.{

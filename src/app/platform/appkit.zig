@@ -45,11 +45,148 @@ pub const Options = struct {
     visible: bool = true,
 };
 
+/// The key a macOS key code and character mean: named keys by their key
+/// codes, other keys by the character they type unshifted.
+fn keyOf(key_code: c_uint, scalar: c_uint) app.KeyEvent.Key {
+    return switch (key_code) {
+        36, 76 => .enter,
+        48 => .tab,
+        49 => .space,
+        51 => .backspace,
+        53 => .escape,
+        55, 54 => .super,
+        56, 60 => .shift,
+        57 => .caps_lock,
+        58, 61 => .alt,
+        59, 62 => .control,
+        114 => .insert,
+        115 => .home,
+        116 => .page_up,
+        117 => .delete,
+        119 => .end,
+        121 => .page_down,
+        123 => .left,
+        124 => .right,
+        125 => .down,
+        126 => .up,
+        122 => .{ .f = 1 },
+        120 => .{ .f = 2 },
+        99 => .{ .f = 3 },
+        118 => .{ .f = 4 },
+        96 => .{ .f = 5 },
+        97 => .{ .f = 6 },
+        98 => .{ .f = 7 },
+        100 => .{ .f = 8 },
+        101 => .{ .f = 9 },
+        109 => .{ .f = 10 },
+        103 => .{ .f = 11 },
+        111 => .{ .f = 12 },
+        else => if (scalar >= 0x20 and scalar < 0xf700 and scalar != 0x7f) .{ .char = @intCast(scalar) } else .unknown,
+    };
+}
+
+/// Where a key is, from its macOS key code (ANSI layout positions).
+fn physicalOf(key_code: c_uint) app.KeyEvent.Physical {
+    const P = app.KeyEvent.Physical;
+    return switch (key_code) {
+        0 => .key_a,
+        11 => .key_b,
+        8 => .key_c,
+        2 => .key_d,
+        14 => .key_e,
+        3 => .key_f,
+        5 => .key_g,
+        4 => .key_h,
+        34 => .key_i,
+        38 => .key_j,
+        40 => .key_k,
+        37 => .key_l,
+        46 => .key_m,
+        45 => .key_n,
+        31 => .key_o,
+        35 => .key_p,
+        12 => .key_q,
+        15 => .key_r,
+        1 => .key_s,
+        17 => .key_t,
+        32 => .key_u,
+        9 => .key_v,
+        13 => .key_w,
+        7 => .key_x,
+        16 => .key_y,
+        6 => .key_z,
+        18 => .digit_1,
+        19 => .digit_2,
+        20 => .digit_3,
+        21 => .digit_4,
+        23 => .digit_5,
+        22 => .digit_6,
+        26 => .digit_7,
+        28 => .digit_8,
+        25 => .digit_9,
+        29 => .digit_0,
+        36, 76 => .enter,
+        53 => .escape,
+        51 => .backspace,
+        48 => .tab,
+        49 => .space,
+        27 => .minus,
+        24 => .equal,
+        33 => .bracket_left,
+        30 => .bracket_right,
+        42 => .backslash,
+        41 => .semicolon,
+        39 => .quote,
+        50 => .grave,
+        43 => .comma,
+        47 => .period,
+        44 => .slash,
+        57 => .caps_lock,
+        122 => .f1,
+        120 => .f2,
+        99 => .f3,
+        118 => .f4,
+        96 => .f5,
+        97 => .f6,
+        98 => .f7,
+        100 => .f8,
+        101 => .f9,
+        109 => .f10,
+        103 => .f11,
+        111 => .f12,
+        114 => .insert,
+        115 => .home,
+        116 => .page_up,
+        117 => .delete,
+        119 => .end,
+        121 => .page_down,
+        124 => .right,
+        123 => .left,
+        125 => .down,
+        126 => .up,
+        56 => .shift_left,
+        60 => .shift_right,
+        59 => .control_left,
+        62 => .control_right,
+        58 => .alt_left,
+        61 => .alt_right,
+        55 => .super_left,
+        54 => .super_right,
+        else => P.unknown,
+    };
+}
+
 /// Kinds of AppKit object, as in shell.m.
 const Kind = enum(c_int) { button, checkbox, @"switch", slider, text_field, progress, menu_item, alert, level_indicator, scroll_view, text_area, search_field, secure_field, spinner, dropdown, radio_group, stepper, label };
 
 /// Kinds of event, as in shell.m.
 const EventKind = enum(c_int) { activate, toggle, number, text, submit, focus, composition_end, response, select };
+
+/// Where the caret of the focused drawn text input is, as in shell.m.
+const CInputCaret = extern struct { layer: c_uint, x: f64, y: f64, height: f64, target: u64, generation: u64 };
+
+/// Edit menu commands, as in shell.m.
+const EditAction = enum(c_int) { copy, cut, paste, select_all, undo, redo };
 
 const CHost = extern struct {
     ctx: *anyopaque,
@@ -61,6 +198,11 @@ const CHost = extern struct {
     tab: *const fn (ctx: *anyopaque, forward: c_int) callconv(.c) void,
     activate: *const fn (ctx: *anyopaque) callconv(.c) void,
     enter: *const fn (ctx: *anyopaque) callconv(.c) bool,
+    key: *const fn (ctx: *anyopaque, key_code: c_uint, scalar: c_uint, phase: c_int, modifiers: c_uint, text: [*]const u8, len: usize) callconv(.c) bool,
+    text: *const fn (ctx: *anyopaque, kind: c_int, text: [*]const u8, len: usize, cursor_start: c_int, cursor_end: c_int) callconv(.c) bool,
+    input_caret: *const fn (ctx: *anyopaque, caret: *CInputCaret) callconv(.c) bool,
+    edit_action: *const fn (ctx: *anyopaque, action: EditAction) callconv(.c) bool,
+    edit_state: *const fn (ctx: *anyopaque) callconv(.c) c_uint,
     event: *const fn (ctx: *anyopaque, id: u64, kind: EventKind, number: f64, text: ?[*]const u8, len: usize) callconv(.c) void,
     should_close: *const fn (ctx: *anyopaque, quit: c_int) callconv(.c) bool,
     will_terminate: *const fn (ctx: *anyopaque) callconv(.c) void,
@@ -120,6 +262,11 @@ const CTheme = extern struct {
     dark: c_int,
 };
 
+extern fn fabrum_appkit_post_key(context: ?*anyopaque, key_code: c_ushort, characters: [*:0]const u8, ignoring: [*:0]const u8, modifiers: c_uint, down: bool) callconv(.c) void;
+extern fn fabrum_appkit_ime(context: ?*anyopaque, op: c_int, bytes: [*]const u8, len: usize, a: c_long, b: c_long, out: *[4]c_long) callconv(.c) bool;
+extern fn fabrum_appkit_ime_rect(context: ?*anyopaque, out: *[4]f64) callconv(.c) bool;
+extern fn fabrum_appkit_send_action(context: ?*anyopaque, selector: [*:0]const u8) callconv(.c) bool;
+extern fn fabrum_appkit_menu_enabled(context: ?*anyopaque, menu: [*:0]const u8, title: [*:0]const u8) callconv(.c) bool;
 extern fn fabrum_appkit_open(options: COptions, host: CHost) callconv(.c) *anyopaque;
 extern fn fabrum_appkit_loop() callconv(.c) noreturn;
 extern fn fabrum_appkit_present(context: *anyopaque) callconv(.c) void;
@@ -634,6 +781,11 @@ pub fn WindowWith(comptime RootComponent: type, comptime RendererType: type, com
                 .tab = tab,
                 .activate = activate,
                 .enter = enter,
+                .key = keyInput,
+                .text = textInput,
+                .input_caret = inputCaret,
+                .edit_action = editAction,
+                .edit_state = editState,
                 .event = event,
                 .should_close = shouldClose,
                 .will_terminate = willTerminate,
@@ -782,6 +934,120 @@ pub fn WindowWith(comptime RootComponent: type, comptime RendererType: type, com
             _ = self.runtime.key(.{ .key = .enter, .phase = .release }) catch |err| std.log.err("input failed: {t}", .{err});
             self.afterInput();
             return taken;
+        }
+
+        /// A key while drawn content has focus, or its release. `key_code` is
+        /// the macOS virtual key code and `scalar` the first character the key
+        /// types without modifiers other than Shift (0 for none). `modifiers`
+        /// has shift 1, control 2, alt 4, super 8, caps lock 16. `phase` is 0
+        /// for a press, 1 for a repeat and 2 for a release.
+        fn keyInput(ctx: *anyopaque, key_code: c_uint, scalar: c_uint, phase: c_int, modifiers: c_uint, text: [*]const u8, len: usize) callconv(.c) bool {
+            const self = cast(ctx);
+            const key_event: app.KeyEvent = .{
+                .key = keyOf(key_code, scalar),
+                .physical = physicalOf(key_code),
+                .phase = switch (phase) {
+                    0 => .press,
+                    1 => .repeat,
+                    else => .release,
+                },
+                .modifiers = .{ .shift = modifiers & 1 != 0, .control = modifiers & 2 != 0, .alt = modifiers & 4 != 0, .super = modifiers & 8 != 0, .caps_lock = modifiers & 16 != 0 },
+                .text = text[0..len],
+            };
+            const taken = self.runtime.key(key_event) catch |err| {
+                std.log.err("input failed: {t}", .{err});
+                return false;
+            };
+            self.afterInput();
+            return taken;
+        }
+
+        /// Text from the input method: `kind` 0 is a commit, 1 a pre-edit.
+        /// The cursor is a byte range of the pre-edit, or -1 for none.
+        fn textInput(ctx: *anyopaque, kind: c_int, text: [*]const u8, len: usize, cursor_start: c_int, cursor_end: c_int) callconv(.c) bool {
+            const self = cast(ctx);
+            const input: app.TextInput = if (kind == 0) .{ .commit = text[0..len] } else .{ .preedit = .{
+                .text = text[0..len],
+                .cursor = if (cursor_start >= 0 and cursor_end >= cursor_start) .{ .start = @intCast(cursor_start), .end = @intCast(cursor_end) } else null,
+            } };
+            const handled = self.runtime.textInput(input) catch |err| {
+                std.log.err("input failed: {t}", .{err});
+                return false;
+            };
+            self.afterInput();
+            return handled;
+        }
+
+        /// Where the focused drawn text input's caret is, in points from
+        /// the top left of its canvas layer.
+        fn inputCaret(ctx: *anyopaque, out: *CInputCaret) callconv(.c) bool {
+            const self = cast(ctx);
+            const focus = self.runtime.focused() orelse return false;
+            if (focus.native != null) return false;
+            const core = &self.runtime.core;
+            const geometry = core.textGeometry(focus.unit) orelse return false;
+            const caret = geometry.input_caret orelse return false;
+            const unit = core.context.getUnitById(.fromInt(focus.unit)) orelse return false;
+            const pad = unit.data.container.layout.padding;
+            const scroll_offset = if (core.scrolls.get(focus.unit)) |v| v.offset else Vec2.zero;
+            const x = unit.bbox.x + pad.left - scroll_offset.x + caret.x;
+            const y = unit.bbox.y + pad.top - scroll_offset.y + caret.y;
+            for (self.runtime.scene().layers, 0..) |layer, index| {
+                for (layer.commands) |command| if (command.unit_id == focus.unit) {
+                    out.* = .{ .layer = @intCast(index), .x = x - layer.offset.x, .y = y - layer.offset.y, .height = caret.h, .target = focus.unit, .generation = if (geometry.input_generation) |generation| generation.* else 0 };
+                    return true;
+                };
+            }
+            return false;
+        }
+
+        /// What the Edit menu asks for: a drawn text input first, then the
+        /// drawn text selection. Returns whether drawn content took it.
+        fn editAction(ctx: *anyopaque, action: EditAction) callconv(.c) bool {
+            const self = cast(ctx);
+            defer self.afterInput();
+            const command: app.EditCommand = switch (action) {
+                .copy => .copy,
+                .cut => .cut,
+                .paste => .paste,
+                .select_all => .select_all,
+                .undo => .undo,
+                .redo => .redo,
+            };
+            if (self.focusedTextInput()) {
+                return self.runtime.textInput(.{ .command = command }) catch |err| {
+                    std.log.err("input failed: {t}", .{err});
+                    return false;
+                };
+            }
+            switch (action) {
+                .copy => {
+                    const text = (self.runtime.selectedText(self.backend.gpa) catch return false) orelse return false;
+                    defer self.backend.gpa.free(text);
+                    self.runtime.core.writeClipboard(text) catch |err| std.log.warn("copy failed: {t}", .{err});
+                    return true;
+                },
+                .select_all => return self.runtime.selectAllText(),
+                else => return false,
+            }
+        }
+
+        /// Whether a drawn text input has focus.
+        fn focusedTextInput(self: *Self) bool {
+            const focus = self.runtime.focused() orelse return false;
+            if (focus.native != null) return false;
+            const decl = self.runtime.core.focus_decls.get(focus.unit) orelse return false;
+            return decl.on_text != null;
+        }
+
+        /// Bit 0: a drawn text input has focus. Bit 1: drawn text is
+        /// selected. For the validation of the Edit menu.
+        fn editState(ctx: *anyopaque) callconv(.c) c_uint {
+            const self = cast(ctx);
+            var state: c_uint = 0;
+            if (self.focusedTextInput()) state |= 1;
+            if (self.runtime.hasTextSelection()) state |= 2;
+            return state;
         }
 
         /// Space or Return on the canvas: clicks the focused drawn element.
@@ -1288,6 +1554,55 @@ pub const WindowAutomation = struct {
     }
     pub fn synthesizeClick(self: WindowAutomation, x: f64, y: f64) void {
         fabrum_appkit_synthesize_click(self.context, x, y);
+    }
+    /// Posts a key press or release to the window, with `modifiers`: shift 1,
+    /// control 2, option 4, command 8. `characters` is what the key types and
+    /// `ignoring` what it types without modifiers.
+    pub fn postKey(self: WindowAutomation, key_code: u16, characters: [:0]const u8, ignoring: [:0]const u8, modifiers: u32, down: bool) void {
+        fabrum_appkit_post_key(self.context, key_code, characters, ignoring, modifiers, down);
+    }
+    /// Calls `setMarkedText:` of the canvas, as an input method does, with
+    /// the selection `selected_start` and `selected_len` in UTF-16 units.
+    pub fn imeMark(self: WindowAutomation, text: []const u8, selected_start: usize, selected_len: usize) void {
+        var out: [4]c_long = undefined;
+        _ = fabrum_appkit_ime(self.context, 0, text.ptr, text.len, @intCast(selected_start), @intCast(selected_len), &out);
+    }
+    /// Calls `insertText:` of the canvas, as an input method does to commit.
+    pub fn imeInsert(self: WindowAutomation, text: []const u8) void {
+        var out: [4]c_long = undefined;
+        _ = fabrum_appkit_ime(self.context, 1, text.ptr, text.len, 0, 0, &out);
+    }
+    /// Calls `unmarkText` of the canvas.
+    pub fn imeUnmark(self: WindowAutomation) void {
+        var out: [4]c_long = undefined;
+        _ = fabrum_appkit_ime(self.context, 2, "", 0, 0, 0, &out);
+    }
+    /// What the canvas answers to `hasMarkedText`, `markedRange` and
+    /// `selectedRange`. A location of -1 is `NSNotFound`.
+    pub const ImeRanges = struct { has_marked: bool, marked: [2]i64, selected: [2]i64 };
+    pub fn imeRanges(self: WindowAutomation) ImeRanges {
+        var out: [4]c_long = undefined;
+        const has = fabrum_appkit_ime(self.context, 3, "", 0, 0, 0, &out);
+        _ = fabrum_appkit_ime(self.context, 4, "", 0, 0, 0, &out);
+        return .{ .has_marked = has, .marked = .{ out[0], out[1] }, .selected = .{ out[2], out[3] } };
+    }
+    /// The rectangle the canvas gives the input method for its candidate
+    /// window, in points from the top left of the content, and whether it
+    /// lies inside the window.
+    pub const ImeRect = struct { rect: Rect, inside_window: bool };
+    pub fn imeRect(self: WindowAutomation) ImeRect {
+        var out: [4]f64 = undefined;
+        const inside = fabrum_appkit_ime_rect(self.context, &out);
+        return .{ .rect = .{ .x = @floatCast(out[0]), .y = @floatCast(out[1]), .w = @floatCast(out[2]), .h = @floatCast(out[3]) }, .inside_window = inside };
+    }
+    /// Sends an action such as `"copy:"` down the responder chain, as a menu
+    /// item with no target does. Returns whether a responder took it.
+    pub fn sendAction(self: WindowAutomation, selector: [:0]const u8) bool {
+        return fabrum_appkit_send_action(self.context, selector);
+    }
+    /// Whether a menu item is enabled, as the menu bar shows it.
+    pub fn menuEnabled(self: WindowAutomation, menu: [:0]const u8, title: [:0]const u8) bool {
+        return fabrum_appkit_menu_enabled(self.context, menu, title);
     }
     pub fn synthesizeKey(self: WindowAutomation, key_code: c_ushort, characters: [:0]const u8, shift: bool) void {
         fabrum_appkit_synthesize_key(self.context, key_code, characters, shift);

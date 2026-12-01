@@ -216,6 +216,15 @@ input method, Kotoeri, typed with real keys (§19). With native fields,
 §7.2 of the Kitchen's design (the IME mirror, UTF-16 ranges, `firstRect`) is not needed
 for them at all.
 
+**Drawn text input (FW-021).** The canvas view is the `NSTextInputClient` for a drawn editor.
+The runtime owns the text, so the view mirrors only the marked text: it is the whole
+document the input method sees. The view turns the UTF-16 selection of the marked text into
+a UTF-8 byte range for `TextInput.preedit`, and answers `firstRectForCharacterRange:` with
+the drawn caret. Keys that are commands go to the runtime's `Keymap` before the input
+method. A composition ends when the drawn input loses focus or its text changes
+(`input_generation`). The Edit menu goes to the canvas view through the responder chain. See
+`platforms.md` ("AppKit").
+
 ## 5. Stacking: canvas layers
 
 Native views sit above the canvas they are placed in. To let drawn content cover a
@@ -275,7 +284,8 @@ layer 1`.
 - **AppKit's Tab goes to fabrum.** It comes from the field editor (`insertTab:` and
   `insertBacktab:` through the text field's delegate) and from `FabrumWindow`'s key-view
   selectors (`selectNextKeyView:`, `selectKeyViewFollowingView:` and their reverses).
-  The canvas's `keyDown:` takes Tab, Space and Return.
+  The canvas's `keyDown:` sends all keys to `Runtime.key` while a drawn element has
+  focus (see "Drawn text input" below), and Tab still moves focus when no drawn element has it.
 - **Platform convention.** Which controls join the chain is AppKit's own
   `canBecomeKeyView`, which follows System Settings > Keyboard navigation. This Mac has
   it **on** (the theme reports `full_keyboard_access`), so Tab went line editor →
@@ -285,8 +295,8 @@ layer 1`.
 - **Focus on click** follows the platform: clicking a native field focuses it (reported
   by `becomeFirstResponder`, so Tab continues from there). Clicking a drawn button
   doesn't take focus, as on macOS.
-- **Space** on a focused drawn element fires its `on_click` (`Runtime.activateFocused`).
-  Native controls handle their own keys.
+- **Space** on a focused drawn element fires its `on_click` on release, as `Runtime.key` does
+  for the key press and release. Native controls handle their own keys.
 - **Modal scopes.** A container declared `modal` limits the chain to its descendants,
   native ones included. Focus outside it moves to its first element. The spike found the
   need: without it, Tab reached the native field under the drawn dialog, and typing went
