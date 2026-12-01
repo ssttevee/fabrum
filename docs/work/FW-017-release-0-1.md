@@ -42,6 +42,7 @@ Tag fabrum 0.1.0 with a change log and an up-to-date README.
 4. Run the manual checks of `docs/release-checklist.md`, or accept the open ones.
 5. Set the date in `CHANGELOG.md` (replace `Unreleased`). Tag `v0.1.0`. Push only with approval.
 6. Check the "Known gaps" of `docs/platforms.md`: its parity table still shows "FW-005" in the Web column. This item did not rewrite that table.
+- 2026-12-01: The preparation branch is merged into `trunk`. The orchestrator filled the web column of the parity tables in `docs/platforms.md`. Orchestrator answers: Canvas2D still draws no images (the encoder leaves them out), so the change log line is right. Q5 stays open in the roadmap. The tag waits for FW-016, FW-024, a green CI run and the user's choice about the manual checks.
 
 ## Follow-ups
 
