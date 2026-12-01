@@ -24,26 +24,14 @@ pub const Transcript = struct {
         streamed: usize = 1,
         ticks: usize = 0,
     };
-    pub const Msg = union(enum) { tick: usize, ended: anyerror!void };
+    pub const Msg = union(enum) { tick };
     pub const Props = struct {
         /// A PNG to write on AppKit, for checks without a screen.
         snapshot: ?[:0]const u8 = null,
     };
 
-    /// The stream: a worker that posts a tick 30 times a second. The
-    /// toolkit hosts run a frame only for input and posted messages.
-    pub fn ticker(task: *app.Task, on_tick: app.Handler(usize)) anyerror!void {
-        var n: usize = 0;
-        while (true) {
-            try task.io.sleep(.fromMilliseconds(33), .awake);
-            n += 1;
-            try task.post(on_tick, n);
-        }
-    }
-
     pub fn update(state: *State, msg: Msg, ctx: *app.Update(Transcript)) void {
         switch (msg) {
-            .ended => {},
             .tick => {
                 state.ticks += 1;
                 state.streamed += 1;
@@ -88,7 +76,8 @@ pub const Transcript = struct {
 
     pub fn view(ui: *app.Ui, state: *const State, _: Props) !void {
         const on = ui.messages(Transcript);
-        try ui.task("stream", .{}, Transcript.ticker, .{on.handler(.tick)}, on.handler(.ended));
+        // the stream: a timer, 30 times a second
+        try ui.every("stream", .fromMilliseconds(33), on.bind(.tick));
         try widgets.list(ui, "transcript", .{
             .count = state.finished + 1,
             .context = state,
@@ -125,14 +114,10 @@ test "the view stays at the end while the last row streams" {
     try h.frame();
     const id = h.root().native("transcript");
     const view = try h.expectWidget(id);
-    const tick = h.root().handler(Transcript, .tick);
     try std.testing.expectApproxEqAbs(view.content_size.?.y - 640, view.scroll.y, 1);
     // thirty ticks of the stream: the last row grows and the end stays at the end
     const before = view.content_size.?.y;
-    for (1..31) |n| {
-        try h.post(tick, n);
-        try h.frame();
-    }
+    for (0..30) |_| try h.advance(.fromMilliseconds(33));
     try std.testing.expect(view.content_size.?.y > before);
     try std.testing.expectApproxEqAbs(view.content_size.?.y - 640, view.scroll.y, 1);
     // the user scrolls up, and the stream does not move the view
@@ -142,9 +127,6 @@ test "the view stays at the end while the last row streams" {
     try h.frame();
     const stays = view.scroll.y;
     try std.testing.expect(@abs(stays - 100_000) < 2_000);
-    for (31..61) |n| {
-        try h.post(tick, n);
-        try h.frame();
-    }
+    for (0..30) |_| try h.advance(.fromMilliseconds(33));
     try std.testing.expectApproxEqAbs(stays, view.scroll.y, 0.5);
 }
