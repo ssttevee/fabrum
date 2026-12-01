@@ -1254,6 +1254,12 @@ pub const automation = struct {
         shell.testTheme(self.window, colors, high_contrast, dialog_font_points);
     }
     window: *anyopaque,
+    /// Pretends the window moved to a monitor with `dpi` (96 is 100%). Sends the
+    /// `WM_DPICHANGED` Windows sends, with a suggested rectangle scaled to match.
+    /// Zero removes the override. The override is process-wide; use one window.
+    pub fn injectDpi(self: @This(), dpi: c_uint) void {
+        shell.testDpi(self.window, dpi);
+    }
     /// Synthetic WM_IME_* coverage, independent of installed IMEs. The cursor
     /// uses UTF-16 code units like IMM; this does not exercise a real IME UI.
     pub fn composition(self: @This(), text: []const u8, cursor_utf16: usize, commit: bool) bool {
