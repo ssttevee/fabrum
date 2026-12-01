@@ -1,6 +1,6 @@
 # FW-018: Rich text layout cache
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** FW-004, FW-007
 - **Branch:** `fw/018-rich-text-cache`
 
@@ -42,6 +42,7 @@ Make a transcript of many rich text paragraphs cheap: lay out a paragraph again 
   - Fixed (high): the Cairo and Quartz tables were process-global, so two drawing threads could race on a slot. The tables are `_Thread_local` now.
   - Fixed (medium): the tables kept text after the renderer was destroyed, with no limit on the text size. A line of more than 2,048 bytes is not kept now (drawn without the table), so the tables hold at most about 2 MB for each thread.
   - Rejected: none.
+- 2026-12-01: Merged into `trunk`. All checks pass after the merge. Orchestrator answers: the platforms clear the cache on a font, scale or theme change (follow-up); no revision field until a profile shows the hash costs too much.
 
 ## Follow-ups
 
@@ -51,3 +52,4 @@ Make a transcript of many rich text paragraphs cheap: lay out a paragraph again 
 - The layout of a paragraph is made for two widths in a frame (the measure pass and the final box). Look for a way to make one layout.
 - The cache does not see a change of the text context (a font change). The app calls `Runtime.richTextCache().clear()`. A hook in the platforms could do it.
 - The row cache of the grid (`layout.grid.Cache`) could use the same LRU limits.
+- The platforms clear the rich text cache automatically on a font, scale or theme change (orchestrator decision; the app must not need to call `richTextCache().clear()`).

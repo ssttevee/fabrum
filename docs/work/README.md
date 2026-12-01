@@ -23,7 +23,7 @@ Status values: Planned, In progress, Review, Merged, Blocked.
 | [FW-015](FW-015-web-tasks-interop.md) | Web tasks and app JS imports | FW-003 | Merged |
 | [FW-016](FW-016-a11y-gtk-win32.md) | Accessibility of drawn content: GTK and Win32 | FW-014, FW-008, FW-011 | Planned |
 | [FW-017](FW-017-release-0-1.md) | Release 0.1 | all other items | Planned |
-| [FW-018](FW-018-rich-text-cache.md) | Rich text layout cache | FW-004, FW-007 | In progress |
+| [FW-018](FW-018-rich-text-cache.md) | Rich text layout cache | FW-004, FW-007 | Merged |
 | [FW-019](FW-019-host-timed-frames.md) | Timed frames on AppKit and GTK | none | Merged |
 | [FW-020](FW-020-windows-ci-tests.md) | Windows desktop tests in CI | FW-011 | Merged |
 | [FW-021](FW-021-appkit-drawn-text-input.md) | Keys and IME for drawn content on AppKit | none | Merged |
