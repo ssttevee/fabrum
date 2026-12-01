@@ -952,7 +952,37 @@ selection changed and whether Enter submitted a single-line field.
 Hosts with an input method or a system keyboard deliver text with
 `Runtime.textInput`. Where the platform's keyboard is on-screen
 (`Capabilities.keyboard == .on_screen`), pressing a drawn field asks for it
-with `ctx.systemText`, and the result replaces the text.
+with `ctx.systemText`, and the result replaces the text. A host that edits
+in place sets `Capabilities.inline_text`, and then a drawn field does not
+ask. The host reads the focused editor with `Runtime.textClient()` (its
+text, selection, a pre-edit flag and the caret in the viewport, as of the
+last frame), shows its own text input there, and sends what the user does
+with `Runtime.textInput` (`commit`, `preedit`, `replace`, `select`,
+`command`). The web does this on touch devices with a hidden `<textarea>`
+(see "Text entry on touch devices" in [the platforms page](platforms.md)).
+Keep `systemText` for hosts without an inline path. A long press on a drawn
+field selects the word under the finger.
+
+### Safe area
+
+`ui.safeArea()` gives the insets of the window that the system covers (a
+notch, rounded corners, the home indicator), in points, as a
+`layout.Padding`. It is zero where the platform has none, and on the
+desktop. On the web it comes from `env(safe-area-inset-*)`. A view pads its
+content with it, so that nothing sits under the notch:
+
+```zig
+const safe = ui.safeArea();
+try ui.open(null, .{ .layout = .{
+    .sizing = .grow(.{}),
+    .padding = .init(12 + safe.left, 12 + safe.right, 12 + safe.top, 12 + safe.bottom),
+} });
+```
+
+Views run again when the insets change (a rotation). A host sets them with
+`Runtime.setSafeArea`. On the web, the on-screen keyboard makes the viewport
+smaller, and the runtime scrolls the focused element into view
+(`Runtime.revealFocus`). The bottom inset is zero while the keyboard shows.
 
 ## Timers and animation
 

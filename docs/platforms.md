@@ -1050,6 +1050,8 @@ widgets instead (`controls: false`).
     zig-out/web/counter/fabrum.js
     zig-out/web/counter/controls.js
     zig-out/web/counter/text.js
+    zig-out/web/counter/services.js
+    zig-out/web/counter/input.js
     zig-out/web/counter/counter.wasm
 
 All URLs are relative, so the folder works under any path prefix. Serve it
@@ -1059,7 +1061,8 @@ you pass another `-Doptimize`. The counter is about 240 KB (85 KB with gzip).
 There are four examples: `counter`, `form` (one of every control, and a
 drawn dialog over them), `long_list` (a virtual list of 10,000 rows in a
 scrolling `<div>`) and `transcript` (a selectable chat transcript of rich
-text, see "Text on the web").
+text, see "Text on the web"). A fifth, `phone`, has drawn text editors, the
+safe area and the on-screen keyboard (see "Text entry on touch devices").
 
     zig build web
     cd zig-out/web && python3 -m http.server 8000
@@ -1129,8 +1132,9 @@ script gives it `position: relative` if it is not positioned, and it sets
   the accessibility work.
 - **Device.** `fabrum_start` takes flags: a coarse pointer (touch
   capabilities, no hover), reduced motion, a dark color scheme (the theme
-  of drawn widgets) and an Apple device (macOS editing keys). The script
-  reads them once at start.
+  of drawn widgets), an Apple device (macOS editing keys), DOM controls and
+  inline text entry (see "Text entry on touch devices"). The script reads
+  them once at start.
 
 Letter spacing needs the canvas `letterSpacing` property (not all browsers have it). Without it, the script places each character, which loses kerning and shaping.
 
@@ -1290,6 +1294,8 @@ text with `overflow` other than `.visible`.
   <div scroll view>     a native container
     <div content>       its content, with its own controls and layers (tiles)
   <div probes>          hidden: probes for measure and the theme
+  <textarea mirror>     hidden: the text input of a focused drawn text editor
+  <div safe area>       hidden: reads env(safe-area-inset-*)
 </div>
 ```
 
@@ -1335,7 +1341,7 @@ Exports:
 
 | Export | Signature | What it does |
 |---|---|---|
-| `fabrum_start` | `(width, height, flags) -> u32` | makes the runtime; 0 is success. Flags: coarse pointer, reduced motion, dark, Apple, DOM controls |
+| `fabrum_start` | `(width, height, flags) -> u32` | makes the runtime; 0 is success. Flags: coarse pointer (1), reduced motion (2), dark (4), Apple (8), DOM controls (16), inline text (32) |
 | `fabrum_resize` | `(width, height)` | a new viewport size, in CSS pixels |
 | `fabrum_invalidate` | `()` | draws everything in the next frame |
 | `fabrum_next_frame` | `() -> f64` | negative: idle. Zero: due now. Else the time it is due |
@@ -1346,6 +1352,9 @@ Exports:
 | `fabrum_wheel` | `(x, y, dx, dy, buttons, modifiers) -> u32` | a scroll by CSS pixels |
 | `fabrum_key` | `(phase, modifiers, key_len, code_len) -> u32` | a key; the names are in the scratch space |
 | `fabrum_text` | `(ptr, len) -> u32` | text committed without keys |
+| `fabrum_text_client` | `(ptr, cap) -> u32` | the record of the focused drawn text editor (see "Text entry on touch devices"); 0 for none |
+| `fabrum_text_edit` | `(kind, a, b, ptr, len) -> u32` | what the user did to the hidden text input: commit, pre-edit, replace, select, command |
+| `fabrum_safe_area` | `(top, right, bottom, left)` | the insets of the window, in CSS pixels (`ui.safeArea()`) |
 | `fabrum_focus_move` | `(forward)` | moves focus along the chain |
 | `fabrum_native_event` | `(id_lo, id_hi, kind, a, b, ptr, len) -> u32` | what the user did to a control (see `Controls` `EVENTS`; kind 9 is a link of rich text) |
 | `fabrum_layer_hits` | `(layer, x, y) -> u32` | whether drawn content of the layer is at the point |
@@ -1504,6 +1513,123 @@ The `fetch` example (`examples/fetch_web.zig`, page `examples/web/fetch.html`)
 shows both: a fetch of a JSON file with a cancel button and a 404 case, and
 an online and offline notice that the page posts.
 
+### Text entry on touch devices
+
+`web/input.js` edits drawn text in place. It is for the drawn text editors
+(`app.drawn.textEditor`, and the drawn text fields). DOM text controls
+already do this with the browser. On a phone, a drawn editor needs the same
+on-screen keyboard, input method, autocorrect and predictive bar.
+
+**The mirror.** While a drawn text editor has focus, the page keeps one hidden
+`<textarea>` in the host: the mirror. The mirror is at the drawn caret, nearly
+transparent (not `display:none`, which would not take the keyboard), with a
+16 pixel font (iOS does not zoom the page then) and `aria-hidden`. A tap on
+the editor gives it the keyboard in the `pointerup` handler, in the same
+gesture, because iOS shows the keyboard only then. The module's frame for the
+tap runs first (`Fabrum.flush`), so the editor is known.
+A textarea works on every browser that has a touch keyboard. `EditContext`
+(Chrome 121 and later) is not used: iOS Safari does not have it, and the
+mirror gives autocorrect the real text around the caret.
+
+**The module is the source of truth.** The mirror holds a copy of the editor's
+text and selection. The page writes the copy after each frame, only when it
+differs. Anything the user does to the mirror is a request, and the next
+frame writes back what the editor really has (so an app that refuses an edit
+wins). While the browser composes text, the page does not write to the mirror.
+
+**From the mirror to the editor.** The calls are in `Fabrum.textEdit`:
+
+| Browser event | Call |
+|---|---|
+| `compositionupdate` | `preedit` with the composed text |
+| `compositionend` | one `commit` with the final text |
+| `input` (typing, Backspace, autocorrect, a replacement, a paste) | the page compares the text before and after, and sends `commit` for text typed at the caret, or `replace` of the changed range |
+| selection change (`select`, `selectionchange`) | `select` with anchor and head (a backward selection stays backward) |
+| `beforeinput` for a line break, undo or redo | `command` (a single-line editor submits on newline) |
+
+Offsets that cross the boundary are UTF-8 bytes. The mirror's are UTF-16
+units, and the page converts them against the exact text of the last write.
+The mirror owns printable keys, Backspace and Delete: their `keydown`
+does not reach the module, so the browser edits and the page sends the
+result. Arrow keys, Enter, Tab, Escape and shortcuts (Control or Command
+with a key) go to the module through `Runtime.key`, as on the desktop.
+A key event that the module does not take goes on to the textarea.
+
+**When the keyboard goes.** When the editor loses focus (a press elsewhere
+that clears focus, or Escape), the page removes the mirror and gives the
+focus back to the host. When the user hides the keyboard (the mirror
+blurs), the page does not take it back until the next tap.
+
+**No inline path.** Without the exports (an older module) or with
+`start(..., { inlineText: false })`, a touch device uses the modal text
+request (`Update.systemText`). The page turns inline text on by default when
+the primary pointer is coarse. `{ inlineText: true }` turns it on for a
+desktop browser too, which gives drawn editors an input method there.
+`Capabilities.inline_text` tells the app.
+
+**Secure fields.** A `<textarea>` cannot hide its text, and the keyboard may
+offer predictions for it. For a drawn secure field the page sets
+`autocorrect`, `autocapitalize` and `spellcheck` off. The mirror's text is
+transparent and not exposed to assistive technology. A page that needs more
+(a one-time code, a password manager) should use a DOM `secure_field`.
+
+**Module boundary.** `fabrum_text_client(ptr, cap) -> u32` writes the record
+of the focused drawn editor and returns its length (0 for none; when `cap` is
+too small it writes nothing and returns the length that it needs). The record
+is little endian: `version` (1), `flags` (1 single line, 2 secure, 4
+pre-edit showing), the element ID as two `u32`, the caret `x`, `y`, `width`,
+`height` as `f32` in CSS pixels from the top left of the viewport, the
+`anchor`, `head` and `length` as `u32` (UTF-8 bytes), then the text.
+`fabrum_text_edit(kind, a, b, ptr, len) -> u32` applies an edit: kind 0
+commit (the text), 1 pre-edit (the text, cursor `a`..`b` or `0xffffffff`), 2
+replace (bytes `a`..`b` of the editor's text become the text), 3 select
+(anchor `a`, head `b`), 4 command (`a` is 0 newline, 1 line break, 2 undo, 3
+redo). It returns 1 when an editor took it. The editor clamps offsets to
+its text.
+
+### Safe area and the on-screen keyboard
+
+`ui.safeArea()` gives the insets of the window that something else covers,
+in points (`layout.Padding`: `left`, `right`, `top`, `bottom`). They are zero
+on the desktop. On the web the page reads `env(safe-area-inset-*)` through a
+hidden probe element, at start and on each `resize` and `orientationchange`,
+and calls `fabrum_safe_area(top, right, bottom, left)`. Views run again when
+the insets change. The page must have `viewport-fit=cover`, as the examples
+have. A page can add to the insets with the CSS custom properties
+`--fabrum-safe-top`, `--fabrum-safe-right`, `--fabrum-safe-bottom` and
+`--fabrum-safe-left` (the larger value wins). This serves tests and pages that
+have their own bars. The insets are not applied by fabrum: a view pads its
+content by them, as `examples/phone_web.zig` does.
+
+The page follows `visualViewport` (`resize` and `scroll`). When the keyboard
+covers more than 80 points of the layout viewport, the host element gets the
+height of the visible part, so the runtime lays out in the part that the
+keyboard leaves. This is for a host that fills the window down to its bottom
+edge and is positioned (`position: fixed` with `inset: 0`, as the examples
+have). A host inside a page keeps its size: the page can follow
+`visualViewport` itself. On iOS, where the visual viewport pans over the
+page, the host also moves by `offsetTop`. Pinch zoom is not a keyboard: the
+page ignores the visual viewport while its scale is not 1. The bottom inset
+is zero while the keyboard shows, because the keyboard covers the home
+indicator. The host's own `height` and `transform` styles come back when the
+keyboard goes.
+
+The page makes the viewport smaller, and does not report an inset, for these
+reasons:
+
+- A layout that has the visible size needs no new API in views. Fixed bars
+  and scroll views just work.
+- The runtime already scrolls scroll views to keep a caret visible. After a
+  smaller viewport, `Runtime.revealFocus` asks the next frame to scroll the
+  focused element into view (`Core.scrollIntoView`), after the layout.
+- Chrome on Android resizes the layout viewport itself with
+  `interactive-widget=resizes-content` in the viewport meta (the `phone`
+  example has it). Then the visual viewport equals the layout viewport,
+  nothing is taken off twice, and the host's own size does the work.
+
+Not done: selection handles for drawn editors. A long press selects the
+word (as a double click does). Dragging the handles is a follow-up.
+
 ### Services on the web
 
 `app.platform.web.services.Host` implements `app.platform.Services`, and
@@ -1646,12 +1772,32 @@ check any of this.
 5. Keyboard: tap a text field (the Form example). The on-screen keyboard
    opens, the field stays visible, and typing works. Close the keyboard, and
    the layout comes back.
+   - Drawn text editors: open the Phone example (installed, and in the
+     browser tab). Do each of these on iOS Safari and on Android Chrome:
+     - Tap the message field at the bottom. The keyboard opens in the same
+       tap. The field is above the keyboard, and the page does not zoom.
+     - Type with the default keyboard. Autocorrect and the predictive bar
+       work: accept a suggestion, and the text of the field changes.
+     - Type with an input method (Japanese or Chinese pinyin on iOS, Gboard
+       glide or voice typing on Android). The composition shows in the
+       field and one commit follows. Backspace on the committed text works.
+     - Press Backspace until the field is empty, and press Return: the
+       text goes to the log, and the keyboard stays.
+     - Tap the notes field above. The keyboard stays, and the caret moves
+       there. Return makes a new line.
+     - Tap in the middle of the text: the caret moves there. A long press
+       selects a word.
+     - Hide the keyboard (the button of the keyboard, or Back on Android).
+       It does not come back until you tap the field again.
+     - With the keyboard open, rotate the phone. The field stays visible.
+     - Record the device, the OS version, the keyboard and what you saw.
 6. Services: Copy then Paste. Message, Confirm and Menu. Open file (the
    chooser offers the files of the device). The Back button of the browser
    after "Push URL" moves in the history.
-7. Safe area: the pages use `viewport-fit=cover`. Check that no control is under
-   the notch or the home bar in portrait and landscape. (Safe-area insets
-   for the layout are planned work. Record what you see.)
+7. Safe area: the pages use `viewport-fit=cover`. In the Phone example, check
+   that no text or field is under the notch, the home bar or the rounded
+   corners, in portrait and in both landscape directions. The other examples
+   do not pad by `ui.safeArea()`: record what you see.
 8. Update: deploy a new build, open the app, close it and open it again.
    The new build runs.
 
@@ -1700,6 +1846,27 @@ through the DevTools protocol in Chromium), Tab order, the slider and the
 model, a drawn dialog over the controls, the wheel in a scroll view, a color
 scheme change and the long list. A real input method (macOS Japanese in
 Chrome and Safari) is not checked yet.
+
+`test/web/input_test.mjs` (in `zig build test-web-node`) tests `web/input.js`
+on the fake DOM: the conversions between UTF-16 and UTF-8, the change that
+an `input` event made, the keys that the mirror owns, typing, Backspace,
+autocorrect, a composition that ends before or after its last `input` event,
+a composition that the user cancels, both directions of the selection, a
+keyboard that the user hid, the safe area and the visual viewport.
+
+`zig build test-web-touch` runs `test/web/touch_test.mjs` with touch
+profiles: Chromium with the Pixel 7 profile, WebKit with the iPhone 15
+profile (Firefox has no touch emulation). It opens the Phone example,
+taps a drawn editor, and checks that the mirror takes the focus and stays
+at the field, that typing, Backspace and Enter reach the editor, that a
+composition (made of events in both engines, and by the DevTools protocol
+`Input.imeSetComposition` in Chromium) commits once, that the selection goes
+both ways with autocorrect, that another editor takes the mirror and Escape
+removes it, that the safe area (`--fabrum-safe-*`) reaches the view, and that a
+`visualViewport` resize lays the app out in the visible part. The tests
+replace `window.visualViewport` with an object that they control. An
+emulated browser shows no on-screen keyboard, so these tests prove the page
+side. The manual checklist covers a real keyboard. `test-web` runs them too.
 
 **Browser tests.** `zig build test-web` runs `test/web/web_test.mjs` in
 Chromium, Firefox and WebKit with Playwright. It needs `node` and `npm`. The

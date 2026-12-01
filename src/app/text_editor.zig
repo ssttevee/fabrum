@@ -176,6 +176,22 @@ pub const TextGeometry = struct {
     input_caret: ?Rect = null,
     /// Live generation, so a pointer edit invalidates IMM before another frame.
     input_generation: ?*const u64 = null,
+    /// What an inline text host mirrors of the focused editor: only set
+    /// for the focused field, and valid for the frame.
+    input_client: ?InputClient = null,
+
+    /// The editor's committed text and selection, for a host that mirrors
+    /// them in its own text input.
+    pub const InputClient = struct {
+        /// A copy of the editor's text, in the frame arena.
+        text: []const u8,
+        anchor: usize,
+        head: usize,
+        single_line: bool,
+        secure: bool,
+        /// An input method's pre-edit is showing.
+        composing: bool,
+    };
 
     pub const Line = struct {
         /// The bytes of the line, in `text`: `end` excludes the newline or

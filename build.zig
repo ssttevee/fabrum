@@ -497,6 +497,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
         .{ .name = "services", .title = "Services", .source = "examples/services_web.zig", .page = "examples/web/services.html" },
         .{ .name = "grid", .title = "Grid", .source = "examples/grid_web.zig", .page = "examples/web/grid.html" },
         .{ .name = "fetch", .title = "Fetch", .source = "examples/fetch_web.zig", .page = "examples/web/fetch.html", .data = &.{"examples/web/fetch/data.json"} },
+        .{ .name = "phone", .title = "Phone", .source = "examples/phone_web.zig", .page = "examples/web/phone.html" },
     };
     // the PWA files are made from templates by a tool that runs on the build machine
     const pack = b.addExecutable(.{
@@ -508,7 +509,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     });
     const web_dir = "src/app/platform/web/";
     // what each example's folder gets as it is, next to its page and module
-    const shared = [_][]const u8{ "fabrum.js", "controls.js", "text.js", "services.js", "tasks.js", "pwa/pwa.js", "pwa/icon-192.png", "pwa/icon-512.png" };
+    const shared = [_][]const u8{ "fabrum.js", "controls.js", "text.js", "services.js", "tasks.js", "input.js", "pwa/pwa.js", "pwa/icon-192.png", "pwa/icon-512.png" };
     // the whole site, as a directory in the build cache: installed into zig-out/web,
     // and served by the browser tests
     const site = b.addWriteFiles();
@@ -603,6 +604,11 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     text_node.addFileArg(transcript_wasm.?);
     node_step.dependOn(&text_node.step);
 
+    const input_node = b.addSystemCommand(&.{"node"});
+    input_node.addFileArg(b.path("test/web/input_test.mjs"));
+    input_node.addFileArg(b.path("src/app/platform/web/input.js"));
+    node_step.dependOn(&input_node.step);
+
     // browser tests of DOM text: Playwright in .tools/web-test (see the test file)
     const text_browser = b.addSystemCommand(&.{"node"});
     text_browser.addFileArg(b.path("test/web/text_browser_test.mjs"));
@@ -612,6 +618,15 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     text_browser_step.dependOn(&text_browser.step);
     // `test-web` is the whole browser suite: the examples and the DOM text
     browser_step.dependOn(&text_browser.step);
+
+    // inline text entry on touch devices: Chromium (Pixel 7) and WebKit (iPhone 15)
+    const touch_browser = b.addSystemCommand(&.{"node"});
+    touch_browser.addFileArg(b.path("test/web/touch_test.mjs"));
+    touch_browser.addDirectoryArg(site.getDirectory());
+    touch_browser.step.dependOn(&setup.step);
+    const touch_step = b.step("test-web-touch", "Test inline text entry with touch device profiles (Playwright; installs it like test-web)");
+    touch_step.dependOn(&touch_browser.step);
+    browser_step.dependOn(&touch_browser.step);
 }
 
 const Features = struct {
