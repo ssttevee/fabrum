@@ -1,6 +1,6 @@
 # FW-004: Rich text layout
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** none
 - **Branch:** `fw/004-rich-text-layout`
 
