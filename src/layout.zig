@@ -791,36 +791,40 @@ pub const Context = struct {
     /// fails, or at a fixed limit (`Config.depth`, `Config.max_breadth`),
     /// logging which. A failure leaves the layout as it was.
     fn reserve(self: *Self, breadth: usize, opens: bool) Error!void {
-        if (self.units.items.len >= self.units.capacity) try self.growUnits();
+        // fixed limits first, then the growth that keeps units in place, and
+        // last the growth that moves them: a failure moves no unit
         if (opens and self.stack.items.len >= self.stack.capacity) {
             return capacityError("depth", self.stack.capacity, "depth");
         }
         const parent_depth = self.stack.items.len - 1;
         const siblings = &self.get(self.stack.items[parent_depth]).children;
-        if (siblings.items.len >= siblings.capacity or self.max_breadth != null) {
-            if (self.max_breadth) |cap| {
-                if (siblings.items.len >= cap) return capacityError("child breadth", cap, "max_breadth");
-            }
-            if (siblings.items.len >= siblings.capacity) try self.growChildren(parent_depth);
+        if (self.max_breadth) |cap| {
+            if (siblings.items.len >= cap) return capacityError("child breadth", cap, "max_breadth");
         }
+        if (siblings.items.len >= siblings.capacity) try self.growChildren(parent_depth);
         if (opens and breadth > self.open_bufs[self.stack.items.len].len) {
             const want = if (self.max_breadth) |cap| @min(breadth, cap) else breadth;
             try self.growOpenBuf(self.stack.items.len, want);
         }
+        if (self.units.items.len >= self.units.capacity) try self.growUnits();
     }
 
-    /// Doubles the room for units, ids and packed children.
+    /// Doubles the room for units, ids and packed children. All the new
+    /// storage is allocated before the old one is replaced.
     fn growUnits(self: *Self) Error!void {
         @branchHint(.cold);
         const allocator = self.allocator;
         const wanted = @max(self.units.capacity * 2, 64);
-        self.units.ensureTotalCapacityPrecise(allocator, wanted) catch return allocatorError("units");
+        // spare room in the ids or in the units does no harm if a later step fails
         self.ids.ensureTotalCapacity(allocator, wanted) catch return allocatorError("unit ids");
+        const new = allocator.alloc(usize, wanted) catch return allocatorError("packed children");
+        errdefer allocator.free(new);
+        self.units.ensureTotalCapacityPrecise(allocator, wanted) catch return allocatorError("units");
+        std.debug.assert(self.units.capacity <= new.len);
 
         // Packed children keep their order. Closed units point into the old
         // buffer, so they are pointed at the new one.
         const old = self.ci_buf;
-        const new = allocator.alloc(usize, self.units.capacity) catch return allocatorError("packed children");
         @memcpy(new[0..self.ci_buf_pos], old[0..self.ci_buf_pos]);
         const old_start = @intFromPtr(old.ptr);
         const old_end = old_start + old.len * @sizeOf(usize);
@@ -2812,4 +2816,35 @@ test "Context fails with LayoutCapacity when the allocator fails, and recovers" 
     ctx.end();
     try ctx.computeLayout();
     try std.testing.expectEqual(41, ctx.units.items.len);
+}
+
+test "Context keeps its capacity invariants when any allocation of a growth fails" {
+    for (0..6) |fail_after| {
+        var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
+        var ctx = try Context.init(failing.allocator(), .{ .units = 4, .breadth = 2 });
+        defer ctx.deinit(failing.allocator());
+
+        ctx.begin(.{ .sizing = .fixedXY(100, 100) });
+        const first = try ctx.openContainer(.{});
+        ctx.closeContainer(first);
+        failing.fail_index = failing.alloc_index + fail_after;
+        var failed = false;
+        for (0..20) |_| {
+            const unit = ctx.openContainer(.{}) catch {
+                failed = true;
+                break;
+            };
+            ctx.closeContainer(unit);
+        }
+        try std.testing.expect(ctx.ci_buf.len >= ctx.units.capacity);
+        try std.testing.expect(ctx.ids.capacity() >= ctx.units.capacity);
+        if (failed) try std.testing.expectEqual(first, ctx.get(0).children.items[0]);
+
+        failing.fail_index = std.math.maxInt(usize);
+        ctx.stack.clearRetainingCapacity();
+        ctx.begin(.{ .sizing = .fixedXY(100, 100) });
+        for (0..40) |i| ctx.closeContainer(try ctx.openContainerId(.fromInt(i + 1), .{}));
+        ctx.end();
+        try std.testing.expectEqual(41, ctx.units.items.len);
+    }
 }
