@@ -28,6 +28,7 @@ const runtime = @import("runtime.zig");
 const Core = runtime.Core;
 const Ui = @import("ui.zig").Ui;
 const selection_api = @import("selection.zig");
+const a11y = @import("a11y.zig");
 
 /// Where `Update.scrollToIndex` puts the row in the view.
 pub const Align = enum { start, center, end };
@@ -383,8 +384,10 @@ fn place(ui: *Ui, key: anytype, options: anytype, native: bool) !void {
         try ui.open(key, .{
             .layout = .{ .sizing = sizing, .axis = .y },
             .scroll = .{ .x = false, .y = true },
+            .a11y = listSemantics(options, n),
         });
     }
+    if (native) try ui.annotate(listSemantics(options, n));
     const frame_unit = core.context.stack.getLast();
     const selectable: bool = if (@hasField(O, "selectable")) options.selectable else false;
     if (selectable) try selection_api.openScope(core, id, frame_unit);
@@ -412,7 +415,10 @@ fn place(ui: *Ui, key: anytype, options: anytype, native: bool) !void {
         try gap(ui, above);
         for (first..last) |i| {
             const row_key = options.key(context, i);
-            try ui.open(row_key, .{ .layout = .{ .sizing = .{ .width = .grow(.{}), .height = .fit(.{}) }, .axis = .y } });
+            try ui.open(row_key, .{
+                .layout = .{ .sizing = .{ .width = .grow(.{}), .height = .fit(.{}) }, .axis = .y },
+                .a11y = .{ .role = .list_item, .index = i, .count = n },
+            });
             try core.list_rows.append(gpa, .{ .owner = id, .index = i, .unit = core.context.stack.getLast() });
             if (taking_part) selection_api.beginRow(core, i, ui.id(row_key).id);
             try options.row(context, ui, i);
@@ -426,6 +432,13 @@ fn place(ui: *Ui, key: anytype, options: anytype, native: bool) !void {
     }
     try core.list_frames.append(gpa, .{ .id = id, .unit = frame_unit, .native = native, .rows_start = rows_start, .rows_end = core.list_rows.items.len });
     ui.close();
+}
+
+/// What assistive technology reads of a list: its role, its name if the
+/// options have a `label`, and the number of all the rows.
+fn listSemantics(options: anytype, n: usize) a11y.Semantics {
+    const label: ?[]const u8 = if (@hasField(@TypeOf(options), "label")) options.label else null;
+    return .{ .role = .list, .label = label, .count = n };
 }
 
 /// Space for the rows that are not declared.

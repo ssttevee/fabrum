@@ -27,6 +27,7 @@ const Cursor = input_api.Cursor;
 const runtime_api = @import("runtime.zig");
 const list_api = @import("list.zig");
 const selection_api = @import("selection.zig");
+const a11y_api = @import("a11y.zig");
 const Core = runtime_api.Core;
 const Scroll = runtime_api.Scroll;
 const ScrollInfo = runtime_api.ScrollInfo;
@@ -78,6 +79,11 @@ pub const Ui = struct {
     ///   the pointer across blocks and across the rows of a virtual list,
     ///   and copied. Needs a key. Text in an element that takes clicks,
     ///   pointer drags or focus is not selectable.
+    /// - `a11y: ?app.a11y.Semantics = null`: what assistive technology
+    ///   makes of the element: its role, label, value and states. An
+    ///   element with `on_click` and no `a11y` is a button, labelled by its
+    ///   text. Role `.none` hides the element and what it holds, as for a
+    ///   decorative image. An anonymous container can have one.
     /// - `modal: bool = false`: whether the element is a modal scope, such
     ///   as a drawn dialog's backdrop. While one is shown, the Tab order is
     ///   only what is inside the last one declared, native elements
@@ -161,6 +167,7 @@ pub const Ui = struct {
             const index = try ctx.openContainer(decl);
             if (container.cursor) |cursor| try core.cursors.put(core.gpa, index, cursor);
             if (container.modal) core.modal = index;
+            if (core.a11y.enabled) if (container.a11y) |sem| try a11y_api.openContainer(core, null, index, sem);
             self.depth += 1;
             return;
         }
@@ -196,6 +203,10 @@ pub const Ui = struct {
         }
         if (container.modal) core.modal = index;
         if (container.selectable) try selection_api.openScope(core, unit_id.id, index);
+        if (core.a11y.enabled) {
+            const implicit: ?a11y_api.Semantics = if (container.on_click != null) .{ .role = .button } else null;
+            if (container.a11y orelse implicit) |sem| try a11y_api.openContainer(core, unit_id.id, index, sem);
+        }
         self.depth += 1;
     }
 
@@ -218,6 +229,7 @@ pub const Ui = struct {
             }
         }
         self.depth -= 1;
+        if (core.a11y.enabled) a11y_api.closeContainer(core, index);
         selection_api.closeScope(core, index);
         core.provided = core.provider_marks.pop().?;
         core.context.closeContainer(index);
@@ -230,7 +242,14 @@ pub const Ui = struct {
     /// Appends text. `string` is copied into the frame arena, so it only
     /// needs to live for the call.
     pub fn text(self: *Ui, string: []const u8, style: layout.text.Style) ContentError!void {
-        try self.appendText(try self.arena().dupe(u8, string), style);
+        try self.appendText(try self.arena().dupe(u8, string), style, .{});
+    }
+
+    /// `text` with accessibility semantics: `.{ .role = .heading, .level = 2 }`
+    /// for a heading, `.{ .role = .none }` for text that assistive
+    /// technology skips, or a `label` to read in place of the text.
+    pub fn textAs(self: *Ui, string: []const u8, style: layout.text.Style, semantics: a11y_api.TextSemantics) ContentError!void {
+        try self.appendText(try self.arena().dupe(u8, string), style, semantics);
     }
 
     /// Options for `richText`.
@@ -248,6 +267,9 @@ pub const Ui = struct {
         /// paragraph gives that part of the shown text. Copied into the
         /// frame arena.
         copy_text: ?[]const u8 = null,
+        /// How assistive technology reads the paragraph. Its links are
+        /// link nodes of their own when `on_link` is set.
+        a11y: a11y_api.TextSemantics = .{},
     };
 
     /// Appends one paragraph of text with runs in different styles, wrapped
@@ -269,6 +291,7 @@ pub const Ui = struct {
                 return error.KeyRequired;
             }
             try core.context.appendContent(rich);
+            if (core.a11y.enabled) try a11y_api.richText(core, null, joined.text, core.context.units.items.len - 1, rich, options.a11y);
             if (selection_api.selectableHere(core)) try selection_api.addUnit(core, 0, rich, joined.text, copy);
             return;
         }
@@ -276,29 +299,32 @@ pub const Ui = struct {
         if (core.context.getUnitById(unit_id) != null) return error.DuplicateKey;
         if (options.on_link) |handler| try core.links.put(core.gpa, unit_id.id, handler);
         try core.context.appendContentId(unit_id, rich);
+        if (core.a11y.enabled) try a11y_api.richText(core, unit_id.id, joined.text, core.context.units.items.len - 1, rich, options.a11y);
         if (selection_api.selectableHere(core)) try selection_api.addUnit(core, unit_id.id, rich, joined.text, copy);
     }
 
     /// Appends text formatted into the frame arena, as with `std.fmt`.
     /// Types with a `format` method print with `{f}`.
     pub fn print(self: *Ui, style: layout.text.Style, comptime format: []const u8, args: anytype) ContentError!void {
-        try self.appendText(try std.fmt.allocPrint(self.arena(), format, args), style);
+        try self.appendText(try std.fmt.allocPrint(self.arena(), format, args), style, .{});
     }
 
     /// What appending content can fail with: the arena, or the layout
     /// outgrowing `Runtime.Options.context` (`error.LayoutCapacity`).
     pub const ContentError = Allocator.Error || layout.Context.Error;
 
-    fn appendText(self: *Ui, owned: []const u8, style: layout.text.Style) ContentError!void {
+    fn appendText(self: *Ui, owned: []const u8, style: layout.text.Style, semantics: a11y_api.TextSemantics) ContentError!void {
         const core = self.core;
         // in a selection scope, text is a paragraph, which can be hit-tested
         if (style.overflow == .visible and selection_api.selectableHere(core)) {
             const rich = try core.make_rich_text(core, owned, &.{}, style, layout.rich_text.default_link_style);
             try core.context.appendContent(rich);
+            if (core.a11y.enabled) try a11y_api.text(core, owned, core.context.units.items.len - 1, semantics);
             try selection_api.addUnit(core, 0, rich, owned, null);
             return;
         }
         try core.context.appendContent(try core.make_text(core, owned, style));
+        if (core.a11y.enabled) try a11y_api.text(core, owned, core.context.units.items.len - 1, semantics);
     }
 
     /// Appends any layout content. `content` must live until the frame's
@@ -334,6 +360,7 @@ pub const Ui = struct {
                 const index = try ctx.openContainerId(unit_id, .{ .layout = .{ .sizing = element.sizing } });
                 try ctx.appendContent(&placeholder.content);
                 ctx.closeContainer(index);
+                if (core.a11y.enabled) try a11y_api.nativeElement(core, native_id, index, false);
             },
         }
     }
@@ -378,6 +405,7 @@ pub const Ui = struct {
             },
         });
         core.native_parents.appendAssumeCapacity(.{ .id = native_id, .index = index });
+        if (core.a11y.enabled) try a11y_api.nativeElement(core, native_id, index, true);
         self.depth += 1;
     }
 
@@ -393,6 +421,12 @@ pub const Ui = struct {
     /// The 64-bit ID of this instance's native element with `key`.
     pub fn nativeId(self: *const Ui, key: anytype) native_api.Id {
         return component.elementKey(self.scope, key);
+    }
+
+    /// Changes the semantics of the innermost open container that has
+    /// some, such as the scroll view that `nativeOpen` opened.
+    pub fn annotate(self: *Ui, semantics: a11y_api.Semantics) Allocator.Error!void {
+        if (self.core.a11y.enabled) try a11y_api.annotate(self.core, semantics);
     }
 
     /// Whether the drawn element with `key` has keyboard focus.
@@ -644,6 +678,7 @@ const Extra = struct {
     cursor: ?Cursor = null,
     modal: bool = false,
     selectable: bool = false,
+    a11y: ?a11y_api.Semantics = null,
 };
 
 /// Builds `Ui.Container`: the fields of `layout.ContainerDeclaration`

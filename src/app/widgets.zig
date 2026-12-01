@@ -80,6 +80,8 @@ pub fn checkbox(ui: *Ui, key: anytype, options: CheckboxOptions) !void {
 }
 
 pub const ToggleOptions = struct {
+    /// What assistive technology calls it, for drawn switches.
+    label: []const u8 = "",
     on: bool,
     on_change: ?Handler(bool) = null,
     enabled: bool = true,
@@ -98,6 +100,8 @@ pub fn toggle(ui: *Ui, key: anytype, options: ToggleOptions) !void {
 }
 
 pub const SliderOptions = struct {
+    /// What assistive technology calls it, for drawn sliders.
+    label: []const u8 = "",
     value: f64,
     min: f64 = 0,
     max: f64 = 1,
@@ -120,6 +124,9 @@ pub fn slider(ui: *Ui, key: anytype, options: SliderOptions) !void {
 }
 
 pub const TextFieldOptions = struct {
+    /// What assistive technology calls it, for drawn fields. The
+    /// placeholder is the name if there is none.
+    label: []const u8 = "",
     text: []const u8,
     placeholder: []const u8 = "",
     /// Fired with the field's text after each edit, except while the user
@@ -151,6 +158,8 @@ fn nativeTextField(ui: *Ui, key: anytype, comptime kind: std.meta.Tag(native.Spe
 }
 
 pub const TextAreaOptions = struct {
+    /// What assistive technology calls it, for drawn areas.
+    label: []const u8 = "",
     text: []const u8,
     placeholder: []const u8 = "",
     /// Fired with the area's text after each edit. The message borrows
@@ -191,6 +200,8 @@ pub fn secureField(ui: *Ui, key: anytype, options: TextFieldOptions) !void {
 }
 
 pub const DropdownOptions = struct {
+    /// What assistive technology calls it, for drawn dropdowns.
+    label: []const u8 = "",
     /// The titles to choose from.
     items: []const []const u8,
     /// The index of the item shown, or null for none.
@@ -214,6 +225,8 @@ pub fn dropdown(ui: *Ui, key: anytype, options: DropdownOptions) !void {
 }
 
 pub const RadioGroupOptions = struct {
+    /// What assistive technology calls the group, for drawn groups.
+    label: []const u8 = "",
     /// The label of each radio button.
     items: []const []const u8,
     /// The index of the button that is on, or null for none.
@@ -239,6 +252,8 @@ pub fn radioGroup(ui: *Ui, key: anytype, options: RadioGroupOptions) !void {
 }
 
 pub const StepperOptions = struct {
+    /// What assistive technology calls it, for drawn steppers.
+    label: []const u8 = "",
     value: f64,
     min: f64 = 0,
     max: f64 = 100,
@@ -289,6 +304,8 @@ pub fn label(ui: *Ui, key: anytype, options: LabelOptions) !void {
 }
 
 pub const SpinnerOptions = struct {
+    /// What assistive technology calls it, for drawn spinners.
+    label: []const u8 = "",
     size: enum { small, regular } = .regular,
     sizing: layout.Sizing = .{},
 };
@@ -304,6 +321,8 @@ pub fn spinner(ui: *Ui, key: anytype, options: SpinnerOptions) !void {
 }
 
 pub const ProgressOptions = struct {
+    /// What assistive technology calls it, for drawn bars.
+    label: []const u8 = "",
     /// From 0 to 1, or null for activity without progress.
     value: ?f64,
     sizing: layout.Sizing = .{ .width = .grow(.{}) },

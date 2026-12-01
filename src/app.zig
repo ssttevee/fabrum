@@ -278,6 +278,8 @@ pub const Scroll = runtime.Scroll;
 pub const ScrollInfo = runtime.ScrollInfo;
 pub const ScrollTarget = runtime.ScrollTarget;
 pub const ScrollOptions = runtime.ScrollOptions;
+/// Semantics and the accessibility tree of drawn content.
+pub const a11y = @import("app/a11y.zig");
 pub const ListInfo = @import("app/list.zig").Info;
 pub const ListAlign = @import("app/list.zig").Align;
 pub const Refresh = runtime.Refresh;
@@ -310,6 +312,7 @@ test {
     _ = @import("app/input_test.zig");
     _ = @import("app/rich_text_test.zig");
     _ = @import("app/selection_test.zig");
+    _ = @import("app/a11y_test.zig");
     _ = @import("app/segmentation.zig");
     _ = text_editor;
     _ = Keymap;

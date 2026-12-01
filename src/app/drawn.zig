@@ -54,6 +54,7 @@ const runtime_api = @import("runtime.zig");
 const app_platform = @import("platform.zig");
 const segmentation = @import("segmentation.zig");
 const widgets = @import("widgets.zig");
+const a11y = @import("a11y.zig");
 
 pub const ButtonOptions = widgets.ButtonOptions;
 pub const CheckboxOptions = widgets.CheckboxOptions;
@@ -87,6 +88,7 @@ pub fn button(ui: *Ui, key: anytype, options: ButtonOptions) !void {
         .border = ring(ui, key, theme, if (options.default) .transparent else theme.separator),
         .on_click = if (options.enabled) options.on_click else null,
         .focusable = options.enabled and theme.full_keyboard_access,
+        .a11y = .{ .role = .button, .label = options.label, .disabled = !options.enabled },
     });
     defer ui.close();
     if (options.default and options.enabled and options.on_click != null) {
@@ -108,6 +110,7 @@ pub fn checkbox(ui: *Ui, key: anytype, options: CheckboxOptions) !void {
         .layout = .{ .sizing = options.sizing, .child_gap = 6, .child_alignment = .center_left },
         .on_click = if (options.enabled) if (options.on_change) |h| h.with(!options.checked) else null else null,
         .focusable = options.enabled and theme.full_keyboard_access,
+        .a11y = .{ .role = .checkbox, .label = options.label, .checked = options.checked, .disabled = !options.enabled },
     });
     defer ui.close();
     {
@@ -143,6 +146,7 @@ pub fn toggle(ui: *Ui, key: anytype, options: ToggleOptions) !void {
         .border = ring(ui, key, theme, .transparent),
         .on_click = if (options.enabled) if (options.on_change) |h| h.with(!options.on) else null else null,
         .focusable = options.enabled and theme.full_keyboard_access,
+        .a11y = .{ .role = .@"switch", .label = options.label, .checked = options.on, .disabled = !options.enabled },
     });
     defer ui.close();
     try ui.open(null, .{
@@ -207,6 +211,13 @@ pub const Slider = struct {
             .on_pointer = if (live) ui.messages(Slider).handler(.pointer) else null,
             .focusable = props.enabled and theme.full_keyboard_access,
             .focus = if (live and theme.full_keyboard_access) .{ .on_key = ui.messages(Slider).handler(.key), .keys = .navigation_only } else null,
+            .a11y = .{
+                .role = .slider,
+                .label = props.label,
+                .value = .{ .number = .{ .now = props.value, .min = props.min, .max = props.max } },
+                .on_set_value = if (live) props.on_change else null,
+                .disabled = !props.enabled,
+            },
         });
         defer ui.close();
         try ui.open(null, .{
@@ -245,6 +256,7 @@ fn singleLineBox(ui: *Ui, key: anytype, options: TextFieldOptions, look: TextBox
     try ui.child(TextBox, key, .{
         .text = options.text,
         .placeholder = options.placeholder,
+        .label = options.label,
         .on_change = options.on_change,
         .on_submit = options.on_submit,
         .enabled = options.enabled,
@@ -260,6 +272,7 @@ pub fn textArea(ui: *Ui, key: anytype, options: TextAreaOptions) !void {
     try ui.child(TextBox, key, .{
         .text = options.text,
         .placeholder = options.placeholder,
+        .label = options.label,
         .on_change = options.on_change,
         .enabled = options.enabled,
         .single_line = false,
@@ -340,6 +353,7 @@ pub const TextBox = struct {
     };
 
     pub const Props = struct {
+        label: []const u8 = "",
         editor: ?*const TextEditor = null,
         on_input: ?Handler(TextInput) = null,
         text: []const u8 = "",
@@ -516,6 +530,12 @@ pub const TextBox = struct {
             .focus_on_press = props.enabled,
             .on_pointer = if (props.enabled) on.handler(.pointer) else null,
             .cursor = if (caps.pointer == .mouse) .text else null,
+            .a11y = .{
+                .role = .text_input,
+                .label = if (props.label.len > 0) props.label else props.placeholder,
+                .value = if (props.look == .secure) .none else .{ .text = editor.text.items },
+                .disabled = !props.enabled,
+            },
         });
         defer ui.close();
         // the decorations float over the field at content positions, which
@@ -635,6 +655,12 @@ pub fn progressBar(ui: *Ui, key: anytype, options: ProgressOptions) !void {
         .background_color = if (ui.capabilities().isGray()) .gray(200) else .rgba(0, 0, 0, 30),
         .corner_radius = .uniform(3),
         .clip = .{ .horizontal = true },
+        .a11y = .{
+            .role = .progress,
+            .label = options.label,
+            .value = if (options.value) |v| .{ .number = .{ .now = std.math.clamp(v, 0, 1), .min = 0, .max = 1 } } else .none,
+            .busy = options.value == null,
+        },
     });
     defer ui.close();
     const segment: f32 = 0.3;
@@ -677,7 +703,10 @@ pub fn spinner(ui: *Ui, key: anytype, options: SpinnerOptions) !void {
         const ns_per_turn = std.time.ns_per_s;
         break :phase @intCast(@divFloor(@mod(ui.now().nanoseconds, ns_per_turn) * dots, ns_per_turn));
     } else 0;
-    try ui.open(key, .{ .layout = .{ .sizing = sizing } });
+    try ui.open(key, .{
+        .layout = .{ .sizing = sizing },
+        .a11y = .{ .role = .progress, .label = if (options.label.len > 0) options.label else "Busy", .busy = true },
+    });
     defer ui.close();
     const radius = side / 2 - dot / 2;
     for (0..dots) |i| {
@@ -714,7 +743,10 @@ pub fn label(ui: *Ui, key: anytype, options: LabelOptions) !void {
 /// each joins the Tab order and Space turns it on.
 pub fn radioGroup(ui: *Ui, key: anytype, options: RadioGroupOptions) !void {
     const theme = ui.use(Theme);
-    try ui.open(key, .{ .layout = .{ .sizing = options.sizing, .axis = if (options.horizontal) .x else .y, .child_gap = if (options.horizontal) 12 else 4 } });
+    try ui.open(key, .{
+        .layout = .{ .sizing = options.sizing, .axis = if (options.horizontal) .x else .y, .child_gap = if (options.horizontal) 12 else 4 },
+        .a11y = .{ .role = .group, .label = options.label, .disabled = !options.enabled, .count = options.items.len },
+    });
     defer ui.close();
     for (options.items, 0..) |item, i| {
         const item_key: RadioKey = .{ .group = ui.id(key).id, .index = i };
@@ -726,6 +758,7 @@ pub fn radioGroup(ui: *Ui, key: anytype, options: RadioGroupOptions) !void {
             .border = ring(ui, item_key, theme, .transparent),
             .on_click = if (options.enabled) if (options.on_select) |h| h.with(i) else null else null,
             .focusable = options.enabled and theme.full_keyboard_access,
+            .a11y = .{ .role = .radio, .label = item, .checked = on, .disabled = !options.enabled, .index = i, .count = options.items.len },
         });
         defer ui.close();
         {
@@ -757,7 +790,16 @@ pub fn stepper(ui: *Ui, key: anytype, options: StepperOptions) !void {
     const can_down = options.enabled and options.value > options.min;
     const can_up = options.enabled and options.value < options.max;
     const pad = padding(theme);
-    try ui.open(key, .{ .layout = .{ .sizing = options.sizing, .child_gap = 4, .child_alignment = .center_left } });
+    try ui.open(key, .{
+        .layout = .{ .sizing = options.sizing, .child_gap = 4, .child_alignment = .center_left },
+        .a11y = .{
+            .role = .spin_button,
+            .label = options.label,
+            .value = .{ .number = .{ .now = options.value, .min = options.min, .max = options.max, .step = options.step } },
+            .on_set_value = if (options.enabled) options.on_change else null,
+            .disabled = !options.enabled,
+        },
+    });
     defer ui.close();
     try ui.open(null, .{
         .layout = .{ .sizing = .{ .width = .fixed(60) }, .padding = .init(6, 6, pad, pad), .child_alignment = .center_right },
@@ -829,6 +871,12 @@ pub const Dropdown = struct {
             .border = ring(ui, button_key, theme, theme.separator),
             .on_click = if (props.enabled) on.bind(.open) else null,
             .focusable = props.enabled and theme.full_keyboard_access,
+            .a11y = .{
+                .role = .popup_button,
+                .label = props.label,
+                .value = .{ .text = if (props.selected) |i| (if (i < props.items.len) props.items[i] else "") else "" },
+                .disabled = !props.enabled,
+            },
         });
         defer ui.close();
         const shown = if (props.selected) |i| (if (i < props.items.len) props.items[i] else "") else "";
@@ -875,9 +923,10 @@ fn modalBox(ui: *Ui, key: anytype, title: []const u8, text: []const u8, buttons:
         .background_color = theme.control_background,
         .corner_radius = .uniform(10),
         .border = .{ .color = theme.separator, .widths = .outside(1) },
+        .a11y = .{ .role = .dialog, .label = title },
     });
     defer ui.close();
-    if (title.len > 0) try ui.text(title, label_style(theme, theme.text).with(.{ .font_size = theme.font_size + 2, .font_weight = .bold }));
+    if (title.len > 0) try ui.textAs(title, label_style(theme, theme.text).with(.{ .font_size = theme.font_size + 2, .font_weight = .bold }), .{ .role = .heading, .level = 2 });
     if (text.len > 0) try ui.text(text, label_style(theme, theme.secondary_text).with(.{ .wrap_mode = .words }));
     try ui.open(null, .{ .layout = .{ .sizing = .{ .width = .grow(.{}) }, .child_gap = 8, .child_alignment = .center_right } });
     defer ui.close();
@@ -930,6 +979,7 @@ pub fn popupMenu(ui: *Ui, key: anytype, menu: runtime_api.Overlays.Pending.Menu,
         .corner_radius = .uniform(6),
         .border = .{ .color = theme.separator, .widths = .outside(1) },
         .on_click = on_ignore,
+        .a11y = .{ .role = .menu },
     });
     defer ui.close();
     for (menu.items, 0..) |item, i| {
@@ -955,6 +1005,7 @@ pub fn popupMenu(ui: *Ui, key: anytype, menu: runtime_api.Overlays.Pending.Menu,
                     .corner_radius = .uniform(4),
                     .on_click = if (selectable) on_choose.with(@as(?usize, item.id)) else null,
                     .focusable = selectable,
+                    .a11y = .{ .role = .menu_item, .label = item.title, .disabled = !selectable, .index = i, .count = menu.items.len },
                 });
                 defer ui.close();
                 try ui.text(item.title, label_style(theme, if (selectable) theme.text else theme.secondary_text));
