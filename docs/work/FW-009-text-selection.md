@@ -1,6 +1,6 @@
 # FW-009: Selection and copy across text
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** FW-004, FW-007
 - **Branch:** `fw/009-text-selection`
 
@@ -107,6 +107,7 @@ Select drawn text and rich text across blocks and list rows, and copy it.
   `NSScrollView`. Not checked by eye (no screen access): a real mouse drag,
   double click, and a drag past the edge on AppKit. The cut word at the right
   edge ("streamec") is the known FW-019 note.
+- 2026-12-01: Merged into `trunk`. Orchestrator answers: a richer offset map for list `copy_text` comes when an app needs it (follow-up). Text in a clickable row stays not selectable for now. Cmd+C and the Edit menu on AppKit need FW-021 (no key path for drawn content on AppKit before it).
 
 ## Follow-ups
 
