@@ -80,6 +80,10 @@ export class FakeElement {
   set data(v) {
     this._text = String(v);
   }
+  /** `CharacterData.replaceData` of a text node. */
+  replaceData(offset, count, data) {
+    this._text = this._text.slice(0, offset) + data + this._text.slice(offset + count);
+  }
   replaceChild(node, old) {
     this.insertBefore(node, old);
     old.remove();

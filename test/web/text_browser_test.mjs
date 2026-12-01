@@ -230,6 +230,36 @@ for (const name of engines) {
       await page.close();
     });
 
+    test("an edit of a text node keeps a selection inside its unchanged start", async () => {
+      const { page } = await open(context);
+      const result = await page.evaluate(async (url) => {
+        const { editText } = await import(url);
+        const div = document.createElement("div");
+        div.style.cssText = "position:fixed;left:0;top:0;user-select:text";
+        document.body.append(div);
+        const node = document.createTextNode("hello");
+        div.append(node);
+        const out = [];
+        getSelection().setBaseAndExtent(node, 1, node, 3);
+        editText(node, "hello", "hello world");
+        out.push([getSelection().toString(), node.data]);
+        getSelection().setBaseAndExtent(node, 1, node, 3);
+        editText(node, "hello world", "help");
+        out.push([getSelection().toString(), node.data]);
+        // setting `data` instead would lose the selection
+        getSelection().setBaseAndExtent(node, 1, node, 3);
+        node.data = "helpful";
+        out.push([getSelection().toString(), node.data]);
+        div.remove();
+        return out;
+      }, new URL("text.js", page.url()).href);
+      assert.deepEqual(result[0], ["el", "hello world"]);
+      assert.deepEqual(result[1], ["el", "help"]);
+      // the reason for editText: a whole replacement moves the boundaries
+      assert.notEqual(result[2][0], "el");
+      await page.close();
+    });
+
     test("find in page finds DOM text", async () => {
       const { page } = await open(context);
       const found = await page.evaluate(() => window.find("Grace"));

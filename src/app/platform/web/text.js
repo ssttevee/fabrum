@@ -168,9 +168,8 @@ function applyPieces(doc, el, nodes, pieces, onLink) {
     const old = nodes[i];
     if (old && old.key === key) {
       if (old.text !== piece.text) {
+        editText(old.node.firstChild, old.text, piece.text);
         old.text = piece.text;
-        // the text node keeps its place: a range inside it stays valid
-        old.node.firstChild.data = piece.text;
       }
       next.push(old);
       return;
@@ -185,6 +184,20 @@ function applyPieces(doc, el, nodes, pieces, onLink) {
   });
   for (let i = pieces.length; i < nodes.length; i++) nodes[i].node.remove();
   return next;
+}
+
+/**
+ * Changes a text node from `from` to `to` by replacing only the part after
+ * their common start. Setting `data` would move every range boundary in the
+ * node to its start, and a selection in a message that grows would collapse.
+ */
+export function editText(node, from, to) {
+  let at = 0;
+  const limit = Math.min(from.length, to.length);
+  while (at < limit && from.charCodeAt(at) === to.charCodeAt(at)) at++;
+  // do not cut a surrogate pair
+  if (at > 0 && at < limit + 1 && (from.charCodeAt(at - 1) & 0xfc00) === 0xd800) at--;
+  node.replaceData(at, from.length - at, to.slice(at));
 }
 
 function makePiece(doc, piece, key, onLink) {
@@ -248,7 +261,7 @@ export function richTextBuilder(ctl, rec, EVENTS) {
  * one of them is new. The cache is dropped when it is large.
  */
 function measureRich(ctl, sizeKey, spec, maxWidth, maxHeight) {
-  const key = `${sizeKey}|${maxWidth}|${ctl.themeGeneration}`;
+  const key = `${sizeKey}|${maxWidth}|${maxHeight}|${ctl.themeGeneration}`;
   let size = ctl.textSizes.get(key);
   if (size) return size;
   let probe = ctl.richProbe;
