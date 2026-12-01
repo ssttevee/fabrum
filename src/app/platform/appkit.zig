@@ -129,6 +129,8 @@ extern fn fabrum_appkit_release(context: *anyopaque) callconv(.c) void;
 extern fn fabrum_appkit_invalidate(context: *anyopaque) callconv(.c) void;
 extern fn fabrum_appkit_alive(context: *anyopaque) callconv(.c) bool;
 extern fn fabrum_appkit_request_frame(context: ?*anyopaque) callconv(.c) void;
+extern fn fabrum_appkit_schedule_frame(context: ?*anyopaque, delay_ms: u32) callconv(.c) void;
+extern fn fabrum_appkit_cancel_frame(context: ?*anyopaque) callconv(.c) void;
 extern fn fabrum_appkit_set_cursor(context: ?*anyopaque, cursor: c_int, x: f64, y: f64) callconv(.c) void;
 extern fn fabrum_appkit_defer(callback: *const fn (?*anyopaque) callconv(.c) void, context: ?*anyopaque) callconv(.c) *anyopaque;
 extern fn fabrum_appkit_cancel_defer(handle: *anyopaque) callconv(.c) void;
@@ -800,9 +802,25 @@ pub fn WindowWith(comptime RootComponent: type, comptime RendererType: type, com
             self.afterInput();
         }
 
+        /// Makes sure that a frame runs when one is due: now if something
+        /// changed, at the time a timer or `Ui.frameAt` asked for, and
+        /// never while the app is idle.
         fn afterInput(self: *Self) void {
-            if (self.runtime.needsFrame()) fabrum_appkit_request_frame(self.native_window);
+            self.scheduleFrame();
             if (self.application) |application| application.scheduleDrain();
+        }
+
+        fn scheduleFrame(self: *Self) void {
+            const window = self.native_window orelse return;
+            if (self.runtime.needsFrame()) {
+                // the frame sets the timer again
+                fabrum_appkit_cancel_frame(window);
+                fabrum_appkit_request_frame(window);
+            } else if (self.runtime.nextFrame()) |due| {
+                const remaining = due.nanoseconds - std.Io.Timestamp.now(self.io, .awake).nanoseconds;
+                const ms = @divTrunc(remaining + std.time.ns_per_ms - 1, std.time.ns_per_ms);
+                fabrum_appkit_schedule_frame(window, @intCast(std.math.clamp(ms, 1, std.math.maxInt(u32))));
+            } else fabrum_appkit_cancel_frame(window);
         }
 
         fn willTerminate(ctx: *anyopaque) callconv(.c) void {

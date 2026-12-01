@@ -119,9 +119,21 @@ pub fn build(b: *std.Build) void {
             exe.win32_manifest = b.path("src/app/platform/win32/windows.manifest");
             single.win32_manifest = b.path("src/app/platform/win32/windows.manifest");
         }
+        const timed = b.addExecutable(.{
+            .name = "native-timed-frames-tests",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("test/native_timed_frames.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "fabrum", .module = mod }},
+            }),
+        });
+        if (features.win32) timed.win32_manifest = b.path("src/app/platform/win32/windows.manifest");
         const run = b.addRunArtifact(exe);
         const single_run = b.addRunArtifact(single);
-        run.step.dependOn(&single_run.step);
+        const timed_run = b.addRunArtifact(timed);
+        timed_run.step.dependOn(&single_run.step);
+        run.step.dependOn(&timed_run.step);
         if (features.win32) {
             var previous: *std.Build.Step = &single_run.step;
             const text_test = b.addExecutable(.{

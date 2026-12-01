@@ -154,6 +154,8 @@ enum {
 @property(nonatomic) void *openPanelCtx;
 @property(nonatomic, strong) FabrumPopup *popupOwner;
 @property(nonatomic) BOOL frameRequested;
+// The timer for a frame in the future, if one is armed.
+@property(nonatomic, strong) NSTimer *frameTimer;
 @property(nonatomic) BOOL closed;
 @property(nonatomic) BOOL ready;
 @property(nonatomic) BOOL neverActivate;
@@ -1130,10 +1132,14 @@ void fabrum_appkit_invalidate(void *context) {
     FabrumWindowContext *owner = (__bridge FabrumWindowContext *)context;
     owner.closed = YES;
     owner.frameRequested = NO;
+    [owner.frameTimer invalidate];
+    owner.frameTimer = nil;
 }
 void fabrum_appkit_release(void *context) {
     FabrumWindowContext *owner = (__bridge_transfer FabrumWindowContext *)context;
     owner.closed = YES;
+    [owner.frameTimer invalidate];
+    owner.frameTimer = nil;
     if (owner.popupOwner) { [[(id)owner.popupOwner menu] cancelTracking]; [(id)owner.popupOwner answer:-1]; }
     if (owner.window.attachedSheet) [owner.window endSheet:owner.window.attachedSheet returnCode:NSModalResponseCancel];
     if (owner.openPanelDone) owner.openPanelDone(owner.openPanelCtx, NULL, 0);
@@ -1160,6 +1166,36 @@ void fabrum_appkit_request_frame(void *context) {
             dispatch_async(dispatch_get_main_queue(), ^{ if (owner.frameRequested) run_frame(owner); });
         }
     });
+}
+
+// Cancels the timer for a frame in the future. Main thread only.
+void fabrum_appkit_cancel_frame(void *context) {
+    FabrumWindowContext *owner = (__bridge FabrumWindowContext *)context;
+    [owner.frameTimer invalidate];
+    owner.frameTimer = nil;
+}
+
+// Arms the one timer of the window to request a frame in `delay_ms`, in
+// place of an earlier one. The timer runs in the common run loop modes, so
+// frames also run during a live resize and while a menu is open. A timer
+// that is due at the same time (within 2 ms) stays. Main thread only.
+void fabrum_appkit_schedule_frame(void *context, uint32_t delay_ms) {
+    FabrumWindowContext *owner = (__bridge FabrumWindowContext *)context;
+    if (owner.closed) return;
+    NSDate *due = [NSDate dateWithTimeIntervalSinceNow:delay_ms / 1000.0];
+    NSTimer *old = owner.frameTimer;
+    if (old && old.valid && fabs([old.fireDate timeIntervalSinceDate:due]) < 0.002) return;
+    [old invalidate];
+    __weak FabrumWindowContext *weak = owner;
+    NSTimer *timer = [[NSTimer alloc] initWithFireDate:due interval:0 repeats:NO block:^(NSTimer *fired) {
+        FabrumWindowContext *strong = weak;
+        if (!strong || strong.frameTimer != fired) return;
+        strong.frameTimer = nil;
+        fabrum_appkit_request_frame((__bridge void *)strong);
+    }];
+    timer.tolerance = 0.001;
+    owner.frameTimer = timer;
+    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
 }
 
 // 0: arrow, 1: pointing hand, 2: I-beam. Only over the canvas; native
