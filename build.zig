@@ -514,7 +514,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     // browser tests of DOM text: Playwright in .tools/web-test (see the test file)
     const text_browser = b.addSystemCommand(&.{"node"});
     text_browser.addFileArg(b.path("test/web/text_browser_test.mjs"));
-    text_browser.addArg(b.getInstallPath(.{ .custom = "web" }, ""));
+    // the test reads zig-out/web, the default prefix
     text_browser.step.dependOn(web_step);
     const text_browser_step = b.step("test-web-text", "Test rich text as DOM text in Chromium, Firefox and WebKit with Playwright (needs node and .tools/web-test)");
     text_browser_step.dependOn(&text_browser.step);
