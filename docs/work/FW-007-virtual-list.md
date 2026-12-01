@@ -1,6 +1,6 @@
 # FW-007: Virtual list
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** FW-002
 - **Branch:** `fw/007-virtual-list`
 
@@ -95,6 +95,7 @@ Show lists with 10,000 rows or more, with variable heights and stick to bottom, 
     `RowRef` has an owner. A regression test covers an inner list with more
     rows than the outer list.
   - Rejected findings: none.
+- 2026-12-01: Merged into `trunk`. The timer gap on AppKit and GTK and the cut word in the snapshot went to FW-019. `Backend.scrollTo` for the web went to FW-005.
 
 ## Follow-ups
 
