@@ -288,7 +288,7 @@ pub const Backend = struct {
     fn kindOf(spec: *const native.Spec) error{NativeCreateFailed}!Kind {
         return switch (spec.*) {
             // no catalogue of GTK's own yet
-            .extension => error.NativeCreateFailed,
+            .extension, .rich_text => error.NativeCreateFailed,
             // the common kinds share their names with shell.c's
             inline else => |_, tag| @field(Kind, @tagName(tag)),
         };
@@ -393,7 +393,7 @@ pub const Backend = struct {
                 for (a.buttons) |button| fabrum_gtk_add_button(made, button.ptr, button.len);
             },
             .scroll_view => |v| fabrum_gtk_set_scroll_axes(made, v.horizontal, v.vertical),
-            .extension => {},
+            .extension, .rich_text => {},
         }
     }
 

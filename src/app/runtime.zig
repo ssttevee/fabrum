@@ -767,6 +767,9 @@ pub const Core = struct {
     clicks: std.AutoHashMapUnmanaged(u64, Action) = .empty,
     /// Rich text element ID to its `on_link` handler, rebuilt every frame.
     links: std.AutoHashMapUnmanaged(u64, Handler(u32)) = .empty,
+    /// How many unkeyed DOM text paragraphs each element has had this
+    /// frame, for their IDs. Rebuilt every frame.
+    dom_ordinals: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     /// The link the primary button went down on, if any.
     link_press: ?LinkPress = null,
     /// Element ID to `on_pointer` handler, rebuilt every frame.
@@ -951,6 +954,7 @@ pub const Core = struct {
 
         self.clicks.deinit(self.gpa);
         self.links.deinit(self.gpa);
+        self.dom_ordinals.deinit(self.gpa);
         self.pointers.deinit(self.gpa);
         self.focus_on_press.deinit(self.gpa);
         self.focus_decls.deinit(self.gpa);
@@ -1042,6 +1046,7 @@ pub const Core = struct {
         self.default_buttons.clearRetainingCapacity();
         self.cursors.clearRetainingCapacity();
         self.links.clearRetainingCapacity();
+        self.dom_ordinals.clearRetainingCapacity();
         self.reconciler.begin();
         self.tasks.begin();
         self.focusable.clearRetainingCapacity();
@@ -1377,6 +1382,7 @@ pub const Core = struct {
                 try record.report(self.gpa, .{ .selection = index });
                 if (handlers.on_select) |h| try self.enqueue(try make(h, self.gpa, index));
             },
+            .link => |link| if (handlers.on_link) |h| try self.enqueue(try make(h.with(link), self.gpa, {})),
             .response => |index| if (handlers.on_response) |h| try self.enqueue(try make(h, self.gpa, index)),
             // laid out against from the next frame on
             .scroll => |offset| record.scroll = offset,

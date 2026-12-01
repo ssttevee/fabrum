@@ -1041,15 +1041,17 @@ widgets instead (`controls: false`).
     zig-out/web/counter/index.html
     zig-out/web/counter/fabrum.js
     zig-out/web/counter/controls.js
+    zig-out/web/counter/text.js
     zig-out/web/counter/counter.wasm
 
 All URLs are relative, so the folder works under any path prefix. Serve it
 with any static server. The server needs no special headers. The module uses
 one thread and no `SharedArrayBuffer`. The build uses `ReleaseSmall` unless
 you pass another `-Doptimize`. The counter is about 240 KB (85 KB with gzip).
-There are three examples: `counter`, `form` (one of every control, and a
-drawn dialog over them) and `long_list` (a virtual list of 10,000 rows in a
-scrolling `<div>`).
+There are four examples: `counter`, `form` (one of every control, and a
+drawn dialog over them), `long_list` (a virtual list of 10,000 rows in a
+scrolling `<div>`) and `transcript` (a selectable chat transcript of rich
+text, see "Text on the web").
 
     zig build web
     cd zig-out/web && python3 -m http.server 8000
@@ -1147,6 +1149,7 @@ of a spec, a value and a scene is in `src/app/platform/web/wire.zig`.
 | `progress` | `<progress max=1>`; without a value, it shows activity |
 | `spinner` | a `<div role=progressbar>` with a CSS animation |
 | `label` | `<div>`; wraps or is cut by `wrap`; `selectable` allows selection |
+| `rich_text` | `<div>` with `<span>` runs and `<a>` links (see "Text on the web") |
 | `scroll_view` | a scrolling `<div>` with a content `<div>`, which has its children and canvas layers |
 | `menu_item`, `alert`, catalogue | no element yet (FW-006 makes menus and alerts) |
 
@@ -1200,6 +1203,75 @@ of a spec, a value and a scene is in `src/app/platform/web/wire.zig`.
 - **Not done.** Tab from a drawn element still wraps around, so a page
   with no control in the chain cannot leave the app by Tab (FW-014 sets the
   policy). The first measure runs before web fonts load.
+
+### Text on the web
+
+On the web, rich text is DOM text. `ui.richText`, and `ui.text` and `ui.print`
+inside a selection scope (`selectable = true`), become `Spec.rich_text`
+elements. The browser lays them out and draws them. The backend says so with
+`Backend.VTable.dom_text`. On other platforms fabrum draws this text.
+`controls: false` also draws it, because it makes no DOM controls.
+
+This gives the browser's selection, its touch selection handles, copy, find
+in page and screen reader access. Text inside drawn widgets stays on the
+canvas: that is text in an element that takes clicks, drags or focus, and
+text with `overflow` other than `.visible`.
+
+- **Element.** A paragraph is a `<div>` with the base style (family, size,
+  weight, line height, color, alignment, wrap) as inline CSS. Each run is a
+  `<span>` with the styles that it changes (weight, italic, family or the
+  monospace stack, size, color, background, underline, strike). A run with a
+  link is an `<a role=link tabindex=0>`. Text goes in as text nodes, never as
+  markup. The link style of `RichTextOptions.link_style` is applied in the
+  module, so a link run carries its final look.
+- **Updates.** A changed paragraph keeps its element. Its nodes stay when
+  their look is the same, and only their text changes. A selection inside a
+  message that streams (grows at the end) stays.
+- **Links.** A click or Return on a link sends `Event.link` (kind 9 of
+  `fabrum_native_event`), and the module calls `on_link` with the link ID.
+  A link needs a keyed paragraph, as on other platforms. Tab in a paragraph
+  goes on in the page: links are tab stops of the browser, not of the
+  fabrum chain.
+- **Measure.** The browser measures a probe with the same CSS. The size is
+  cached for the content, the width limit and the theme (4,096 entries), so a
+  frame reads from the browser only for a paragraph that is new or has a new
+  width. A cached frame forces no layout. The first measure of many new
+  paragraphs (the first frame of a long page) forces one layout for each, in a
+  small hidden subtree. A paragraph is measured at its final width, so the
+  text does not clip. Web fonts that load late are not measured again.
+- **Selection.** A paragraph in a scope has `user-select: text`. Other
+  paragraphs have `pointer-events: none`, so a press goes through to what is
+  below, and the text is not selectable. Only the links take the pointer. The
+  press on a selectable paragraph goes to the browser, not to the module, so
+  the module sees no pointer events there. Touch works through the same
+  route: the page does not call `preventDefault`, does not capture the
+  pointer and does not start its long press timer on DOM text. A swipe on a
+  list still scrolls it.
+- **Copy.** The page handles `copy` when the selection touches fabrum
+  paragraphs. It walks the paragraphs in document order, takes the part of
+  each in the selection, and joins them with a newline. A paragraph that is
+  selected whole gives its `copy_text`, if it has one. The result is plain
+  text. A selection in a text field is left to the browser.
+- **Virtual list.** Rows outside the view are not in the DOM. The browser keeps
+  a selection by DOM nodes, so a selection that spans more rows than the DOM
+  has loses the middle when the list scrolls. This is the browser's limit. Fabrum does not
+  keep selected rows mounted, because that could be a very large range. The
+  list's `copy_text` function is not used on the web. Find in page (Cmd+F)
+  also sees only the mounted rows, which are the rows near the view.
+- **Order.** Elements are in the DOM in the order of the scene, which is the
+  order of declaration. Selection and the reading order of a screen reader
+  follow it. Drawn content that moves a canvas layer between paragraphs
+  does not change the order of the paragraphs.
+- **Pointer routing.** The rules of "DOM controls" apply. Drawn content over
+  a paragraph takes the press. Drawn content under it does not.
+- **`Runtime.selectedText`** and `selectAllText` do not see the browser's
+  selection. They return nothing on the web.
+- **Not done.** Links are not in the focus chain of fabrum (the browser
+  moves focus between them). The paragraph is not measured again when a web
+  font loads. A paragraph in a drawn clickable element stays drawn, and
+  has no browser selection. Touch selection handles were checked only in
+  emulation (Chromium with a touch profile). A check on Android Chrome and
+  iOS Safari is still open (see the work item FW-012).
 
 ### Page layout
 
@@ -1263,7 +1335,7 @@ Exports:
 | `fabrum_key` | `(phase, modifiers, key_len, code_len) -> u32` | a key; the names are in the scratch space |
 | `fabrum_text` | `(ptr, len) -> u32` | text committed without keys |
 | `fabrum_focus_move` | `(forward)` | moves focus along the chain |
-| `fabrum_native_event` | `(id_lo, id_hi, kind, a, b, ptr, len) -> u32` | what the user did to a control (see `Controls` `EVENTS`) |
+| `fabrum_native_event` | `(id_lo, id_hi, kind, a, b, ptr, len) -> u32` | what the user did to a control (see `Controls` `EVENTS`; kind 9 is a link of rich text) |
 | `fabrum_layer_hits` | `(layer, x, y) -> u32` | whether drawn content of the layer is at the point |
 | `fabrum_focus_wraps` | `(forward) -> u32` | whether Tab (or Shift-Tab) would wrap around the chain |
 | `fabrum_scratch` | `() -> ptr` | 256 bytes for short strings |
@@ -1313,6 +1385,19 @@ with bubbling, focus, no layout). It checks the props of every kind, frames
 and stacking, that a frame that changes nothing moves no node, controlled
 values, composition, focus order, scroll events, a drawn layer over controls,
 measure and its cache, and theme changes.
+
+The third (`test/web/text_test.mjs`) loads the transcript example on the same
+fake DOM and checks rich text: the paragraph and its runs, links that call the
+module, a paragraph that grows and keeps its nodes, the order of the
+elements, the measure cache and the text of a copy.
+
+`zig build test-web-text` runs `test/web/text_browser_test.mjs` in Chromium,
+Firefox and WebKit with Playwright (the package is in `.tools/web-test`, see the
+top of the file). It checks the styles of the runs, a link click, a mouse
+selection across paragraphs and rows, copy (with the Markdown of a whole
+message), the selection staying while a message streams, find in page, the
+rows that leave the DOM, and a touch press and swipe in Chromium with a
+touch profile. The long press selection handles need a device.
 
 Real browsers were checked by hand with Playwright (Chromium, Firefox and
 WebKit, from a path prefix): typing, a simulated composition (and a real one

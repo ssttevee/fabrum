@@ -124,8 +124,54 @@ pub const Writer = struct {
                 try self.flag(v.horizontal);
                 try self.flag(v.vertical);
             },
+            .rich_text => |r| try self.richText(r),
             // elsewhere or from a catalogue: the page makes no element
             .menu_item, .alert, .extension => {},
+        }
+    }
+
+    /// A color as one word: red, green, blue, alpha from the low byte up.
+    fn color(self: *Writer, c: anytype) Allocator.Error!void {
+        try self.u32_(@as(u32, c.r) | @as(u32, c.g) << 8 | @as(u32, c.b) << 16 | @as(u32, c.a) << 24);
+    }
+
+    /// A weight as a number from 0 (ultralight) to 8 (black).
+    fn weight(self: *Writer, w: anytype) Allocator.Error!void {
+        try self.u32_(@intFromEnum(w));
+    }
+
+    fn richText(self: *Writer, r: Spec.RichText) Allocator.Error!void {
+        // the base style, then the text and the runs
+        try self.str(r.font_family);
+        try self.weight(r.font_weight);
+        try self.flag(r.italic);
+        try self.f64_(r.font_size);
+        try self.f64_(r.line_height);
+        try self.f64_(r.letter_spacing);
+        try self.u32_(@intFromEnum(r.wrap));
+        try self.u32_(@intFromEnum(r.alignment));
+        try self.color(r.color);
+        try self.flag(r.selectable);
+        try self.flag(r.copy_text != null);
+        try self.str(r.copy_text orelse "");
+        try self.str(r.text);
+        try self.u32_(@intCast(r.runs.len));
+        for (r.runs) |run| {
+            try self.u32_(run.start);
+            try self.u32_(run.end);
+            try self.str(run.font_family);
+            try self.flag(run.monospace);
+            try self.flag(run.font_weight != null);
+            try self.weight(run.font_weight orelse .regular);
+            try self.flag(run.italic);
+            try self.optional(if (run.font_size) |size| @as(f64, size) else null);
+            try self.flag(run.color != null);
+            try self.color(run.color orelse run.background);
+            try self.color(run.background);
+            try self.flag(run.underline);
+            try self.flag(run.strikethrough);
+            try self.flag(run.link != null);
+            try self.u32_(run.link orelse 0);
         }
     }
 
@@ -212,10 +258,28 @@ test "values and strings of any length pad to four bytes" {
     try std.testing.expectEqualSlices(u8, &.{ 4, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0 }, w.bytes.items);
 }
 
+test "a rich text spec has its base style, text and runs" {
+    var w: Writer = .init(std.testing.allocator);
+    defer w.deinit();
+    try w.spec(&.{ .rich_text = .{
+        .text = "Run it",
+        .runs = &.{.{ .start = 4, .end = 6, .monospace = true, .link = 7 }},
+        .selectable = true,
+        .copy_text = "x",
+    } });
+    var r = std.mem.readInt(u32, w.bytes.items[0..4], .little);
+    try std.testing.expectEqual(@as(u32, 17), r);
+    // the text is in the record, padded, and the run's link is its last word
+    try std.testing.expect(std.mem.indexOf(u8, w.bytes.items, "Run it") != null);
+    r = std.mem.readInt(u32, w.bytes.items[w.bytes.items.len - 4 ..][0..4], .little);
+    try std.testing.expectEqual(@as(u32, 7), r);
+}
+
 test "the tag of a spec is its index in the union" {
     try std.testing.expectEqual(@as(u32, 0), @intFromEnum(Kind.button));
     try std.testing.expectEqual(@as(u32, 13), @intFromEnum(Kind.label));
     try std.testing.expectEqual(@as(u32, 16), @intFromEnum(Kind.scroll_view));
+    try std.testing.expectEqual(@as(u32, 17), @intFromEnum(Kind.rich_text));
 }
 
 test "a scene lists the host's slots, the containers' and the layers" {

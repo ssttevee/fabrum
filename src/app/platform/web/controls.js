@@ -12,16 +12,18 @@
 // Sections: wire format · CSS · element kinds · Controls (records, values,
 // frames, measure, focus, stacking) · pointer routing · theme.
 
+import { readRichText, richTextBuilder, installCopy } from "./text.js";
+
 // ---- wire format ----
 
 /** The kinds of `native.Spec`, in the order of the union. */
 export const KINDS = [
   "button", "checkbox", "switch", "slider", "text_field", "text_area", "search_field", "secure_field",
-  "progress", "spinner", "dropdown", "radio_group", "stepper", "label", "menu_item", "alert", "scroll_view", "extension",
+  "progress", "spinner", "dropdown", "radio_group", "stepper", "label", "menu_item", "alert", "scroll_view", "rich_text", "extension",
 ];
 
 /** The kinds of events of `fabrum_native_event`. */
-export const EVENTS = { activate: 0, toggle: 1, number: 2, text: 3, select: 4, submit: 5, focus: 6, compositionEnd: 7, scroll: 8 };
+export const EVENTS = { activate: 0, toggle: 1, number: 2, text: 3, select: 4, submit: 5, focus: 6, compositionEnd: 7, scroll: 8, link: 9 };
 
 /** Reads the records of wire.zig from a `DataView`. */
 export class Reader {
@@ -102,6 +104,8 @@ export class Reader {
         return { kind, text: this.str(), wrap: this.flag(), selectable: this.flag(), fontSize: this.optional(), secondary: this.flag() };
       case "scroll_view":
         return { kind, horizontal: this.flag(), vertical: this.flag() };
+      case "rich_text":
+        return readRichText(this);
       default:
         return { kind };
     }
@@ -164,6 +168,10 @@ textarea.fabrum-control{resize:none}
 .fabrum-label.nowrap{white-space:pre;overflow:hidden;text-overflow:ellipsis}
 .fabrum-label.selectable{pointer-events:auto;-webkit-user-select:text;user-select:text}
 .fabrum-label.secondary{color:color-mix(in srgb,CanvasText 60%,transparent)}
+.fabrum-rich{pointer-events:none}
+.fabrum-rich.selectable{pointer-events:auto;-webkit-user-select:text;user-select:text;cursor:text}
+.fabrum-rich a{pointer-events:auto;cursor:pointer}
+.fabrum-rich a:focus-visible{outline:2px solid Highlight;outline:2px solid AccentColor;outline-offset:1px}
 .fabrum-progress{pointer-events:none}
 .fabrum-spinner{pointer-events:none;width:20px;height:20px;border-radius:50%;border:2px solid color-mix(in srgb,CanvasText 20%,transparent);border-top-color:Highlight;border-top-color:AccentColor;animation:fabrum-spin .8s linear infinite}
 .fabrum-spinner.small{width:14px;height:14px}
@@ -447,6 +455,7 @@ const BUILDERS = {
       set() {},
     };
   },
+  rich_text: (ctl, rec) => richTextBuilder(ctl, rec, EVENTS),
   scroll_view(ctl, rec) {
     const el = make(ctl.doc, "div", "fabrum-scroll");
     // some browsers make a scroller a tab stop: only controls are stops
@@ -503,6 +512,8 @@ export class Controls {
     this.themeGeneration = 0;
     this.themeCache = null;
     this.probes = new Map();
+    /** Sizes of rich text paragraphs, by content, limit and theme (see text.js). */
+    this.textSizes = new Map();
     this.layersPlaced = new Map();
 
     const style = doc.createElement("style");
@@ -518,6 +529,7 @@ export class Controls {
     host.appendChild(this.probeRoot);
 
     this.watchTheme();
+    this.removeCopy = installCopy(this);
   }
 
   // ---- records ----
@@ -624,6 +636,7 @@ export class Controls {
   measure(handle, maxWidth, maxHeight) {
     const rec = this.records.get(handle);
     if (!rec?.control) return [0, 0];
+    if (rec.control.measure) return rec.control.measure(maxWidth, maxHeight);
     const key = `${rec.version}|${maxWidth}|${maxHeight}|${this.themeGeneration}`;
     if (rec.measured?.key === key) return rec.measured.size;
     const size = this.measureSpec(rec.spec, maxWidth, maxHeight);
@@ -820,6 +833,7 @@ export class Controls {
     this.themeCache = null;
     this.themeGeneration += 1;
     for (const rec of this.records.values()) rec.measured = null;
+    this.textSizes.clear();
     this.fabrum.themeChanged?.();
   }
 
@@ -830,6 +844,7 @@ export class Controls {
       else this.themeQuery.removeListener?.(this.themeListener);
       this.themeQuery = null;
     }
+    this.removeCopy?.();
     for (const rec of this.records.values()) rec.el?.remove();
     this.records.clear();
     this.byElement.clear();
