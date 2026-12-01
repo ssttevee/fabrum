@@ -112,10 +112,12 @@ export class Services {
   request(kind, id, payload) {
     if (!Object.values(KIND).includes(kind)) return 0;
     queueMicrotask(() => {
-      if (!this.dispatch(kind, id, payload)) {
-        // the page can not do it: the app gets no answer, so it must not wait for one
-        console.error(`fabrum: service request ${kind} is not available`);
-      }
+      if (this.dispatch(kind, id, payload)) return;
+      // the page could not do it: the app gets the answer of a cancel, so it does not wait for ever
+      console.error(`fabrum: service request ${kind} failed`);
+      if (id === 0) return;
+      if (kind === KIND.confirm || kind === KIND.menu) this.replyIndex(id, null);
+      else this.replyFile(id, null, null);
     });
     return 1;
   }
@@ -155,6 +157,8 @@ export class Services {
           } catch {
             // the browser refuses: the page stays
           }
+          // a window that the user opened does not close: the guard works again after a moment
+          setTimeout(() => (this.closeApproved = false), 500);
           return 1;
         case KIND.cancelClose:
           this.closeApproved = false;

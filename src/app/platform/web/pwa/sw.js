@@ -54,14 +54,8 @@ async function respond(request) {
   // the query string does not change a file; the page URL of the app may carry one
   const hit = await cache.match(request, { ignoreSearch: true });
   if (hit) return hit;
-  try {
-    return await fetch(request);
-  } catch (error) {
-    // offline, and not in the cache: a page load gets the app, anything else fails
-    if (request.mode === "navigate") {
-      const shell = await cache.match(new URL("./", scope));
-      if (shell) return shell;
-    }
-    throw error;
-  }
+  // not cached: the network. Offline, this fails. A page at another path than the cached
+  // pages could not run anyway: the app's files have relative URLs. Keep the app's own routes
+  // in the query string or the fragment.
+  return fetch(request);
 }

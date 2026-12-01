@@ -97,6 +97,17 @@ Give the web platform its services, make the example an installable PWA under a 
   empty list too (that check is in the tests).
 - 2026-12-01: `zig build test` printed `failed command: .../test` once and exited 0. This is the
   known output of a test that writes `[default] (warn)` lines (see `docs/development.md`).
+- 2026-12-01: Review by a Codex child (gpt-6.1-terra, high). Three findings, all fixed:
+  - The worker served the app shell for a page at any deep path when offline. The shell's relative
+    URLs break there. The fallback is removed: a worker cannot answer outside its scope, and a
+    deep route cannot load relative files. The docs say to keep routes in the query string or
+    fragment. (The first fix, a redirect for the address without a slash, did not work: that
+    address is outside the scope. A test showed it.)
+  - A request that threw in `dispatch` left its reply in the table, so the app waited for ever.
+    The page now answers with a cancel (null) for a request that fails.
+  - `closeApproved` stayed true when `window.close()` was refused, so the guard did not ask on a
+    later close. It resets after 0.5 second.
+  No finding was rejected. The re-run of the browser tests: 52 checks pass in the three engines.
 
 ## Follow-ups
 

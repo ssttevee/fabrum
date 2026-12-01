@@ -1186,7 +1186,7 @@ test-web-node` does this with a fake page (see Tests).
 `exportApp` installs it. A request goes to `services.js` as one `service`
 import call. It has a kind, a request number and a JSON text. The script
 shows the user interface and later calls `fabrum_reply_*` with the same
-number. The module keeps the replies that wait in a table, so a late or
+number. If the page can not show it (an error), the answer is a cancel. The module keeps the replies that wait in a table, so a late or
 repeated answer does nothing. The script runs each request in a microtask,
 after the module's call returns. It is still in the same task as the click
 or key of the user, so the browser allows a file chooser or a clipboard write.
@@ -1203,7 +1203,7 @@ or key of the user, so the browser allows a file chooser or a clipboard write.
 | `writeClipboard` | `navigator.clipboard.writeText`. If it fails, a hidden `<textarea>` and `execCommand("copy")`. The script also keeps the text. |
 | `readClipboard` | `navigator.clipboard.readText`. If the browser refuses, the reply is the text that this page copied last, or null. |
 | `quit` | Nothing. A page does not quit. |
-| `close`, `cancelClose` | `close` calls `window.close()` (it works only for a window that a script opened) and stops the unload guard from asking again. `cancelClose` makes the guard ask again. |
+| `close`, `cancelClose` | `close` calls `window.close()` (it works only for a window that a script opened) and stops the unload guard from asking again. `cancelClose` makes the guard ask again. The guard works again 0.5 second after `close`, when the browser did not close the window. |
 
 Browsers allow the clipboard and the file chooser only after a user action.
 The services run in the handler of the click or key that started them, so a
@@ -1278,8 +1278,9 @@ Each example folder has these files, made from the templates in
 - The worker caches the files with `cache: "reload"` when it installs. It
   serves them from the cache first, and ignores the query string, so a
   pushed page URL (`?page=2`) loads the app. Anything that is not cached
-  goes to the network. When the network fails, a page load gets the cached
-  app.
+  goes to the network. Offline, it fails. A page at another path than the
+  cached ones could not run anyway: the files of the app have relative
+  URLs. Keep the routes of the app in the query string or the fragment.
 - A new version installs a new cache, takes control at once
   (`skipWaiting` and `clients.claim`) and deletes the old caches of its own
   scope. The cache names are `fabrum:<scope path>:<version>`, so two apps on
