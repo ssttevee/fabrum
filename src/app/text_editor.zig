@@ -769,6 +769,9 @@ pub const TextEditor = struct {
         const text = self.text.items;
         const head = self.selection.head;
         const back = direction == .backward;
+        // The lines are from the last frame. Text that came in since then
+        // (fast typing) has other line breaks: moves by line use no lines.
+        const geometry: ?*const TextGeometry = if (env.geometry) |g| (if (std.mem.eql(u8, g.text, text)) g else null) else null;
         switch (unit) {
             .grapheme => return .{ .offset = if (back) seg.previousGrapheme(text, head) else seg.nextGrapheme(text, head), .affinity = .downstream },
             .word_start => return .{ .offset = if (back) seg.previousWordStart(text, head) else seg.nextWordStart(text, head), .affinity = .downstream },
@@ -779,7 +782,7 @@ pub const TextEditor = struct {
             },
             .document => return .{ .offset = if (back) 0 else text.len, .affinity = .downstream },
             .visual_line_edge => {
-                const g = env.geometry orelse {
+                const g = geometry orelse {
                     const p = paragraphOf(text, head);
                     return .{ .offset = if (back) p.start else p.end, .affinity = if (back) .downstream else .upstream };
                 };
@@ -788,7 +791,7 @@ pub const TextEditor = struct {
                 return .{ .offset = if (back) line.start else line.end, .affinity = if (back) .downstream else .upstream };
             },
             .visual_line, .page => {
-                const g = env.geometry orelse {
+                const g = geometry orelse {
                     // no lines known: the start or the end
                     return .{ .offset = if (back) 0 else text.len, .affinity = .downstream };
                 };
@@ -1345,4 +1348,17 @@ test "hit testing preserves nonmonotonic shaped prefixes" {
     const lines = [_]TextGeometry.Line{.{ .start = 0, .end = 4, .x = 0, .y = 0, .height = 10 }};
     const geometry: TextGeometry = .{ .text = "abcd", .lines = &lines, .measure = .{ .ctx = &lines, .width = Width.of } };
     try testing.expectEqual(@as(usize, 0), geometry.offsetAtX(0, 40));
+}
+
+test "moves by line ignore lines of an older text (typing faster than the frames)" {
+    var e: TextEditor = .{};
+    defer e.deinit(testing.allocator);
+    // the frame laid out "hell"; "o" came in since
+    const lines = [_]TextGeometry.Line{.{ .start = 0, .end = 4, .x = 0, .y = 0, .height = 20 }};
+    const g = FixedGeometry.make("hell", &lines);
+    const env: TextEditor.Env = .{ .geometry = &g };
+    _ = try e.apply(testing.allocator, .{ .set = "hello" }, env);
+    _ = try e.apply(testing.allocator, .{ .select = .{ .anchor = 0, .head = 0 } }, env);
+    _ = try e.apply(testing.allocator, .{ .command = move(.visual_line_edge, .forward, false) }, env);
+    try testing.expectEqual(5, e.selection.head);
 }
