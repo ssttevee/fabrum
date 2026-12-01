@@ -80,6 +80,10 @@ pub const Spec = union(enum) {
     menu_item: MenuItem,
     alert: Alert,
     scroll_view: ScrollView,
+    /// One paragraph of text with runs in different styles, as the
+    /// platform's own text. Only backends that say `VTable.dom_text` get
+    /// it. See `Ui.richText`.
+    rich_text: RichText,
     extension: Extension,
 
     pub const Button = struct {
@@ -169,6 +173,49 @@ pub const Spec = union(enum) {
     pub const ScrollView = struct {
         horizontal: bool = false,
         vertical: bool = true,
+    };
+
+    /// One run of a `RichText`: a byte range of its text and how it looks,
+    /// with the link style already applied.
+    pub const RichRun = struct {
+        start: u32,
+        end: u32,
+        /// The family, or empty for the paragraph's.
+        font_family: []const u8 = "",
+        /// The platform's fixed-width family. Wins over `font_family`.
+        monospace: bool = false,
+        font_weight: ?layout.text.Weight = null,
+        italic: bool = false,
+        font_size: ?f32 = null,
+        color: ?Color = null,
+        background: Color = .transparent,
+        underline: bool = false,
+        strikethrough: bool = false,
+        /// The ID that `Event.link` reports.
+        link: ?u32 = null,
+    };
+
+    /// A paragraph of rich text. `runs` are in order and do not overlap.
+    /// Text that no run covers has the base style.
+    pub const RichText = struct {
+        text: []const u8,
+        runs: []const RichRun = &.{},
+        /// The base style, as `layout.text.Style` has it. Empty is the
+        /// platform's font.
+        font_family: []const u8 = "",
+        font_weight: layout.text.Weight = .regular,
+        italic: bool = false,
+        font_size: f32 = 16,
+        line_height: f32 = 1.2,
+        letter_spacing: f32 = 0,
+        wrap: layout.text.Wrap = .words,
+        alignment: layout.text.Align = .left,
+        color: Color = .black,
+        /// The text is in a selection scope: the user can select it and
+        /// copy it, and the platform owns the selection.
+        selectable: bool = false,
+        /// What a copy of the whole paragraph gives, in place of its text.
+        copy_text: ?[]const u8 = null,
     };
 
     /// A widget from one platform's catalogue: `class` belongs to that
@@ -339,6 +386,8 @@ pub const Event = union(enum) {
     /// The platform owns the offset; fabrum lays the content out against
     /// it, so hit-testing and drawn content agree with what is shown.
     scroll: Vec2,
+    /// A link of a `Spec.rich_text` was activated, by its ID.
+    link: u32,
 };
 
 /// The handlers a native element fires, each for one kind of `Event`.
@@ -351,6 +400,8 @@ pub const Handlers = struct {
     on_submit: ?Action = null,
     on_response: ?Handler(usize) = null,
     on_select: ?Handler(usize) = null,
+    /// Fired with the ID of an activated link of rich text.
+    on_link: ?Handler(u32) = null,
 };
 
 /// One native element as a view declares it.
@@ -533,11 +584,21 @@ pub const Backend = struct {
         /// coordinates. A backend that can't move views leaves this null,
         /// and the reconciler replaces the element instead.
         reparent: ?*const fn (ptr: *anyopaque, handle: Handle, parent: ?Handle) void = null,
+        /// Whether the platform shows rich text as its own text
+        /// (`Spec.rich_text`), so that it owns selection, find and
+        /// accessibility. Otherwise fabrum draws rich text.
+        dom_text: bool = false,
         /// Scrolls a container so that `offset` of its content is at its
         /// top left, as far as it goes, after `setContentSize`. The
         /// runtime moves a list's offset this way. A backend that leaves
         /// it null can not show a list that moves its own offset.
         scrollTo: ?*const fn (ptr: *anyopaque, handle: Handle, offset: Vec2) void = null,
+        /// The width that a vertical scroller always takes from the right
+        /// of a scroll view, as the classic scrollers of AppKit do. The
+        /// content is laid out inside the rest. A backend with overlay
+        /// scrollers, or one that lays the content out inside the scroller
+        /// itself, leaves this null.
+        scrollerWidth: ?*const fn (ptr: *anyopaque) f32 = null,
     };
 
     pub fn create(self: Backend, id: Id, spec: *const Spec, value: *const Value, parent: ?Handle) Error!Handle {
@@ -552,8 +613,16 @@ pub const Backend = struct {
     pub fn setFrame(self: Backend, handle: Handle, frame: Rect) void {
         self.vtable.setFrame(self.ptr, handle, frame);
     }
+    /// Whether rich text is the platform's own: see `VTable.dom_text`.
+    pub fn domText(self: Backend) bool {
+        return self.vtable.dom_text;
+    }
     pub fn scrollTo(self: Backend, handle: Handle, offset: Vec2) void {
         if (self.vtable.scrollTo) |f| f(self.ptr, handle, offset);
+    }
+    /// See `VTable.scrollerWidth`: zero if the backend has none.
+    pub fn scrollerWidth(self: Backend) f32 {
+        return if (self.vtable.scrollerWidth) |f| f(self.ptr) else 0;
     }
     pub fn setContentSize(self: Backend, handle: Handle, size: Vec2) void {
         self.vtable.setContentSize(self.ptr, handle, size);

@@ -310,6 +310,10 @@ test "it draws into an image surface, with no window and no GTK" {
     try std.testing.expect(size.y > 10 and size.y < 24);
 }
 
+fn near(a: u8, b: u8) bool {
+    return @abs(@as(i16, a) - @as(i16, b)) <= 48;
+}
+
 test "rich text draws runs, backgrounds and decorations" {
     const gpa = std.testing.allocator;
     var renderer: Renderer = try .init(gpa);
@@ -353,7 +357,9 @@ test "rich text draws runs, backgrounds and decorations" {
         const p = image.pixel(@intCast(x), @intCast(y));
         if (p[3] != 255) continue;
         if (p[0] == gray.r and p[1] == gray.g and p[2] == gray.b) gray_pixels += 1;
-        if (p[0] == link_color.r and p[1] == link_color.g and p[2] == link_color.b) link_pixels += 1;
+        // near the link color: the underline and the glyphs are
+        // antialiased, and fonts on some systems give no exact pixel
+        if (near(p[0], link_color.r) and near(p[1], link_color.g) and near(p[2], link_color.b)) link_pixels += 1;
         if (p[0] < 60 and p[1] < 60 and p[2] < 60) dark_pixels += 1;
     };
     try std.testing.expect(gray_pixels > 100);

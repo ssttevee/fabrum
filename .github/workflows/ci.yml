@@ -201,7 +201,7 @@ jobs:
       - name: Web module tests in Node
         run: zig build test-web-node --summary all
 
-      - name: Browser tests
+      - name: Browser tests (the examples and the DOM text)
         run: zig build test-web --summary all
 
   macos:

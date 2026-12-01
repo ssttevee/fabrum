@@ -540,7 +540,7 @@ for (const engine of engines) {
     test("the manifest, the icons and the service worker are served under the prefix", async () => {
       const context = await newContext();
       const page = await context.newPage();
-      for (const example of ["counter", "form", "long_list", "services"]) {
+      for (const example of ["counter", "form", "long_list", "transcript", "services"]) {
         await page.goto(url(`${example}/`));
         const manifestUrl = await page.evaluate(() => document.querySelector('link[rel="manifest"]').href);
         assert.equal(manifestUrl, url(`${example}/manifest.webmanifest`));

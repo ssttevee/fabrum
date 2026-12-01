@@ -1035,6 +1035,8 @@ function attachInput(fabrum, host, size, isFocusingHost) {
   // controls and the drawn elements together. Return reaches a default button
   // unless the control uses it. The control keeps every other key.
   const controlKey = (event, control) => {
+    // text: its links handle their own keys, and Tab goes on in the page
+    if (control.kind === "rich_text") return;
     const plain = !event.ctrlKey && !event.altKey && !event.metaKey;
     if (event.key === "Tab" && plain) {
       const forward = !event.shiftKey;

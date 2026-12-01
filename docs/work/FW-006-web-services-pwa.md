@@ -108,6 +108,15 @@ Give the web platform its services, make the example an installable PWA under a 
   - `closeApproved` stayed true when `window.close()` was refused, so the guard did not ask on a
     later close. It resets after 0.5 second.
   No finding was rejected. The re-run of the browser tests: 52 checks pass in the three engines.
+- 2026-12-01: Merged `trunk` again (FW-012, FW-019, FW-021). Conflicts in `build.zig`, `web.zig`,
+  `controls.js`, `wire.zig`. The `link` event of FW-012 kept number 9; the alert `response` event is
+  now 10. `rich_text` and the declared alert both have a wire record. The transcript example is a
+  PWA (page template, `text.js` in the shared files) and is in the Pages index and the manifest
+  test. One Playwright install serves both suites: `test-web` runs `web_test.mjs` and
+  `text_browser_test.mjs` (29 checks) after `setup.mjs`; `test-web-text` runs the text suite alone
+  (it installs Playwright too, and now reads the site directory in the build cache). The CI `web`
+  job runs `test-web`, so it runs both. Results: `zig build test` ok, `test-web-node` 16 + 10
+  checks ok, `test-web` 52 + 29 checks ok.
 
 ## Follow-ups
 

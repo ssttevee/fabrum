@@ -245,6 +245,7 @@ pub const Backend = struct {
         .theme = theme_,
         .reparent = reparent,
         .scrollTo = scrollTo,
+        .dom_text = true,
     };
 
     fn cast(ptr: *anyopaque) *Backend {
@@ -797,8 +798,8 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
         /// is 0 activate, 1 toggle (`a` is 0 or 1), 2 number (`a`), 3 text
         /// (`ptr` and `len`), 4 select (`a` is the index), 5 submit, 6 focus
         /// (`a` is 0 or 1), 7 composition end, 8 scroll (`a` and `b` are the
-        /// offset), 9 alert response (`a` is the button index). Returns 0 for an
-        /// unknown kind.
+        /// offset), 9 link (`a` is the link ID), 10 alert response (`a` is the button
+        /// index). Returns 0 for an unknown kind.
         fn nativeEvent(id_lo: u32, id_hi: u32, kind: u32, a: f64, b: f64, ptr: [*]const u8, len: u32) callconv(.c) u32 {
             if (!started) return 0;
             const id = @as(u64, id_lo) | @as(u64, id_hi) << 32;
@@ -812,7 +813,8 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
                 6 => .{ .focus = a != 0 },
                 7 => .composition_end,
                 8 => .{ .scroll = .init(@floatCast(a), @floatCast(b)) },
-                9 => .{ .response = @intFromFloat(@max(a, 0)) },
+                9 => .{ .link = @intFromFloat(@max(a, 0)) },
+                10 => .{ .response = @intFromFloat(@max(a, 0)) },
                 else => return 0,
             };
             instance.nativeEvent(id, event);

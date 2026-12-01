@@ -588,7 +588,7 @@ pub const NativeContent = struct {
     /// The content for the element `id`, whose spec is `spec`.
     pub fn init(reconciler: *Reconciler, id: Id, spec: *const Spec) NativeContent {
         return .{
-            .content = .{ .vtable = &vtable, .limit = if (spec.* == .label) .ancestors else .parent },
+            .content = .{ .vtable = &vtable, .limit = if (spec.* == .label or spec.* == .rich_text) .ancestors else .parent },
             .reconciler = reconciler,
             .id = id,
         };
@@ -606,7 +606,7 @@ pub const NativeContent = struct {
         const self: *NativeContent = @alignCast(@fieldParentPtr("content", content));
         const size = try measure(content, constraints);
         const record = self.reconciler.records.getPtr(self.id) orelse return size;
-        return if (record.spec == .label) .init(0, size.y) else size;
+        return if (record.spec == .label or record.spec == .rich_text) .init(0, size.y) else size;
     }
 
     /// The native content `content` is, if it is one.

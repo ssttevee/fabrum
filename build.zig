@@ -119,9 +119,37 @@ pub fn build(b: *std.Build) void {
             exe.win32_manifest = b.path("src/app/platform/win32/windows.manifest");
             single.win32_manifest = b.path("src/app/platform/win32/windows.manifest");
         }
+        const timed = b.addExecutable(.{
+            .name = "native-timed-frames-tests",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("test/native_timed_frames.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "fabrum", .module = mod }},
+            }),
+        });
+        if (features.win32) timed.win32_manifest = b.path("src/app/platform/win32/windows.manifest");
         const run = b.addRunArtifact(exe);
         const single_run = b.addRunArtifact(single);
-        run.step.dependOn(&single_run.step);
+        const timed_run = b.addRunArtifact(timed);
+        timed_run.step.dependOn(&single_run.step);
+        run.step.dependOn(&timed_run.step);
+        if (features.appkit) {
+            const input = b.addExecutable(.{
+                .name = "native-appkit-input-tests",
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path("test/native_appkit_input.zig"),
+                    .target = target,
+                    .optimize = optimize,
+                    .imports = &.{.{ .name = "fabrum", .module = mod }},
+                }),
+            });
+            const input_run = b.addRunArtifact(input);
+            b.step("test-appkit-input", "Run key, input method and Edit menu tests for drawn content on AppKit (requires a desktop)").dependOn(&input_run.step);
+            b.step("build-appkit-input", "Compile the AppKit input tests without opening windows").dependOn(&input.step);
+            input_run.step.dependOn(&timed_run.step);
+            run.step.dependOn(&input_run.step);
+        }
         if (features.win32) {
             var previous: *std.Build.Step = &single_run.step;
             const text_test = b.addExecutable(.{
@@ -441,7 +469,7 @@ fn addExamples(b: *std.Build, test_step: *std.Build.Step, mod: *std.Build.Module
 /// What goes into one `fabrum` module: its platform, and the renderers
 /// that come with fabrum.
 /// The web build: `zig build web` installs each web example into
-/// `zig-out/web/<name>/` (`index.html`, `fabrum.js`, `controls.js` and `<name>.wasm`, with
+/// `zig-out/web/<name>/` (`index.html`, `fabrum.js`, `controls.js`, `text.js` and `<name>.wasm`, with
 /// relative URLs only, so the folder works under any path prefix), and
 /// `zig build test-web-node` runs the module in Node, with no browser.
 fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.OptimizeMode) void {
@@ -463,6 +491,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
         .{ .name = "counter", .title = "Counter", .source = "examples/counter_web.zig", .page = "examples/web/counter.html" },
         .{ .name = "form", .title = "Form", .source = "examples/form_web.zig", .page = "examples/web/form.html" },
         .{ .name = "long_list", .title = "Long list", .source = "examples/long_list_web.zig", .page = "examples/web/long_list.html" },
+        .{ .name = "transcript", .title = "Transcript", .source = "examples/transcript_web.zig", .page = "examples/web/transcript.html" },
         .{ .name = "services", .title = "Services", .source = "examples/services_web.zig", .page = "examples/web/services.html" },
     };
     // the PWA files are made from templates by a tool that runs on the build machine
@@ -475,13 +504,14 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     });
     const web_dir = "src/app/platform/web/";
     // what each example's folder gets as it is, next to its page and module
-    const shared = [_][]const u8{ "fabrum.js", "controls.js", "services.js", "pwa/pwa.js", "pwa/icon-192.png", "pwa/icon-512.png" };
+    const shared = [_][]const u8{ "fabrum.js", "controls.js", "text.js", "services.js", "pwa/pwa.js", "pwa/icon-192.png", "pwa/icon-512.png" };
     // the whole site, as a directory in the build cache: installed into zig-out/web,
     // and served by the browser tests
     const site = b.addWriteFiles();
     _ = site.addCopyFile(b.path("examples/web/index.html"), "index.html");
     var counter_wasm: ?std.Build.LazyPath = null;
     var form_wasm: ?std.Build.LazyPath = null;
+    var transcript_wasm: ?std.Build.LazyPath = null;
     for (examples) |example| {
         const exe = b.addExecutable(.{
             .name = example.name,
@@ -516,6 +546,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
         _ = site.addCopyDirectory(generated, example.name, .{});
         if (std.mem.eql(u8, example.name, "counter")) counter_wasm = exe.getEmittedBin();
         if (std.mem.eql(u8, example.name, "form")) form_wasm = exe.getEmittedBin();
+        if (std.mem.eql(u8, example.name, "transcript")) transcript_wasm = exe.getEmittedBin();
     }
     web_step.dependOn(&b.addInstallDirectory(.{ .source_dir = site.getDirectory(), .install_dir = .{ .custom = "web" }, .install_subdir = "" }).step);
 
@@ -542,6 +573,21 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     controls_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
     controls_node.addFileArg(form_wasm.?);
     node_step.dependOn(&controls_node.step);
+    const text_node = b.addSystemCommand(&.{"node"});
+    text_node.addFileArg(b.path("test/web/text_test.mjs"));
+    text_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
+    text_node.addFileArg(transcript_wasm.?);
+    node_step.dependOn(&text_node.step);
+
+    // browser tests of DOM text: Playwright in .tools/web-test (see the test file)
+    const text_browser = b.addSystemCommand(&.{"node"});
+    text_browser.addFileArg(b.path("test/web/text_browser_test.mjs"));
+    text_browser.addDirectoryArg(site.getDirectory());
+    text_browser.step.dependOn(&setup.step);
+    const text_browser_step = b.step("test-web-text", "Test rich text as DOM text in Chromium, Firefox and WebKit with Playwright (installs Playwright like test-web)");
+    text_browser_step.dependOn(&text_browser.step);
+    // `test-web` is the whole browser suite: the examples and the DOM text
+    browser_step.dependOn(&text_browser.step);
 }
 
 const Features = struct {

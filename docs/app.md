@@ -208,6 +208,29 @@ try widgets.list(ui, "messages", .{
 - On a touch screen (`Capabilities.pointer == .touch`) a drag scrolls. The
   runtime does not select by touch.
 
+**On the web** the browser owns the selection. A scope is not drawn there.
+The text units of a scope are DOM text (`<div>` paragraphs), and the browser
+selects, highlights and copies them. This gives touch selection handles,
+find in page and screen reader access. The rest of this section describes
+the other platforms. These parts are different on the web:
+
+- Copy works as `copy_text` says. A copy that covers a whole paragraph gives
+  its `copy_text`. A copy of a part gives that part of the shown text.
+  Paragraphs are joined with a newline.
+- `Runtime.selectedText`, `selectAllText` and the keys above do nothing on the
+  web. The browser has its own keys (Command or Control and A selects the
+  whole page, not one scope).
+- A drag can leave the scope and select text in another scope. The browser
+  decides.
+- A virtual list keeps only the rows near the view in the DOM. A selection
+  that spans more rows than that loses the rows in the middle when the
+  user scrolls. The list's `copy_text` function is not used.
+- Text with `overflow` other than `.visible`, and text in an element that
+  takes clicks, drags or focus, stays drawn and is not selectable, as on
+  the other platforms.
+
+See [the web platform](platforms.md#text-on-the-web).
+
 **Pointer.** A press on a unit starts a selection. A drag extends it, past
 the drag threshold. A double click selects the word (UAX #29, see
 `segmentation.wordAt`) and a triple click selects the paragraph. Shift and

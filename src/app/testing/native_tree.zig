@@ -43,6 +43,9 @@ pub const NativeTree = struct {
     /// or only text fields.
     full_keyboard_access: bool = false,
     look: native.Theme = .{},
+    /// The width that a vertical scroller takes from a scroll view, as
+    /// AppKit's classic scrollers do (`Backend.VTable.scrollerWidth`).
+    scroller_width: f32 = 0,
     /// Whether writes are reported back as events, as GTK's `changed`
     /// signal reports `gtk_editable_set_text`. They arrive while a frame
     /// runs, from inside `setValue`.
@@ -369,6 +372,11 @@ pub const NativeTree = struct {
         return .{ .ptr = self, .vtable = &vtable };
     }
 
+    /// The backend of a platform that shows rich text as its own text.
+    pub fn domTextBackend(self: *NativeTree) native.Backend {
+        return .{ .ptr = self, .vtable = &dom_text_vtable };
+    }
+
     /// Receives events the tree reports by itself, from inside backend
     /// calls, as a toolkit's signals and delegates do.
     pub const Listener = struct {
@@ -532,6 +540,13 @@ pub const NativeTree = struct {
         .theme = vtTheme,
         .reparent = vtReparent,
         .scrollTo = vtScrollTo,
+        .scrollerWidth = vtScrollerWidth,
+    };
+
+    const dom_text_vtable: native.Backend.VTable = blk: {
+        var v = vtable;
+        v.dom_text = true;
+        break :blk v;
     };
 
     fn cast(ptr: *anyopaque) *NativeTree {
@@ -580,6 +595,10 @@ pub const NativeTree = struct {
         const widget = cast(ptr).get(handle);
         widget.frame = frame;
         widget.frames += 1;
+    }
+
+    fn vtScrollerWidth(ptr: *anyopaque) f32 {
+        return cast(ptr).scroller_width;
     }
 
     fn vtScrollTo(ptr: *anyopaque, handle: native.Handle, offset: fabrum.Vec2) void {
@@ -735,6 +754,13 @@ pub const Widget = struct {
                 if (!l.wrap) break :label .init(limit, height);
                 const lines = @ceil(natural / @max(limit, char));
                 break :label .init(limit, lines * height);
+            },
+            .rich_text => |r| rich: {
+                const natural = char * @as(f32, @floatFromInt(r.text.len));
+                const height = line * r.font_size / 13;
+                const limit = constraints.max_width orelse break :rich .init(natural, height);
+                if (natural <= limit) break :rich .init(natural, height);
+                break :rich .init(limit, @ceil(natural / @max(limit, char)) * height);
             },
             .menu_item, .alert, .scroll_view => .zero,
             .extension => .init(64, 22),
