@@ -73,7 +73,8 @@ async function open(browser, engine) {
   page.on("console", (m) => {
     const text = m.text();
     if (text.startsWith("phone ")) logs.push(text.slice(6));
-    else if (m.type() === "error") errors.push(text);
+    // WebKit 27 (Linux) does not know the viewport key `interactive-widget`, and says so; the page keeps it for the browsers that do
+    else if (m.type() === "error" && !/^Viewport argument key "interactive-widget" not recognized/.test(text)) errors.push(text);
   });
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.goto(`${origin}/phone/`);

@@ -57,10 +57,12 @@ pub const Chat = struct {
                 if (outcome.changed) std.log.info("phone notes {s}", .{state.notes.text.items});
             },
             .pasted_line => |text| if (text) |t| {
-                _ = try state.line.apply(ctx.gpa, .{ .paste = t }, ctx.textEnv(.{ .single_line = true }));
+                const outcome = try state.line.apply(ctx.gpa, .{ .paste = t }, ctx.textEnv(.{ .single_line = true }));
+                if (outcome.changed) std.log.info("phone line {s}", .{state.line.text.items});
             },
             .pasted_notes => |text| if (text) |t| {
-                _ = try state.notes.apply(ctx.gpa, .{ .paste = t }, ctx.textEnv(.{ .single_line = false }));
+                const outcome = try state.notes.apply(ctx.gpa, .{ .paste = t }, ctx.textEnv(.{ .single_line = false }));
+                if (outcome.changed) std.log.info("phone notes {s}", .{state.notes.text.items});
             },
         }
     }
