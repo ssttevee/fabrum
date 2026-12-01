@@ -1,7 +1,8 @@
 # Roadmap to 0.1: web, rich text, long lists and platform parity
 
-Status: the work stream is done (2026-12-01). The tag of fabrum 0.1.0 waits for
-FW-024 and the manual checks.
+Status: the work stream is done (2026-12-01). The user decided to leave fabrum
+untagged for now. The version in `build.zig.zon` is 0.1.0, and the change log
+says "Unreleased". FW-024 (web tests on Linux CI) is still open.
 The work items are in [work/README.md](work/README.md). The decisions in this
 document are the design record. Each section says what is done and what is
 left. Section 13 collects the open follow-ups.
