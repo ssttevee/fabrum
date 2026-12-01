@@ -1,0 +1,29 @@
+# FW-017: Release 0.1
+
+- **Status:** Planned
+- **Depends on:** all other items
+- **Branch:** `fw/017-release-0-1`
+
+## Goal
+
+Tag fabrum 0.1.0 with a change log and an up-to-date README.
+
+## Scope
+
+- `CHANGELOG.md` (Keep a Changelog format).
+- `build.zig.zon` version 0.1.0.
+- README: platform table, known gaps, web instructions, related packages.
+- Tag `v0.1.0` locally; push only with approval.
+
+## Acceptance criteria
+
+- CI is green on the tagged commit.
+- The README has no stale status lines.
+
+## Log
+
+- 2026-12-01: Planned.
+
+## Follow-ups
+
+- None yet.
