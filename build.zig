@@ -131,6 +131,7 @@ pub fn build(b: *std.Build) void {
         if (features.win32) timed.win32_manifest = b.path("src/app/platform/win32/windows.manifest");
         const run = b.addRunArtifact(exe);
         const single_run = b.addRunArtifact(single);
+        b.step("test-single-window", "Run the single-window native test (requires a desktop)").dependOn(&b.addRunArtifact(single).step);
         const timed_run = b.addRunArtifact(timed);
         timed_run.step.dependOn(&single_run.step);
         run.step.dependOn(&timed_run.step);

@@ -243,11 +243,66 @@ jobs:
           zig build test-win32-palette test-win32-fonts check-win32-policies --summary all
           zig build build-win32-overlays build-win32-text build-win32-rendering \
             build-win32-capture build-win32-scrolling build-win32-services \
-            build-win32-metrics build-win32-theme build-win32-controls --summary all
+            build-win32-metrics build-win32-theme build-win32-controls build-win32-widgets --summary all
 
-  # These tests open real windows. A hosted runner has a desktop session, but
-  # the tests depend on focus and timing, so a failure here does not fail the
-  # run. Move a step into the `windows` job when it passes on many runs.
+      - name: Single-window test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-single-window --summary all
+
+      - name: Text entry tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-text --summary all
+
+      - name: Rendering tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-rendering --summary all
+
+      - name: Capture tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-capture --summary all
+
+      - name: Scrolling tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-scrolling --summary all
+
+      - name: Drawn scroll tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-drawn-scroll --summary all
+
+      - name: Overlay tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-overlays --summary all
+
+      - name: Theme tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-theme --summary all
+
+      - name: Metrics tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-metrics --summary all
+
+      - name: Controls tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-controls --summary all
+
+      - name: Widgets tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-widgets --summary all
+
+  # These tests open real windows and are less stable on a hosted runner, so a
+  # failure here does not fail the run. Move a step into the `windows` job when
+  # it passes on many runs.
   windows-desktop:
     name: Windows desktop tests (not required)
     runs-on: windows-latest
@@ -290,29 +345,11 @@ jobs:
           restore-keys: |
             zig-build-desktop-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}-
 
-      - name: Window tests
-        timeout-minutes: 10
+      - name: Window tests (all native window tests)
+        timeout-minutes: 15
         run: zig build test-windows --summary all
 
-      - name: Overlay tests
-        if: always()
+      - name: Chooser and popup service tests
+        if: ${{ !cancelled() }}
         timeout-minutes: 10
-        run: zig build test-overlays --summary all
-
-      - name: Native control tests
-        if: always()
-        timeout-minutes: 10
-        run: |
-          zig build test-win32-controls test-win32-text test-win32-metrics test-win32-theme --summary all
-
-      - name: Native rendering and service tests
-        if: always()
-        timeout-minutes: 10
-        run: |
-          zig build test-win32-rendering test-win32-capture test-win32-services --summary all
-
-      - name: Native scrolling tests
-        if: always()
-        timeout-minutes: 10
-        run: |
-          zig build test-win32-scrolling test-win32-drawn-scroll --summary all
+        run: zig build test-win32-services --summary all
