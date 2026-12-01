@@ -1603,5 +1603,32 @@ elements. The module and the page script share one wire format
 - **Containers (§9).** A scroll view is a scrolling `<div>` with a content `<div>`.
   `setContentSize` sizes the content, and `scrollTo` (FW-007) sets `scrollLeft` and
   `scrollTop`. The browser reports the new offset as a scroll event.
+- **Rich text is DOM text (FW-012, Q1).** `Spec.rich_text` is a built-in kind (after
+  `scroll_view`, before `extension`) that a backend gets only when it sets
+  `VTable.dom_text`. `Ui.richText`, and `Ui.text` and `Ui.print` in a selection scope, declare
+  it in place of drawn text, unless an element around them takes clicks, drags or focus.
+  The runs carry their final look (the link style applied), so the page needs no link
+  logic. Run offsets are UTF-8 bytes. The page cuts the text by bytes and builds text nodes.
+  An unkeyed paragraph gets an ID from its nearest keyed ancestor and its place among the
+  unkeyed ones below it, so it keeps its element. A link click is `Event.link`, handled by
+  `Handlers.on_link`.
+- **Browser owns the selection.** DOM paragraphs are not units of fabrum's selection
+  (`selection.addUnit` is not called), so `Runtime.selectedText` is empty on the web. A
+  scope is not a DOM subtree: native elements are siblings in the host or in a scroll
+  view's content, in scene order. That order is the document order, so a browser range across
+  paragraphs and rows works. The page handles `copy`, builds the text from the DOM range,
+  and uses `copy_text` for a paragraph that is selected whole.
+- **Measure.** A native paragraph has `limit = .ancestors`, as a label has, and it is measured
+  again at the width of its box. The page caches sizes by content hash, width and theme, so
+  layout, which asks every frame, reads from the browser only for new content or widths.
+  A fully batched read (one layout for all new paragraphs) is not possible with the
+  synchronous `Backend.measure`: the widths are known only as layout goes on.
+- **Virtual lists.** The browser keeps a selection by DOM nodes. Rows that leave the DOM
+  cut a selection that spans more rows than are mounted. Pinning the selected rows would
+  mount an unbounded range, so the limit is accepted and documented.
+- **Pointer and touch.** DOM text outside a scope has `pointer-events: none`, except links.
+  DOM text in a scope takes the pointer, so the module sees no press on it, and the browser
+  starts mouse and touch selection. A paragraph takes no pointer capture and no custom long
+  press.
 - **Limits.** Menu items, alerts and catalogue widgets have a handle and no element (FW-006).
   The measure of a control runs before web fonts load.
