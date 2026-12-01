@@ -42,6 +42,7 @@ Run the tests of fabrum on Linux, macOS and Windows on each push, and run the GT
   - `run.sh` shared one `passwd` file between runs. It now makes a unique file for each run and removes it on exit. The exit status of the command still passes through (tested with exit 7).
   - No finding was rejected.
 - The Linux CI job runs the GTK desktop tests under Xvfb as required steps, because they passed 5 of 5 locally. The Windows desktop tests are not required, because nobody could run them before the first push.
+- 2026-12-01: Merged into `trunk`. First CI run (46608495163): macOS and Windows pass. Linux fails: Zig rejects `-mfpmath=sse` in the x86_64 `gtk4.pc` (FW-008 fixes it). The Windows desktop job (not required) fails: `CreateDirectoryFailed` and a leak in the services test, and Direct2D canvas errors on the runner (FW-011 looks at them).
 
 ## Follow-ups
 
