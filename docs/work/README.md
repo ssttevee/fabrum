@@ -11,7 +11,7 @@ Status values: Planned, In progress, Review, Merged, Blocked.
 | [FW-003](FW-003-web-core.md) | Web platform core | none | Merged |
 | [FW-004](FW-004-rich-text-layout.md) | Rich text layout | none | Merged |
 | [FW-005](FW-005-web-dom-controls.md) | Web DOM controls | FW-003 | Merged |
-| [FW-006](FW-006-web-services-pwa.md) | Web services, PWA and browser tests | FW-003 | In progress |
+| [FW-006](FW-006-web-services-pwa.md) | Web services, PWA and browser tests | FW-003 | Merged |
 | [FW-007](FW-007-virtual-list.md) | Virtual list | FW-002 | Merged |
 | [FW-008](FW-008-gtk-linux-validation.md) | GTK 4 validated on Linux | FW-001 | Merged |
 | [FW-009](FW-009-text-selection.md) | Selection and copy across text | FW-004, FW-007 | Merged |
