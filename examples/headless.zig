@@ -109,6 +109,7 @@ fn printCommand(out: *Io.Writer, command: layout.RenderCommand) !void {
         } else {
             try out.writeAll("content\n");
         },
+        .rich_text => |laid| try out.print("rich text, {d} lines\n", .{laid.lines.len}),
         .scissor_start => |s| try out.print("clip {s}{s}\n", .{ if (s.horizontal) "x" else "", if (s.vertical) "y" else "" }),
         .scissor_end => try out.writeAll("end clip\n"),
     }

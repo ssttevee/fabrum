@@ -224,6 +224,44 @@ pub const Ui = struct {
         try self.appendText(try self.arena().dupe(u8, string), style);
     }
 
+    /// Options for `richText`.
+    pub const RichTextOptions = struct {
+        /// The base style: runs change it. Its `wrap_mode`, `alignment` and
+        /// `line_height` shape the paragraph.
+        style: layout.text.Style = .{},
+        /// How a run with a link looks, before the run's own style.
+        link_style: layout.rich_text.RunStyle = layout.rich_text.default_link_style,
+        /// Queued with the link's ID when a link is clicked. The pointer is
+        /// a hand over links. Needs a key.
+        on_link: ?Handler(u32) = null,
+    };
+
+    /// Appends one paragraph of text with runs in different styles, wrapped
+    /// across runs: a run is a piece of text with a `RunStyle` and an
+    /// optional link ID. Texts, styles and family names are copied into
+    /// the frame arena.
+    ///
+    /// `key` names the element, for `Runtime.richText`, which gives the
+    /// laid out paragraph for hit tests and selection, and is needed for
+    /// `on_link`. Pass `null` for an anonymous paragraph.
+    pub fn richText(self: *Ui, key: anytype, options: RichTextOptions, runs: []const layout.rich_text.Piece) !void {
+        const core = self.core;
+        const joined = try layout.rich_text.join(self.arena(), runs);
+        const rich = try core.make_rich_text(core, joined.text, joined.runs, options.style, options.link_style);
+        if (@TypeOf(key) == @TypeOf(null)) {
+            if (options.on_link != null) {
+                std.log.warn("ui.richText: on_link requires a non-null key", .{});
+                return error.KeyRequired;
+            }
+            try core.context.appendContent(rich);
+            return;
+        }
+        const unit_id = self.id(key);
+        if (core.context.getUnitById(unit_id) != null) return error.DuplicateKey;
+        if (options.on_link) |handler| try core.links.put(core.gpa, unit_id.id, handler);
+        try core.context.appendContentId(unit_id, rich);
+    }
+
     /// Appends text formatted into the frame arena, as with `std.fmt`.
     /// Types with a `format` method print with `{f}`.
     pub fn print(self: *Ui, style: layout.text.Style, comptime format: []const u8, args: anytype) ContentError!void {

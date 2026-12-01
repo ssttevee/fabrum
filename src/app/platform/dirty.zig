@@ -32,6 +32,7 @@ pub fn update(self: *Self, gpa: std.mem.Allocator, scene: *const native.Scene, i
             } else {
                 volatile_content = true;
             },
+            .rich_text => |laid| std.hash.autoHash(&hash, laid.fingerprint),
             .scissor_start => |clip| std.hash.autoHash(&hash, clip),
             .scissor_end => {},
         }

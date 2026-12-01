@@ -8,6 +8,7 @@ const Content = layout.Content;
 const CornerRadius = layout.CornerRadius;
 const BorderWidths = layout.BorderWidths;
 const Context = layout.Context;
+const rich_text = layout.rich_text;
 
 const RenderCommand = @This();
 
@@ -20,6 +21,11 @@ pub const Data = union(enum) {
     rectangle: Rectangle,
     border: Border,
     content: *Content,
+    /// A laid out rich text paragraph, to draw in the box: fill the
+    /// `backgrounds`, draw each fragment's text at the box's origin plus its
+    /// position, then fill the `decorations`. Plain data, valid until the
+    /// next frame is built.
+    rich_text: *const rich_text.Laid,
     scissor_start: ScissorStart,
     scissor_end: void,
 
@@ -126,6 +132,13 @@ pub const Iterator = struct {
                     switch (el.data) {
                         .content => |content| {
                             frame.phase = .descend_children;
+                            if (content.vtable.rich_text) |rich| {
+                                if (rich.laid_out(content, el.bbox.w)) |laid| return .{
+                                    .bbox = el.bbox,
+                                    .unit_id = el.id,
+                                    .data = .{ .rich_text = laid },
+                                };
+                            }
                             return .{
                                 .bbox = el.bbox,
                                 .unit_id = el.id,

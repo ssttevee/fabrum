@@ -169,6 +169,8 @@ pub fn Runtime(comptime config: Config) type {
         const Self = @This();
 
         pub const Text = config.Text;
+        /// The rich text content of the renderer's text context.
+        pub const RichText = layout.rich_text.Content(Text.Context);
 
         pub const Options = struct {
             /// Debug-only update/view budget in milliseconds; null or zero
@@ -266,6 +268,7 @@ pub fn Runtime(comptime config: Config) type {
                     .arena = .init(gpa),
                     .context = try .init(gpa, options.context),
                     .make_text = makeText,
+                    .make_rich_text = makeRichText,
                     .make_lines = makeLines,
                     .measure_width = measureWidth,
                     .roots = roots,
@@ -505,6 +508,14 @@ pub fn Runtime(comptime config: Config) type {
             return self.core.cursor();
         }
 
+        /// The rich text element with `id` as the last frame laid it out,
+        /// for hit tests, caret and selection rectangles: `null` if the
+        /// frame has no such element. Points are window points. The view
+        /// is valid until the next frame is built.
+        pub fn richText(self: *const Self, id: layout.Unit.Id) ?layout.rich_text.View {
+            return self.core.richText(id.id);
+        }
+
         /// A thread-safe handle for posting messages from background work.
         pub fn poster(self: *Self) Poster {
             return .{ .core = &self.core };
@@ -534,6 +545,15 @@ pub fn Runtime(comptime config: Config) type {
             const self: *Self = @fieldParentPtr("core", core);
             const t = try core.arena.allocator().create(Text);
             t.* = .initContext(string, style, self.text_context);
+            return &t.content;
+        }
+
+        fn makeRichText(core: *Core, string: []const u8, runs: []const layout.rich_text.Run, style: layout.text.Style, link_style: layout.rich_text.RunStyle) Allocator.Error!*layout.Content {
+            const self: *Self = @fieldParentPtr("core", core);
+            const arena = core.arena.allocator();
+            const t = try arena.create(RichText);
+            t.* = .initContext(arena, string, runs, style, self.text_context);
+            t.link_style = link_style;
             return &t.content;
         }
 
@@ -697,6 +717,10 @@ pub const Core = struct {
     stateless: std.AutoHashMapUnmanaged(InstanceId, void) = .empty,
     /// Element ID to click action, rebuilt every frame.
     clicks: std.AutoHashMapUnmanaged(u64, Action) = .empty,
+    /// Rich text element ID to its `on_link` handler, rebuilt every frame.
+    links: std.AutoHashMapUnmanaged(u64, Handler(u32)) = .empty,
+    /// The link the primary button went down on, if any.
+    link_press: ?LinkPress = null,
     /// Element ID to `on_pointer` handler, rebuilt every frame.
     pointers: std.AutoHashMapUnmanaged(u64, Handler(Pointer)) = .empty,
     /// Elements declared `focus_on_press` this frame.
@@ -728,6 +752,7 @@ pub const Core = struct {
     /// Keys whose press the app took, so it takes their release too.
     keys_taken: std.ArrayList(KeyEvent.Key) = .empty,
     make_text: *const fn (core: *Core, string: []const u8, style: layout.text.Style) Allocator.Error!*layout.Content,
+    make_rich_text: *const fn (core: *Core, string: []const u8, runs: []const layout.rich_text.Run, style: layout.text.Style, link_style: layout.rich_text.RunStyle) Allocator.Error!*layout.Content,
     /// The visual lines of a text wrapped at a width, for text fields.
     make_lines: *const fn (core: *Core, string: []const u8, style: layout.text.Style, width: f32) MakeLinesError![]const TextGeometry.Line,
     /// The width of a text, for caret positions.
@@ -868,6 +893,7 @@ pub const Core = struct {
         self.tasks.destroy(self);
 
         self.clicks.deinit(self.gpa);
+        self.links.deinit(self.gpa);
         self.pointers.deinit(self.gpa);
         self.focus_on_press.deinit(self.gpa);
         self.focus_decls.deinit(self.gpa);
@@ -950,6 +976,7 @@ pub const Core = struct {
         self.shortcuts.clearRetainingCapacity();
         self.default_buttons.clearRetainingCapacity();
         self.cursors.clearRetainingCapacity();
+        self.links.clearRetainingCapacity();
         self.reconciler.begin();
         self.tasks.begin();
         self.focusable.clearRetainingCapacity();
@@ -1451,6 +1478,39 @@ pub const Core = struct {
         return null;
     }
 
+    const LinkPress = struct { unit: u64, link: u32 };
+
+    /// The rich text element `id` as the last frame laid it out.
+    pub fn richText(self: *const Core, id: u64) ?layout.rich_text.View {
+        if (!self.laid_out) return null;
+        const unit = self.context.getUnitByIntId(id) orelse return null;
+        const content = switch (unit.data) {
+            .content => |content| content,
+            else => return null,
+        };
+        if (content.vtable.rich_text == null) return null;
+        return .{ .content = content, .origin = .init(unit.bbox.x, unit.bbox.y) };
+    }
+
+    /// The link of the rich text element `id` under `point`, if it has an
+    /// `on_link` handler.
+    fn linkAt(self: *const Core, id: u64, point: Vec2) ?u32 {
+        if (id == 0 or !self.links.contains(id)) return null;
+        return (self.richText(id) orelse return null).linkAt(point);
+    }
+
+    /// The link under `point`: the rich text on top of the hovered
+    /// elements, and its link.
+    fn linkUnder(self: *const Core, point: Vec2) ?LinkPress {
+        for (self.input.hovered.items) |id| {
+            if (self.links.contains(id)) {
+                const link = self.linkAt(id, point) orelse return null;
+                return .{ .unit = id, .link = link };
+            }
+        }
+        return null;
+    }
+
     fn cursor(self: *const Core) Cursor {
         const point = self.pointer_position orelse return .default;
         if (!self.laid_out) return .default;
@@ -1460,6 +1520,7 @@ pub const Core = struct {
             i -= 1;
             if (units[i].hovered(point) and !input_api.clippedAway(units, i, point)) break i;
         } else return .default;
+        if (self.linkAt(units[hit].id, point) != null) return .pointer;
         var index = hit;
         var clickable = false;
         while (index != 0) : (index = units[index].parent) {
@@ -1497,6 +1558,7 @@ pub const Core = struct {
             self.last_click_at = self.now;
             self.last_click_point = event.position;
             self.press_point = event.position;
+            self.link_press = self.linkUnder(event.position);
             self.dragging = false;
             self.long_pressed = false;
             self.focus_visible = false;
@@ -1525,6 +1587,11 @@ pub const Core = struct {
                 }
             }
         } else if (down and was_down) {
+            // a drag away from a link cancels its click, even if it comes back
+            if (self.link_press != null) {
+                const away = event.position.sub(self.press_point);
+                if (@abs(away.x) > self.drag_threshold or @abs(away.y) > self.drag_threshold) self.link_press = null;
+            }
             if (self.thumb_drag) |drag| {
                 if (self.scrolls.getPtr(drag.container)) |state| {
                     const delta = event.position.sub(drag.start_point);
@@ -1562,6 +1629,7 @@ pub const Core = struct {
         }
         if (event.long_press and down and !self.long_pressed) {
             self.long_pressed = true;
+            self.link_press = null;
             self.input.cancelClick();
             if (self.capture) |id| try self.deliverPointer(id, .long_press, event.position);
         }
@@ -1574,9 +1642,25 @@ pub const Core = struct {
             self.pan = null;
             self.dragging = false;
         }
-        if (outcome.click) |clicked| {
-            try self.enqueue(try make(self.clicks.get(clicked).?, self.gpa, {}));
+        // a link is clicked when the press and the release are on it, and
+        // the pointer has not been dragged; the click is the link's alone
+        var link_clicked = false;
+        if (outcome.release) {
+            if (self.link_press) |pressed| {
+                const moved = event.position.sub(self.press_point);
+                const still = @abs(moved.x) <= self.drag_threshold and @abs(moved.y) <= self.drag_threshold;
+                if (still) if (self.linkUnder(event.position)) |now| {
+                    if (now.unit == pressed.unit and now.link == pressed.link) {
+                        try self.enqueue(try make(self.links.get(now.unit).?.with(now.link), self.gpa, {}));
+                        link_clicked = true;
+                    }
+                };
+            }
+            self.link_press = null;
         }
+        if (outcome.click) |clicked| if (!link_clicked) {
+            try self.enqueue(try make(self.clicks.get(clicked).?, self.gpa, {}));
+        };
         if (!event.scroll_delta.isZero() or event.scroll_phase != .none) {
             const absorbed = try self.routeScroll(event);
             scrolled = absorbed;

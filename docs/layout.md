@@ -240,6 +240,7 @@ marks and ZWJ emoji together. Its minimum width is the widest cluster.
 |---|---|---|
 | `font_family` | null (the renderer's default) | A family name. |
 | `font_weight` | `.regular` | `ultralight` to `black`. |
+| `italic` | false | Use the italic face of the family. A renderer slants an upright face if the family has no italic. |
 | `font_size` | 16 | Points. |
 | `line_height` | 1.2 | A multiple of the size. |
 | `letter_spacing` | 0 | |
@@ -255,6 +256,80 @@ iterators for renderers, and `asTextContent(*Content)` to recognise a
 content as this text type, which `app.testing` uses to find text. Cut lines
 borrow the iterator's buffer until its next `next()` call and keep at most
 256 bytes, including the ellipsis.
+
+### Rich text
+
+`layout.rich_text.Content(TextContext)` lays out one paragraph of runs in
+different styles: bold, italic, code with a background, colors, underline,
+strikethrough and links. fabrum breaks the lines itself, across runs. The text
+context only measures pieces of one style. All renderers wrap the same way,
+and hit tests match the drawing. The cost is that there is no kerning or
+ligature across a style boundary.
+
+```zig
+const joined = try layout.rich_text.join(arena, &.{
+    .{ .text = "Run " },
+    .{ .text = "zig build", .style = .{ .monospace = true, .background = code_bg } },
+    .{ .text = " and see " },
+    .{ .text = "the docs", .link = 1 },
+});
+const RichText = layout.rich_text.Content(Renderer.Text.Context);
+var rich: RichText = .initContext(arena, joined.text, joined.runs, base_style, context);
+```
+
+The content has a `text`, ordered `runs` and a base `Style`. A `Run` has a byte
+range, a `RunStyle` and an optional link ID. `RunStyle` has `font_family`,
+`monospace`, `font_weight`, `italic`, `font_size`, `color`, `background`,
+`underline` and `strikethrough`. Unset fields use the base style. Text that
+no run covers has the base style. A link gets `link_style` (blue and
+underlined by default) under its own style. Runs that overlap or are out of
+order make the measurement fail. A run boundary inside a grapheme moves to
+the end of the grapheme.
+
+The base style sets `wrap_mode`, `alignment` and `line_height`. `overflow` is
+ignored. Lines break at ASCII spaces and at `\n`, as `Wrap.words` does. A
+word can span runs, so a run boundary is not a break. A word that is wider
+than an empty line breaks at grapheme boundaries. With `Wrap.characters` a
+line breaks at any grapheme. Spaces at a soft wrap stay at the end of the
+line and are not drawn. Spaces at the start of a paragraph or after a
+newline are kept. This is not the full UAX #14 line breaking: there is no break after a hyphen, and a long
+run of CJK text is one word.
+
+A line is as tall as its tallest run, multiplied by the base `line_height`.
+All runs on a line share one baseline. The text context gives the baseline
+with an optional `fontAscent(self, style) !f32`; without it the ascent is four
+fifths of the line height. Quartz, Cairo and Direct2D contexts provide it.
+
+`layoutAt(width)` returns a `rich_text.Laid`, which `measure` and the render
+command also use. It holds plain data, positions relative to the box:
+
+| Field | Meaning |
+|---|---|
+| `lines` | Per line: the byte range, `visible_end` (before dropped spaces), the box and its fragments. |
+| `fragments` | Per piece of a line in one style: the text slice, its byte offset, the resolved `Style`, the link, the box and the ascent. |
+| `backgrounds` | Boxes with a color, drawn under the glyphs. |
+| `decorations` | Underline and strikethrough boxes, drawn over the glyphs. |
+| `fingerprint` | A hash of the text and styles, for damage. |
+
+Measurements are made once for each word and style, then reused for each
+width. A paragraph of 2,000 words needs about 4,000 measurements to
+prepare. Use a `CachedContext` with `max_entries` larger than the number
+of different words in view, or the cache evicts words that the next frame
+needs again.
+
+The queries read the layout of the last `layoutAt`, which is the final width
+after a frame. Points are relative to the box:
+
+| Query | Result |
+|---|---|
+| `hitTest(point)` | The byte offset of the grapheme boundary nearest to the point. Above the first line it is the start, past a line's end it is the end of the line. |
+| `caretRect(offset)` | A rectangle one point wide and one line tall. At a soft wrap the offset belongs to the start of the next line. |
+| `selectionRects(allocator, start, end)` | One rectangle for each line that the range touches. |
+| `linkAt(point)` | The link ID under the point, or null. |
+
+`rich_text.View` wraps a laid out content with the position of its box, so
+the same queries take window points. The runtime gives one:
+see [app.md](app.md#rich-text).
 
 ## Floating
 
@@ -317,6 +392,7 @@ its `border`, and a `scissor_end`. Each command has a `bbox`, the
 | `rectangle` | `color`, `corner_radius` |
 | `border` | `color`, `widths`, `corner_radius` |
 | `content` | `*Content`, which the renderer casts to what it knows (`Text.asTextContent`, `Image.asImageContent`, its own picture type) |
+| `rich_text` | `*const rich_text.Laid`: a laid out paragraph. Fill the `backgrounds`, draw each fragment's text at the box's origin plus its position (its `style` has the font and color), then fill the `decorations`. It is plain data, valid until the next frame is built. |
 | `scissor_start` | `horizontal`, `vertical`: which axes the box clips |
 | `scissor_end` | |
 

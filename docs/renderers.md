@@ -128,6 +128,13 @@ What a renderer must do:
   where the style asks) inside the command's box, aligned as the style says.
   Other content (a picture type of your own) is recognised the same way:
   content the renderer doesn't know draws nothing.
+- **Rich text.** Draw a `rich_text` command (see [layout.md](layout.md#rich-text)):
+  fill its `backgrounds`, draw each `fragments` entry with the renderer's text
+  call at the box's origin plus the fragment's position (the top left of its
+  own box), then fill its `decorations`. Do not wrap: the lines are laid out.
+  Give the text `Context` an optional `fontAscent(self, style) !f32` so that
+  runs of different fonts share a baseline, and honor `Style.italic` in
+  both measuring and drawing.
 - **Rectangles and borders** with their corner radii (`CornerRadius.fitted`
   scales radii that would overlap); borders are drawn inside the box, with
   `between_children` dividers arriving as plain rectangles.

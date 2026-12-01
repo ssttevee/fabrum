@@ -137,6 +137,43 @@ Other things a view puts in the open container:
 | `ui.one(C, props)` | A child that appears once in this view: `child(C, {}, props)`. |
 | `ui.native(key, element)` / `ui.nativeOpen(key, element, inside)` | A native element or container; `app.widgets` wraps these. |
 
+### Rich text
+
+`ui.richText(key, options, runs)` appends one paragraph with runs in different
+styles, wrapped across runs (see [layout.md](layout.md#rich-text)):
+
+```zig
+try ui.richText("message", .{
+    .style = .{ .font_size = 14 },
+    .on_link = on.handler(.open_link),
+}, &.{
+    .{ .text = "Run " },
+    .{ .text = "zig build", .style = .{ .monospace = true, .background = code_bg } },
+    .{ .text = " and see " },
+    .{ .text = "the docs", .link = 1 },
+});
+```
+
+Each run is a `layout.rich_text.Piece`: `text`, a `RunStyle` and an optional
+`link` ID. The texts, styles and family names are copied into the frame arena.
+`options.style` is the base style. `options.link_style` is how a link looks.
+`key` can be `null` for a paragraph without links.
+
+A link calls `on_link` with its ID when the primary button is pressed and
+released on the same link, with no drag. That click does not go to an
+`on_click` around the paragraph. Plain text of the paragraph still bubbles
+clicks to it. The cursor is `pointer` over a link, and not over the rest of
+the paragraph. `on_link` needs a key.
+
+`Runtime.richText(id)` gives the paragraph as the last frame laid it out, a
+`layout.rich_text.View`, or null. Use `ui.id(key)` in a view, or
+`Instance.element(key)` in a test, for the ID. The view takes window points:
+`hitTest(point)` is the byte offset of the nearest grapheme boundary,
+`caretRect(offset)` and `selectionRects(allocator, start, end)` give boxes, and
+`linkAt(point)` the link ID. Selection of text uses these. The view is valid
+until the next frame is built, so read what you need before you call
+`frame` again.
+
 ### Reading the frame
 
 | Call | Returns |
@@ -553,7 +590,8 @@ hovered, as CSS `:hover`.
   under the pointer, the rest to its ancestors; on a touch screen
   (`Capabilities.pointer == .touch`) a press on a scroll container that
   moves past the threshold pans it.
-- **The cursor.** `Runtime.cursor()` is `pointer` over a clickable, `text`
+- **The cursor.** `Runtime.cursor()` is `pointer` over a clickable or over a
+  link of a rich text, `text`
   over a text input, else `default`; `Ui.Container.cursor` overrides it.
 
 `app.MouseEvent` is what hosts deliver: `position`, `pressed` (a bit set,

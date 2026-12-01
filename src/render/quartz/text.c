@@ -172,6 +172,25 @@ CTFontRef quartz_renderer_text_content_get_system_font(double font_size, double 
     return font;
 }
 
+// The italic face of `font`, or the font slanted if its family has none.
+// Release it. `font` stays the caller's.
+CTFontRef quartz_renderer_text_content_italic(CTFontRef font) {
+    CTFontRef italic = CTFontCreateCopyWithSymbolicTraits(font, 0.0, NULL, kCTFontTraitItalic, kCTFontTraitItalic);
+    if (italic) return italic;
+    CGAffineTransform slant = CGAffineTransformMake(1, 0, tan(12.0 * M_PI / 180.0), 1, 0, 0);
+    return CTFontCreateCopyWithAttributes(font, 0.0, &slant, NULL);
+}
+
+CTFontRef quartz_renderer_text_content_retain(CTFontRef font) {
+    return (CTFontRef)CFRetain(font);
+}
+
+// How far the baseline is below the top of a line in `font`, as
+// `quartz_renderer_line_metrics` rounds it.
+double quartz_renderer_text_content_ascent(CTFontRef font) {
+    return round(CTFontGetAscent(font));
+}
+
 void quartz_renderer_text_content_release_font(CTFontRef font) {
     CFRelease(font);
 }

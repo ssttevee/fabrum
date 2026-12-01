@@ -89,13 +89,13 @@ namespace  {
         if(FAILED(t->rt->CreateSolidColorBrush(D2D1::ColorF(r/255.f,g/255.f,b/255.f,a/255.f),&p))) t->failed=true;
         return p;
     }
-    IDWriteTextLayout* layout(TextBackend*backend,const char*s,size_t n,const char*f,size_t fn,double size,int weight,double spacing) {
+    IDWriteTextLayout* layout(TextBackend*backend,const char*s,size_t n,const char*f,size_t fn,double size,int weight,bool italic,double spacing) {
         auto text=wide(s,n);
         auto name=fn?wide(f,fn):backend->family;
         IDWriteFactory* dw=backend->factory;
         IDWriteTextFormat* fmt=nullptr;
         IDWriteTextLayout* out=nullptr;
-        if(SUCCEEDED(dw->CreateTextFormat(name.c_str(),nullptr,(DWRITE_FONT_WEIGHT)weight,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,(float)size,L"",&fmt))) {
+        if(SUCCEEDED(dw->CreateTextFormat(name.c_str(),nullptr,(DWRITE_FONT_WEIGHT)weight,italic?DWRITE_FONT_STYLE_ITALIC:DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,(float)size,L"",&fmt))) {
             fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             dw->CreateTextLayout(text.data(),(UINT32)text.size(),fmt,1000000,1000000,&out);
         }
@@ -326,8 +326,8 @@ extern "C"  {
         backend->family=family;
         return true;
     } catch (...) { return false; }
-    bool fabrum_d2d_measure(TextBackend*backend,const char*s,size_t n,const char*f,size_t fn,double size,int weight,double spacing,double*w,double*h)try  {
-        auto*l=layout(backend,s,n,f,fn,size,weight,spacing);
+    bool fabrum_d2d_measure(TextBackend*backend,const char*s,size_t n,const char*f,size_t fn,double size,int weight,bool italic,double spacing,double*w,double*h)try  {
+        auto*l=layout(backend,s,n,f,fn,size,weight,italic,spacing);
         if(!l)return false;
         DWRITE_TEXT_METRICS m= {
         };
@@ -336,6 +336,22 @@ extern "C"  {
         *w=m.widthIncludingTrailingWhitespace;
         *h=m.height;
         return SUCCEEDED(hr);
+    }
+    catch (...)  {
+        return false;
+    }
+    // The distance from the top of a line in this font to its baseline.
+    bool fabrum_d2d_ascent(TextBackend*backend,const char*f,size_t fn,double size,int weight,bool italic,double*ascent)try  {
+        auto*l=layout(backend,"x",1,f,fn,size,weight,italic,0);
+        if(!l)return false;
+        UINT32 count=0;
+        l->GetLineMetrics(nullptr,0,&count);
+        std::vector<DWRITE_LINE_METRICS> lines(count?count:1);
+        HRESULT hr=l->GetLineMetrics(lines.data(),(UINT32)lines.size(),&count);
+        l->Release();
+        if(FAILED(hr)||count==0)return false;
+        *ascent=lines[0].baseline;
+        return true;
     }
     catch (...)  {
         return false;
@@ -462,8 +478,8 @@ extern "C"  {
         release(path);
         release(p);
     }
-    void fabrum_d2d_draw_text(Target*t,TextBackend*backend,const char*s,size_t n,const char*f,size_t fn,double size,int weight,double spacing,double x,double y,unsigned char r,unsigned char g,unsigned char b,unsigned char a)try  {
-        auto*l=layout(backend,s,n,f,fn,size,weight,spacing);
+    void fabrum_d2d_draw_text(Target*t,TextBackend*backend,const char*s,size_t n,const char*f,size_t fn,double size,int weight,bool italic,double spacing,double x,double y,unsigned char r,unsigned char g,unsigned char b,unsigned char a)try  {
+        auto*l=layout(backend,s,n,f,fn,size,weight,italic,spacing);
         auto*p=brush(t,r,g,b,a);
         if(!l)t->failed=true;
         if(l&&p)t->rt->DrawTextLayout(D2D1::Point2F((float)x,(float)y),l,p);
