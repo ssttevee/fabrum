@@ -682,6 +682,12 @@ pub fn App(comptime RootComponent: type) type {
             return l.hits(l.offset.add(point));
         }
 
+        /// Whether Tab (or Shift-Tab) would wrap around, so that the page
+        /// can give the keyboard to what is around the app.
+        pub fn focusWraps(self: *Self, forward: bool) bool {
+            return self.runtime.focusWraps(if (forward) .next else .previous);
+        }
+
         /// Moves keyboard focus to the next or previous element in the Tab order.
         pub fn focusMove(self: *Self, forward: bool) void {
             self.runtime.focusMove(if (forward) .next else .previous);
@@ -793,6 +799,10 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
             return 1;
         }
 
+        fn focusWraps(forward: u32) callconv(.c) u32 {
+            return if (started and instance.focusWraps(forward != 0)) 1 else 0;
+        }
+
         fn layerHits(layer: u32, x: f32, y: f32) callconv(.c) u32 {
             return if (started and instance.layerHits(layer, vec(x, y))) 1 else 0;
         }
@@ -825,6 +835,7 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
         @export(&exports.text, .{ .name = "fabrum_text" });
         @export(&exports.focusMove, .{ .name = "fabrum_focus_move" });
         @export(&exports.nativeEvent, .{ .name = "fabrum_native_event" });
+        @export(&exports.focusWraps, .{ .name = "fabrum_focus_wraps" });
         @export(&exports.layerHits, .{ .name = "fabrum_layer_hits" });
         @export(&exports.scratchPtr, .{ .name = "fabrum_scratch" });
         @export(&exports.alloc, .{ .name = "fabrum_alloc" });

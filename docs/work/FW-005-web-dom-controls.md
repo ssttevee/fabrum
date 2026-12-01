@@ -84,12 +84,26 @@ Give the web platform DOM-backed native controls for the common widget set.
 
   | Module | `trunk` | this branch |
   |---|---|---|
-  | counter | 233,698 (81,856) | 241,067 (84,633) |
-  | form (on `trunk`: drawn widgets) | 316,309 (111,315) | 323,687 (114,292) |
-  | long list (on `trunk`: drawn widgets) | 236,040 (83,648) | 243,414 (86,722) |
+  | counter | 233,698 (81,856) | 241,253 (84,683) |
+  | form (on `trunk`: drawn widgets) | 316,309 (111,315) | 323,873 (114,326) |
+  | long list (on `trunk`: drawn widgets) | 236,040 (83,648) | 243,600 (86,765) |
 
   The page scripts: `fabrum.js` 38.6 KB (11.5 KB gzip), `controls.js` 30.3 KB (9.0 KB gzip), both
   with comments. `zig build test-web-node` takes about 2 seconds.
+- 2026-12-01: Review by a Codex child (gpt-6.1-terra, high). It made three findings.
+  Fixed:
+  - Tab was always caught, so the keyboard could not leave the app. Added `Runtime.focusWraps`
+    and the `fabrum_focus_wraps` export. At the ends of the chain (and not in a modal scope), the
+    page lets the browser move focus on. Shift-Tab at the start turns the host's tab stop off for
+    one tick. A Firefox check found that a scroller was a tab stop: the scroll view has
+    `tabindex=-1` now. Checked in the three browsers with inputs before and after the app.
+  - The theme listener (`matchMedia`) kept the `Controls`. Added `Controls.dispose()` and
+    `Fabrum.dispose()`; a test checks that no listener stays.
+  Rejected:
+  - "Touch scrolling is disabled inside controls because the host has `touch-action: none`." The
+    browser takes the `touch-action` values only up to the nearest scroll container, so the scroll
+    view's `pan-x pan-y` works. Checked in Chromium with a touch scroll gesture through the
+    DevTools protocol: `scrollTop` 101 from empty space, 98 from a text field.
 - 2026-12-01: IME. A real composition needs a person. Not checked: macOS Japanese IME in Chrome
   and Safari (typing "nihon", converting and committing in the name field and in the text area,
   and checking that no text is lost). This stays open for the user.
@@ -97,8 +111,8 @@ Give the web platform DOM-backed native controls for the common widget set.
 ## Follow-ups
 
 - Real IME check on macOS (Chrome and Safari), and a pass in Safari.app. Record it in this log.
-- Keyboard exit from the host: Tab always moves along the chain, so Tab cannot leave the host
-  (FW-014 sets the policy). A control inside a page with other content needs it.
+- Keyboard exit from drawn focus: Tab from a drawn element still wraps (FW-014 sets the policy).
+  Tab from a DOM control leaves the app at the ends of the chain (`Runtime.focusWraps`).
 - Menu items, alerts and file choosers (FW-006). `menu_item` and `alert` make a handle and no
   element now.
 - Canvas tiles for a very wide container (more than 2048 px on the x axis) are made the same

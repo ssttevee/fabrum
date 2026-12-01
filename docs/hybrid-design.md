@@ -1576,8 +1576,10 @@ elements. The module and the page script share one wire format
 - **Focus (§6).** `canFocus` is true for an enabled interactive control (the theme says
   `full_keyboard_access`, as for a browser on a PC). `focus(.canvas)` focuses the host and
   does not let the host's own `focus` handler move focus again. `focus(.none)` blurs the
-  active control. Tab and Shift-Tab in a control call `Runtime.focusMove`. The page does not
-  give Tab to the browser, so the host is a keyboard trap until FW-014 sets the exit policy.
+  active control. Tab and Shift-Tab in a control call `Runtime.focusMove`, except at the ends of the chain
+  (`Runtime.focusWraps`, false in a modal scope): there the browser moves focus on, so the
+  keyboard can leave the app. Tab from a drawn element still wraps until FW-014 sets the
+  policy.
 - **Theme (§8).** The script reads CSS system colors (`Canvas`, `CanvasText`, `AccentColor`,
   `Field`) through a hidden probe, and the metrics through a probe button. The runtime reads
   the theme each frame, so a change of `prefers-color-scheme` needs only a cache reset

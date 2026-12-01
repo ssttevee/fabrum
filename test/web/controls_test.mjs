@@ -349,6 +349,26 @@ test("the theme comes from the system colors and follows the color scheme", asyn
   assert.ok(t.fabrum.frameCount > frames, "everything is drawn again");
 });
 
+test("dispose takes the listeners and the elements off the page", async () => {
+  const t = await launch();
+  assert.ok(t.doc.queries.some((q) => q.listeners.length === 1));
+  t.fabrum.dispose();
+  assert.ok(t.doc.queries.every((q) => q.listeners.length === 0), "no listener on the color scheme");
+  assert.equal(t.controls.records.size, 0);
+  assert.equal(all(t.host).filter((e) => e.tagName !== "CANVAS").length, 0, "no control left in the host");
+});
+
+test("focusWraps says when Tab would leave the chain", async () => {
+  const t = await launch();
+  assert.equal(t.fabrum.focusWraps(true), false, "nothing is focused");
+  t.fabrum.focusMove(true);
+  assert.equal(t.fabrum.focusWraps(false), true, "the first stop: Shift-Tab leaves");
+  assert.equal(t.fabrum.focusWraps(true), false);
+  for (let i = 0; i < 11; i++) t.fabrum.focusMove(true);
+  assert.equal(t.doc.activeElement.tagName, "BUTTON");
+  assert.equal(t.fabrum.focusWraps(true), true, "the last stop: Tab leaves");
+});
+
 test("every element has a parent that lists it, and the page ends with no stray node", async () => {
   const t = await launch();
   button(t, "Show help").dispatchEvent(new FakeEvent("click"));

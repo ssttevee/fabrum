@@ -200,6 +200,7 @@ export class FakeDocument {
           matches: q.includes("dark") && this.scheme === "dark",
           listeners: [],
           addEventListener: (_, fn) => query.listeners.push(fn),
+          removeEventListener: (_, fn) => query.listeners.splice(query.listeners.indexOf(fn), 1),
         };
         this.queries.push(query);
         return query;

@@ -487,6 +487,11 @@ export class Fabrum {
     this.enter((e) => e.fabrum_focus_move(forward ? 1 : 0));
   }
 
+  /** Whether Tab (forward) or Shift-Tab would wrap around the focus chain. */
+  focusWraps(forward) {
+    return this.exports.fabrum_focus_wraps(forward ? 1 : 0) !== 0;
+  }
+
   /**
    * Reports what the user did to a DOM control (ID in two halves): see
    * `EVENTS`. `string` is the text of a text event.
@@ -570,6 +575,12 @@ export class Fabrum {
     } else {
       this.schedule();
     }
+  }
+
+  /** Stops the host: cancels what is scheduled, and takes the controls' listeners off the page. */
+  dispose() {
+    this.stop();
+    this.controls?.dispose();
   }
 
   /** Cancels what is scheduled. */
@@ -1000,8 +1011,18 @@ function attachInput(fabrum, host, size, isFocusingHost) {
   const controlKey = (event, control) => {
     const plain = !event.ctrlKey && !event.altKey && !event.metaKey;
     if (event.key === "Tab" && plain) {
+      const forward = !event.shiftKey;
+      if (fabrum.focusWraps(forward)) {
+        // the end of the chain: the keyboard goes on to the page. Shift-Tab would
+        // meet the host first (it is a tab stop), so it is not one for this key.
+        if (!forward) {
+          host.tabIndex = -1;
+          setTimeout(() => (host.tabIndex = 0), 0);
+        }
+        return;
+      }
       event.preventDefault();
-      fabrum.focusMove(!event.shiftKey);
+      fabrum.focusMove(forward);
     } else if (event.key === "Enter" && plain && !event.shiftKey && !["button", "text_field", "text_area", "search_field", "secure_field", "stepper", "dropdown"].includes(control.kind)) {
       if (fabrum.key(0, 0, event.key, event.code)) event.preventDefault();
       fabrum.key(2, 0, event.key, event.code);

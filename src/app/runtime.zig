@@ -450,6 +450,15 @@ pub fn Runtime(comptime config: Config) type {
             self.core.focusMove(direction);
         }
 
+        /// Whether `focusMove(direction)` would wrap around: the focused
+        /// element is the last of the Tab order (for `.next`) or the first
+        /// (for `.previous`). False when nothing is focused and in a modal
+        /// scope. A host that can pass the keyboard to the page around it
+        /// does so instead of wrapping.
+        pub fn focusWraps(self: *const Self, direction: FocusDirection) bool {
+            return self.core.focusWraps(direction);
+        }
+
         /// Clicks the focused drawn element, as Space does: queues its
         /// `on_click` and processes queued messages. Native elements handle
         /// their own keys.
@@ -1383,6 +1392,17 @@ pub const Core = struct {
         self.focus_visible = true;
         self.focusEntry(chain[next]);
         self.scrollIntoView(chain[next].unit);
+    }
+
+    fn focusWraps(self: *const Core, direction: FocusDirection) bool {
+        if (self.modal != null) return false;
+        const chain = self.reconciler.chain.items;
+        const focus = self.focus orelse return false;
+        const current = self.chainIndex(focus) orelse return false;
+        return switch (direction) {
+            .next => current + 1 == chain.len,
+            .previous => current == 0,
+        };
     }
 
     /// Gives `entry` focus, telling the old and new elements' `on_focus`.

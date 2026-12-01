@@ -449,6 +449,8 @@ const BUILDERS = {
   },
   scroll_view(ctl, rec) {
     const el = make(ctl.doc, "div", "fabrum-scroll");
+    // some browsers make a scroller a tab stop: only controls are stops
+    el.setAttribute("tabindex", "-1");
     const content = ctl.doc.createElement("div");
     content.className = "fabrum-content";
     el.append(content);
@@ -821,13 +823,27 @@ export class Controls {
     this.fabrum.themeChanged?.();
   }
 
+  /** Takes the listeners off the page (the system's color scheme) and the controls out of the host. */
+  dispose() {
+    if (this.themeQuery) {
+      if (this.themeQuery.removeEventListener) this.themeQuery.removeEventListener("change", this.themeListener);
+      else this.themeQuery.removeListener?.(this.themeListener);
+      this.themeQuery = null;
+    }
+    for (const rec of this.records.values()) rec.el?.remove();
+    this.records.clear();
+    this.byElement.clear();
+    this.probeRoot.remove();
+    this.style.remove();
+  }
+
   watchTheme() {
     const query = this.win?.matchMedia?.("(prefers-color-scheme: dark)");
     if (!query) return;
     const change = () => this.refreshTheme();
+    this.themeListener = change;
     if (query.addEventListener) query.addEventListener("change", change);
     else query.addListener?.(change);
     this.themeQuery = query;
-    this.themeListener = change;
   }
 }

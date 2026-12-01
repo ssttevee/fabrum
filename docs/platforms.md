@@ -946,8 +946,10 @@ of a spec, a value and a scene is in `src/app/platform/web/wire.zig`.
 - **Focus.** The focus chain of the runtime (native elements and drawn
   focusable elements) drives `focus()`. A focused control reports `focus`
   and `blur` to the runtime. Tab and Shift-Tab in a control move along the
-  chain. Every enabled interactive control is in the chain (the theme says
-  `full_keyboard_access`).
+  chain. At the last stop, Tab goes on to the page around the app. At the
+  first stop, Shift-Tab does the same (`fabrum_focus_wraps` says so; a modal
+  scope never lets the keyboard out). Every enabled interactive control is in
+  the chain (the theme says `full_keyboard_access`).
 - **Stacking.** The scene lists canvas layers and controls in paint order.
   The page puts them in their parent in that order, with a matching
   `z-index`, and moves only the nodes that are out of place (moving a node
@@ -966,8 +968,9 @@ of a spec, a value and a scene is in `src/app/platform/web/wire.zig`.
   which can be longer than a canvas can be, so each is a `<div>` with canvas
   tiles of at most 2048 px, made near the visible part and a screen around it.
   A new tile makes the module draw every layer whole once.
-- **Not done.** Drawn focus wraps, so Tab does not leave the host
-  (FW-014). The first measure runs before web fonts load.
+- **Not done.** Tab from a drawn element still wraps around, so a page
+  with no control in the chain cannot leave the app by Tab (FW-014 sets the
+  policy). The first measure runs before web fonts load.
 
 ### Page layout
 
@@ -1033,6 +1036,7 @@ Exports:
 | `fabrum_focus_move` | `(forward)` | moves focus along the chain |
 | `fabrum_native_event` | `(id_lo, id_hi, kind, a, b, ptr, len) -> u32` | what the user did to a control (see `Controls` `EVENTS`) |
 | `fabrum_layer_hits` | `(layer, x, y) -> u32` | whether drawn content of the layer is at the point |
+| `fabrum_focus_wraps` | `(forward) -> u32` | whether Tab (or Shift-Tab) would wrap around the chain |
 | `fabrum_scratch` | `() -> ptr` | 256 bytes for short strings |
 | `fabrum_alloc`, `fabrum_free` | `(len)`, `(ptr, len)` | memory for longer strings |
 
