@@ -1,6 +1,6 @@
 # FW-003: Web platform core
 
-- **Status:** Planned
+- **Status:** Review
 - **Depends on:** none
 - **Branch:** `fw/003-web-core`
 
@@ -29,7 +29,53 @@ Run a fabrum app in the browser: `.web` platform, wasm32 build, JS host, frame l
 ## Log
 
 - 2026-12-01: Planned.
+- 2026-12-01: Design plan from a Codex child (gpt-6.1-terra, high). It agreed with the
+  export-based ABI. Decisions that differ from the plan:
+  - The counter web root is `examples/counter_web.zig`, a second root file that imports
+    `counter.zig`. `counter.zig` is unchanged. A root file with `pub fn main` makes
+    `std.start` compile `std.Io.Threaded`, which does not build for freestanding.
+  - One image-free command format (version 1) with five opcodes. Images and pictures are not
+    drawn yet (see Follow-ups).
+  - `fabrum_key` passes the DOM `key` and `code` through a 256-byte scratch area, not through
+    `fabrum_alloc`, so a key event allocates nothing.
+- 2026-12-01: Implemented.
+  - `platform.zig`: `web` option, `implemented(.web)`, wasm check. `Surface.canvas2d: u32`.
+  - `web.zig`: `App(Root)`, `exportApp`, `io` (a copy of `std.Io.failing` with a clock and
+    random bytes), `std_options.logFn`, `panic`. `keys.zig`: DOM key mapping (host tests).
+  - `render/canvas2d.zig`, `canvas2d/encode.zig` (host tests), `canvas2d/font.zig` (host tests).
+  - `fabrum.js`: `Fabrum` class (no DOM, takes an `env`), and `start` (DOM binding).
+  - `build.zig`: `web`, `test-web-node`; `zig build test` compiles the web example and checks
+    that `-Dplatform=web` on a non-wasm target is a compile error.
+  - Every place in `src/app/` that needs Io or threads: the message queue mutex (works when not
+    contended, single thread), `Io.Clock.awake` in the runtime and profiling (the clock
+    import), `Task` (`Io.Group.concurrent` returns `error.ConcurrencyUnavailable`; FW-015),
+    `Runtime.poster()` (works from the one thread), `std.log` (the `logFn`), `std.Thread`
+    (only in tests). Nothing else.
+- 2026-12-01: Numbers. Counter module at `ReleaseSmall`: 210,782 bytes (72,410 gzip).
+  `fabrum.js`: 25 KB with comments. The Node test runs 10 checks in about 1 second.
+- 2026-12-01: Manual check, served from `/sub/dir/counter/` by `python3 -m http.server` on
+  port 8765, driven by Playwright (installed in `.tools/pw`, not committed):
+  - Chromium 159 (headless shell), WebKit (Playwright build 2388, the Safari engine), and the
+    installed Google Chrome (a separate instance; port 9333 was not touched).
+  - At `devicePixelRatio` 2 the canvas is 1200x800 for a 600x400 page; text is sharp.
+  - Mouse clicks count (3 clicks, count 3). Touch taps count (Chromium and WebKit with touch).
+    Tab moves the focus ring; Space activates the focused button.
+  - No animation frames in 1.5 s of idle time, in Chromium and WebKit (a counter in
+    `requestAnimationFrame`).
+  - Dark color scheme gives the dark theme and background.
+  - Safari.app itself was not driven (no automation permission). The WebKit build is the
+    stand-in. Open question for the reviewer: do a manual pass in Safari.app.
 
 ## Follow-ups
 
 - DOM controls: FW-005. Services and PWA: FW-006.
+- Images and pictures in Canvas2D (`createImageBitmap`, with a cache keyed by the bitmap).
+  The encoder counts them in `Stats.skipped`.
+- Input method composition: `isComposing` key events are ignored. Needs a hidden text input
+  (FW-005 or FW-013).
+- Keyboard exit from the host: drawn focus wraps, so Tab does not leave the host until focus is
+  cleared. Needs a policy (FW-014).
+- `Scene` layers with a native backend: `App.frame` draws layer 0 only. FW-005 adds layers.
+- Theme changes at run time (`prefers-color-scheme`, `prefers-reduced-motion`) are read once.
+- Fonts: `measureText` runs before web fonts load. A layout pass after `document.fonts.ready`
+  is not done.
