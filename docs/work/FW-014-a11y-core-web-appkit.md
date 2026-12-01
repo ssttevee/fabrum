@@ -77,8 +77,8 @@ Make drawn content accessible: semantics, an accessibility tree, and bridges for
   `docs/platforms.md` (web and AppKit), `docs/guides/accessibility.md`,
   `docs/performance.md`.
 - 2026-12-01: Tests that pass: `zig build test` (also with `-Dplatform=none` and
-  `-Dplatform=gtk`), `zig build test-web-node`, `zig build test-appkit-a11y`, the whole
-  `zig build test-windows` chain on AppKit (input and a11y), and a cross build for
+  `-Dplatform=gtk`), `zig build test-web-node`, `zig build test-appkit-a11y`,
+  `zig build test-windows` (all AppKit window tests), and a cross build for
   `x86_64-windows-gnu`.
 - 2026-12-01: Review by a Codex child (`git diff trunk...HEAD`). Three findings:
   - Fixed: a click on a nested mirror element pressed the element around it too. The
@@ -99,7 +99,7 @@ Make drawn content accessible: semantics, an accessibility tree, and bridges for
      first step). Press Command-F5 to start VoiceOver. Press Control-Option-Right
      until it reads the drawn button. Check that it says the role and the name. Press
      Control-Option-Space. Check that the button acts (the click count rises).
-  2. Same window: move to the rich text paragraph. Check that VoiceOver reads the whole
+  2. Same window: move to the rich text paragraph. Check that VoiceOver reads the
      paragraph, then the link `the docs` as a link. Press Control-Option-Space on the
      link. Check that the link handler runs.
   3. Same window: move to the slider. Press Control-Option-Right in the slider with
