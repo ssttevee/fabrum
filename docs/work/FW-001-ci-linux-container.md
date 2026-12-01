@@ -36,6 +36,11 @@ Run the tests of fabrum on Linux, macOS and Windows on each push, and run the GT
   - `pyatspi`, `xdotool` and `ibus` run in the image.
 - 2026-12-01: `zig build test` prints a line `failed command: ...test --listen=-` after some warnings, but the build summary says success and the exit code is 0. The cause is not known. It is noise from one test step, not a failure.
 - 2026-12-01: `actionlint` 1.7.12 (in `.tools/`) reports no problem for `ci.yml`.
+- 2026-12-01: The x86_64 image also builds (`docker build --platform linux/amd64`, emulated) and prints `zig 0.17.0`.
+- 2026-12-01: Review by a Codex child. Two findings, both fixed:
+  - The `windows-desktop` job missed `test-win32-rendering`, `-capture`, `-scrolling`, `-drawn-scroll` and `-services`. I added them.
+  - `run.sh` shared one `passwd` file between runs. It now makes a unique file for each run and removes it on exit. The exit status of the command still passes through (tested with exit 7).
+  - No finding was rejected.
 - The Linux CI job runs the GTK desktop tests under Xvfb as required steps, because they passed 5 of 5 locally. The Windows desktop tests are not required, because nobody could run them before the first push.
 
 ## Follow-ups

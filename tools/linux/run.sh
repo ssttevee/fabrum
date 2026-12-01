@@ -46,7 +46,8 @@ mkdir -p "$cache/global" "$cache/local" "$cache/out"
 # owner. The session bus needs a passwd entry for that user.
 uid=$(id -u)
 gid=$(id -g)
-passwd=$cache/passwd
+passwd=$(mktemp "$cache/passwd.XXXXXX")
+trap 'rm -f "$passwd"' EXIT
 {
     docker run --rm --entrypoint cat "$image" /etc/passwd
     echo "dev:x:$uid:$gid::/tmp/home:/bin/bash"
@@ -63,7 +64,7 @@ fi
 tty=()
 if [ -t 0 ] && [ -t 1 ]; then tty=(-t); fi
 
-exec docker run --rm -i "${tty[@]}" \
+docker run --rm -i "${tty[@]}" \
     --user "$uid:$gid" \
     -v "$passwd":/etc/passwd:ro \
     -v "$root":/work \

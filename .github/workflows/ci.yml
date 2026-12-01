@@ -243,3 +243,15 @@ jobs:
         timeout-minutes: 10
         run: |
           zig build test-win32-controls test-win32-text test-win32-metrics test-win32-theme --summary all
+
+      - name: Native rendering and service tests
+        if: always()
+        timeout-minutes: 10
+        run: |
+          zig build test-win32-rendering test-win32-capture test-win32-services --summary all
+
+      - name: Native scrolling tests
+        if: always()
+        timeout-minutes: 10
+        run: |
+          zig build test-win32-scrolling test-win32-drawn-scroll --summary all
