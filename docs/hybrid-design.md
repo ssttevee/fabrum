@@ -1479,15 +1479,30 @@ onto a `GtkButton`, and closing held for the question while the line editor has 
 then quitting. Contract changes it forced: none. The Cairo renderer measures and draws
 text with Pango in the toolkit's family, so drawn text matches the labels.
 
-**Unverified:** real input (no events are posted, as agreed), so hover, drags of
-`GtkScale`, keyboard navigation inside widgets and the input method's pre-edit are
-untested; `GtkFixed` gives a child at least its natural size, so a `GtkLabel` wider than
-its frame overflows rather than truncating; a `GtkLabel`'s default font looked smaller than
-the controls' in the snapshot and wasn't chased; `fabrum_gtk_damage_layer` redraws the
-whole layer; Linux itself (the spike only ran on macOS; GTK's X11 and Wayland backends
-and AT-SPI weren't exercised); the Kitchen's `levelIndicator` falls back to a slider on
-GTK, as designed. `fabrum.render.Cairo` draws no pictures (SVG paths, bitmaps) yet, so
-the Kitchen's drawn screen stays Quartz-only.
+**Unverified on macOS (checked later on Linux, see below):** real input (no events are
+posted, as agreed), so hover, drags of `GtkScale`, keyboard navigation inside widgets and
+the input method's pre-edit are untested; `GtkFixed` gives a child at least its natural
+size, so a `GtkLabel` wider than its frame overflows rather than truncating; a
+`GtkLabel`'s default font looked smaller than the controls' in the snapshot and wasn't
+chased; `fabrum_gtk_damage_layer` redraws the whole layer; Linux itself (the spike only ran
+on macOS; GTK's X11 and Wayland backends and AT-SPI weren't exercised); the Kitchen's
+`levelIndicator` falls back to a slider on GTK, as designed. `fabrum.render.Cairo` draws no
+pictures (SVG paths, bitmaps) yet, so the Kitchen's drawn screen stays Quartz-only.
+
+**Checked on Linux (FW-008).** `tools/linux/validate.sh` runs a fixture app in the Linux
+container (GTK 4.14.5) on X11 (Xvfb, `xdotool`), on Wayland in headless sway (`wtype` and
+a virtual pointer) and in headless Weston (no input device), at scale 1 and 2, with an ibus
+test engine and the AT-SPI tree. The table of results is in
+[platforms.md](platforms.md#gtk-4-on-linux-what-is-checked). Real input, the pre-edit in a
+native entry and in a drawn editor, HiDPI and AT-SPI pass on X11 and sway. It found and
+fixed four faults that the macOS run could not show: presses on empty space did not reach
+drawn content (GTK 4.14 picks the host's `GtkFixed` there), Tab skipped native text fields
+(`GtkEntry` is not focusable, its `GtkText` is), a drawn text input got no keys and no
+input method (the shell sent only Tab, Space and Return), and a wrapping label in a short
+frame overflowed it. A one-line label already ended with an ellipsis, and the label font
+equals the button font. `fabrum_gtk_damage_layer` stays a whole-layer redraw: a draw of the
+fixture costs about 0.2 ms. Still open: a real IME (Anthy, Pinyin) and a real desktop,
+accessible names for text fields and sliders, and AT-SPI for drawn content (FW-016).
 
 The separate `zig-fabrum-renderer-quartz` repo can be retired: nothing depends on it any
 more (the Kitchen uses `fabrum.render.Quartz`, which carries its history).
@@ -1502,8 +1517,9 @@ more (the Kitchen uses `fabrum.render.Quartz`, which carries its history).
   a sibling in a row wraps at what the sibling leaves it rather than at the ancestor's
   whole width.
 - **A one-line native label is cut at its limit** rather than overflowing: the box is the
-  limit's width and AppKit truncates with an ellipsis; GTK's `GtkFixed` doesn't
-  (unverified above).
+  limit's width and AppKit truncates with an ellipsis; GTK's does on Linux too (checked
+  in FW-008). A wrapping label in a frame shorter than its text gets a line limit and an
+  ellipsis.
 - **The Cairo canvas moves commands on the CPU** (`drawLayer` copies them by minus the
   layer's offset) where Quartz translates the context; a `cairo_translate` would do.
 - **`reparent` is optional** so an external backend (the InkView package) builds

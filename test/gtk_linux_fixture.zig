@@ -107,7 +107,7 @@ fn describe(self: *Probe, writer: *std.Io.Writer) !void {
     const automation = gui.automation();
     var focus_buf: [128]u8 = undefined;
     const content = automation.contentInfo() orelse return error.NotReady;
-    try writer.print("STATE clicks={d} text='{s}' slider_value={d:.2} editor='{s}' submitted={d} preedit='{s}' scale={d} draw_scale={d} content={d:.1},{d:.1},{d:.1},{d:.1} focus='{s}'", .{
+    try writer.print("STATE clicks={d} text='{s}' slider_value={d:.2} editor='{s}' submitted={d} preedit='{s}' scale={d} draw_scale={d} draws={d} draw_us={d} content={d:.1},{d:.1},{d:.1},{d:.1} focus='{s}'", .{
         state.clicks,
         state.text.items,
         state.slider,
@@ -116,6 +116,8 @@ fn describe(self: *Probe, writer: *std.Io.Writer) !void {
         if (state.editor.preedit) |p| p.text.items else "",
         content.scale,
         content.draw_scale,
+        content.draws,
+        content.draw_microseconds,
         content.x,
         content.y,
         content.width,

@@ -29,8 +29,10 @@ The container lets you run the GTK platform on Linux from macOS. The image
 `fabrum-linux-dev` has these parts:
 
 - Ubuntu 24.04 with GTK 4 development packages and `pkg-config`
-- Xvfb and `xdotool` for X11
-- Weston with the headless back end for Wayland
+- Xvfb, `xdotool` and `xwd` for X11
+- Weston with the headless back end for Wayland (no input device)
+- sway (the headless wlroots back end), `wtype` and `grim` for Wayland with
+  real input
 - `ibus`, `at-spi2-core` and `python3-pyatspi` for input method and
   accessibility checks
 - Zig 0.17.0, with the SHA-256 of the tarball checked
@@ -69,6 +71,34 @@ from the `.zig-cache` of the macOS build. For `zig build`, the script adds
 `--prefix /work/.tools/linux-cache/out`, so the Linux install does not
 replace `zig-out`. The `.tools/` directory is ignored by git.
 
+### Check the GTK platform on Linux
+
+`tools/linux/validate.sh` runs one set of checks on X11, on Wayland in sway
+and on Wayland in Weston, at scale 1 and 2. It checks real input, an ibus
+pre-edit, HiDPI and AT-SPI. The script builds the fixture program, runs each
+combination in the container, and prints one table. It exits 0 when no check
+fails. A check that cannot run (Weston has no input device) is `SKIP`.
+
+```sh
+tools/linux/validate.sh                       # all backends, both scales
+tools/linux/validate.sh --backend x11 --scale 2
+tools/linux/validate.sh --no-build            # use the fixture that exists
+```
+
+Snapshots, screen captures, logs and `results.tsv` go to
+`.tools/validate/<backend>-x<scale>/`. The results and the method are in
+[platforms.md](platforms.md#gtk-4-on-linux-what-is-checked). Use `--local` to
+run on a Linux host that has the tools of the image.
+
+### `failed command` in the test output
+
+`zig build test` can print a line that starts with `failed command:` and
+exits 0. The line is not a failure. The Zig build runner prints the command of
+a run step when the step writes to standard error. Some unit tests write
+`[default] (warn)` lines on purpose (a frame over its budget in a debug
+build, a `ui.open` with a missing key), so the runner prints the command
+after them. A compile error prints the same line.
+
 Set `FABRUM_LINUX_IMAGE` to use another image name. The container tests can
 run on the other CPU if you build with `docker build --platform linux/amd64`.
 Emulation is slow.
@@ -82,11 +112,12 @@ SHA-256. The jobs cache the compiler, and the Zig build cache.
 | Job | Runner | Steps |
 |---|---|---|
 | `linux` | `ubuntu-24.04` | `zig build`, `zig build test`, then `test-windows` and `test-overlays` with GTK under Xvfb |
+| `linux-input` | `ubuntu-24.04` | `tools/linux/validate.sh --local --backend x11`: real input, ibus, HiDPI and AT-SPI under Xvfb |
 | `macos` | `macos-latest` | `zig build`, `zig build test` |
 | `windows` | `windows-latest` | `zig build`, `zig build test`, the Win32 checks without a desktop, and compile of all `build-win32-*` tests |
 | `windows-desktop` | `windows-latest` | `test-windows`, `test-overlays` and the `test-win32-*` tests that need a desktop |
 
-The `windows-desktop` job has `continue-on-error`, so a failure does not fail
+The `linux-input` and `windows-desktop` jobs have `continue-on-error`, so a failure does not fail
 the run. Hosted Windows runners have a desktop session, but focus and timing
 tests can be flaky there. When a step passes on many runs, move it into the
 `windows` job.

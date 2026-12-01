@@ -332,6 +332,16 @@ check_atspi() {
     echo "tree in atspi.txt"
 }
 
+# `fabrum_gtk_damage_layer` redraws a whole layer. The fixture counts the
+# canvas draws and their time, so a pathological cost shows up here.
+check_draw_cost() {
+    local draws us
+    draws=$(field draws)
+    us=$(field draw_us)
+    [ "${draws:-0}" -gt 0 ] || { echo "no canvas draw was counted"; return 1; }
+    awk -v d="$draws" -v u="$us" 'BEGIN { printf "%d draws, %.2f ms each", d, u / d / 1000; exit !(u / d / 1000 < 40) }'
+}
+
 # ---- input method (ibus with the test engine) --------------------------------------
 
 # The keys go in one call and the checks watch the app while it runs: the
@@ -413,6 +423,8 @@ if wanted input; then
         check "input: drag the slider" check_slider
     fi
 fi
+
+wanted perf && check "perf: a whole-layer redraw is cheap" check_draw_cost
 
 if wanted ime; then
     if [ "$backend" = weston ]; then

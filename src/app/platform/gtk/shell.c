@@ -210,6 +210,8 @@ struct WindowState {
     guint held_keyval, held_keycode;
     // The device scale of the last canvas surface drawn.
     double draw_scale;
+    // How many canvas draws ran, and how long they took.
+    uint64_t draw_count, draw_microseconds;
 };
 
 static WindowState *retain_window(WindowState *s) {
@@ -329,7 +331,10 @@ static void canvas_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height
     double scale_x = 1, scale_y = 1;
     cairo_surface_get_device_scale(cairo_get_target(cr), &scale_x, &scale_y);
     s->draw_scale = scale_x;
+    gint64 started = g_get_monotonic_time();
     s->host.draw_layer(s->host.ctx, (unsigned)layer_of(GTK_WIDGET(area)), cr, width, height);
+    s->draw_count++;
+    s->draw_microseconds += (uint64_t)(g_get_monotonic_time() - started);
 }
 
 static void base_resized(GtkDrawingArea *area, int width, int height, gpointer data) {
@@ -2163,8 +2168,9 @@ size_t fabrum_gtk_widget_font(void *handle, char *out, size_t cap) {
 }
 
 // Where the content is in the window, in points: out is x, y, width,
-// height, the scale factor, and the device scale of the last canvas drawn.
-bool fabrum_gtk_content_info(WindowState *s, double out[6]) {
+// height, the scale factor, and the device scale of the last canvas drawn,
+// the number of canvas draws and their total time in microseconds.
+bool fabrum_gtk_content_info(WindowState *s, double out[8]) {
     if (!s->window || !s->overlay) return false;
     graphene_rect_t bounds;
     if (!gtk_widget_compute_bounds(s->overlay, GTK_WIDGET(s->window), &bounds)) return false;
@@ -2174,6 +2180,8 @@ bool fabrum_gtk_content_info(WindowState *s, double out[6]) {
     out[3] = bounds.size.height;
     out[4] = gtk_widget_get_scale_factor(s->overlay);
     out[5] = s->draw_scale;
+    out[6] = (double)s->draw_count;
+    out[7] = (double)s->draw_microseconds;
     return true;
 }
 

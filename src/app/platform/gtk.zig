@@ -174,7 +174,7 @@ extern fn fabrum_gtk_prepare_policy(transparent: bool, passthrough: bool) callco
 extern fn fabrum_gtk_hide(window: *anyopaque) callconv(.c) void;
 extern fn fabrum_gtk_widget_info(handle: *anyopaque, out: *[6]f64) callconv(.c) bool;
 extern fn fabrum_gtk_widget_font(handle: *anyopaque, out: [*]u8, cap: usize) callconv(.c) usize;
-extern fn fabrum_gtk_content_info(window: *anyopaque, out: *[6]f64) callconv(.c) bool;
+extern fn fabrum_gtk_content_info(window: *anyopaque, out: *[8]f64) callconv(.c) bool;
 extern fn fabrum_gtk_describe_window(window: *anyopaque, out: [*]u8, cap: usize) callconv(.c) usize;
 extern fn fabrum_gtk_window_create(options: COptions, host: CHost) callconv(.c) *anyopaque;
 extern fn fabrum_gtk_window_release(window: *anyopaque) callconv(.c) void;
@@ -1349,12 +1349,12 @@ pub const automation = struct {
 
     /// Where the window's content is, in points from the window's top left,
     /// and the window's integer scale factor.
-    pub const ContentInfo = struct { x: f64, y: f64, width: f64, height: f64, scale: f64, draw_scale: f64 };
+    pub const ContentInfo = struct { x: f64, y: f64, width: f64, height: f64, scale: f64, draw_scale: f64, draws: u64, draw_microseconds: u64 };
 
     pub fn contentInfo(self: @This()) ?ContentInfo {
-        var out: [6]f64 = undefined;
+        var out: [8]f64 = undefined;
         if (!fabrum_gtk_content_info(self.window, &out)) return null;
-        return .{ .x = out[0], .y = out[1], .width = out[2], .height = out[3], .scale = out[4], .draw_scale = out[5] };
+        return .{ .x = out[0], .y = out[1], .width = out[2], .height = out[3], .scale = out[4], .draw_scale = out[5], .draws = @intFromFloat(out[6]), .draw_microseconds = @intFromFloat(out[7]) };
     }
 
     pub fn describeWindow(self: @This(), buffer: []u8) []const u8 {
@@ -1369,6 +1369,40 @@ pub const automation = struct {
         return buffer[0..fabrum_gtk_describe_hit(self.window, x, y, buffer.ptr, buffer.len)];
     }
 };
+
+test "GDK key symbols give fabrum keys" {
+    const Key = app.KeyEvent.Key;
+    try std.testing.expect(keyOf(0xff08, 0).eql(Key.backspace));
+    try std.testing.expect(keyOf(0xff09, 0).eql(Key.tab));
+    try std.testing.expect(keyOf(0xfe20, 0).eql(Key.tab)); // ISO_Left_Tab
+    try std.testing.expect(keyOf(0xff0d, 0).eql(Key.enter));
+    try std.testing.expect(keyOf(0xff8d, 0).eql(Key.enter)); // KP_Enter
+    try std.testing.expect(keyOf(0x20, 0x20).eql(Key.space));
+    try std.testing.expect(keyOf(0xff51, 0).eql(Key.left));
+    try std.testing.expect(keyOf(0xff56, 0).eql(Key.page_down));
+    try std.testing.expect(keyOf(0xffe1, 0).eql(Key.shift));
+    try std.testing.expect(keyOf(0xffe3, 0).eql(Key.control));
+    try std.testing.expect(keyOf(0xffbe, 0).eql(.{ .f = 1 }));
+    try std.testing.expect(keyOf(0xffc9, 0).eql(.{ .f = 12 }));
+    // letters mean the character they type unshifted, lowercase
+    try std.testing.expect(keyOf('A', 'a').eql(.{ .char = 'a' }));
+    try std.testing.expect(keyOf(0x440, 0x440).eql(.{ .char = 0x440 }));
+    try std.testing.expect(keyOf(0xff00, 0).eql(Key.unknown));
+}
+
+test "key codes give the place of letters and digits" {
+    const P = app.KeyEvent.Physical;
+    // the evdev code plus 8: KEY_Q is 16, KEY_A is 30, KEY_Z is 44
+    try std.testing.expectEqual(P.key_q, physicalOf(24));
+    try std.testing.expectEqual(P.key_a, physicalOf(38));
+    try std.testing.expectEqual(P.key_z, physicalOf(52));
+    try std.testing.expectEqual(P.key_m, physicalOf(58));
+    try std.testing.expectEqual(P.digit_1, physicalOf(10));
+    try std.testing.expectEqual(P.digit_9, physicalOf(18));
+    try std.testing.expectEqual(P.digit_0, physicalOf(19));
+    try std.testing.expectEqual(P.space, physicalOf(65));
+    try std.testing.expectEqual(P.unknown, physicalOf(3));
+}
 
 test "apps draw their canvas with Cairo unless given another renderer" {
     const Root = struct {

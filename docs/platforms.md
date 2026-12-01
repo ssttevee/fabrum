@@ -489,6 +489,11 @@ resolve.
   font family, so drawn text measures like the labels beside it.
 - **Controls:** the common set. Menu items go in a menu bar; alerts are
   `GtkAlertDialog`s.
+- **Drawn text input:** when the canvas has focus and a drawn text input is
+  focused, keys go to a `GtkIMContext` first. It gives the commit and the
+  pre-edit (`TextInput.commit` and `.preedit`) and gets the caret place, so
+  candidate windows open beside the caret. Keys that it does not take go to
+  `Runtime.key` as `KeyEvent`s, with the text that the key types.
 - **Services:** `message`, `confirm`, `menu` (`GtkPopoverMenu`), `openFile`
   and `openDirectory` (`GtkFileDialog`), the clipboard (`GdkClipboard`;
   reading is asynchronous), `quit` and `close` (subject to the application's last-window policy); no `editText` either. `shouldClose` from `close-request`.
@@ -496,7 +501,10 @@ resolve.
   `quit`, `snapshot`, `click`, `typeText`, `fieldText`, `newline`, `slide`,
   `select`, `step`, `scrollTo`, `tab`, `answerAlert`, `answerPopup`,
   `answerFileChooser`, `chooseMenu`, `resize`, `describeFocus`,
-  `describeHit`).
+  `describeHit`), and some read-backs for the Linux checks: `widgetInfo`
+  (the place of a native widget and whether a label ends with an ellipsis),
+  `widgetFont`, `contentInfo` (the content's place, the scale, the canvas
+  draw count and time) and `composing`.
 
 For targeted automation, borrow `application.window(Root, id)` and call
 its `automation()` method. Operations such as resize, snapshot and dialog
@@ -507,6 +515,98 @@ handle. Keep these borrowed values within the window's lifetime.
 windows and testing input isolation, close/quit guards, pending dialog
 replies and task cancellation. Use `-Dplatform=gtk` for GTK; the usual
 `zig build test` needs no visible windows.
+
+### GTK 4 on Linux: what is checked
+
+`tools/linux/validate.sh` runs the GTK platform in the Linux container (see
+[development.md](development.md)) and prints one table. It builds
+`test/gtk_linux_fixture.zig`: one window with native controls and a drawn text
+editor. The fixture prints its state, and the place of each control, as
+`STATE` lines. The script sends real input from outside the process and waits
+for the state to change. Each check runs at scale 1 and at scale 2.
+
+The container has GTK 4.14.5, Xvfb, Weston 13, sway 1.9 (the headless
+wlroots back end), ibus 1.5.29 and `pyatspi`.
+
+| Check | X11 (Xvfb) | Wayland (sway) | Wayland (Weston) |
+|---|---|---|---|
+| A long label ends with an ellipsis in its frame | pass | pass | pass |
+| A wrapping label stays in a short frame | pass | pass | pass |
+| Label font equals button font | pass | pass | pass |
+| Window scale equals `GDK_SCALE` or the output scale | pass | pass | pass |
+| Snapshot has the size of the window at that scale | pass | pass | pass |
+| Native and drawn borders line up and are equally thin (screen capture) | pass | not run | not run |
+| AT-SPI tree has the roles and names of the controls | pass | pass | pass |
+| Click a button | pass | pass | no input device |
+| Type in a native text field | pass | pass | no input device |
+| Tab moves focus between native and drawn controls | pass | pass | no input device |
+| Type in the drawn editor, Backspace | pass | pass | no input device |
+| Wheel scrolls a native scroll view | pass | pass | no input device |
+| Drag a slider | pass | pass | no input device |
+| IME pre-edit and commit in a native text field (ibus) | pass | pass | no input device |
+| IME pre-edit, commit and cancel in the drawn editor (ibus) | pass | pass | no input device |
+| A whole-layer redraw costs little | pass | pass | pass |
+
+How each part works:
+
+- **X11 input** comes from `xdotool` through the XTEST extension. It has no
+  window manager, so the window is at the origin of the screen.
+- **Wayland input in sway** comes from `wtype` (the keyboard) and from
+  `tools/linux/validate/vptr.c`, a small client for the wlroots virtual
+  pointer protocol. Headless sway has no input device, so the seat has no
+  pointer until `vptr` makes one. `wtype` makes a new virtual keyboard for
+  each call, and the seat sends the window a leave and an enter each time. So
+  one call types a whole IME sequence, with pauses between the keys.
+- **Wayland input in Weston** is not possible. Headless Weston 13 shows no
+  `wl_seat`, no virtual pointer and no virtual keyboard
+  (`.tools/validate/weston-x*/weston-protocols.txt`). The Weston runs check
+  layout, scale and AT-SPI only, and the script reports the input checks as
+  `SKIP`.
+- **IME** uses `ibus-daemon` and a test engine in
+  `tools/linux/validate/ibus_engine.py`. Letters make a pre-edit, Space
+  commits `日本`, and Escape cancels. No installed IME is needed. The engine
+  commits from the main loop after it returns from the key event: a commit
+  from inside the key handler gave an `IBUS-WARNING` and no commit with ibus
+  1.5.29. A real engine (Anthy, Pinyin) is not tested.
+- **Scale** is `GDK_SCALE=2` on X11 and an output scale of 2 on Wayland. The
+  check reads a screen capture on X11: the left border of the native entry and
+  the left border of the drawn editor start in the same pixel column, and are
+  1 pixel wide at scale 1 and 2 pixels wide at scale 2. Drawn content is
+  sharp. A `GtkSnapshot` of the window is not a proof: it draws the canvas at
+  scale 1 and scales it. Snapshots are in `.tools/validate/<backend>-x<scale>/snapshot.png`.
+- **AT-SPI** runs `tools/linux/validate/atspi_dump.py` against the window.
+  Buttons have the role `push button` and their label as name. Labels have
+  their text as name. The text field, the slider and the scroll view have
+  the roles `text`, `slider` and `scroll pane`. The text field and the slider
+  have **no accessible name**, because the native specs have no label option.
+  The tree is in `atspi.txt`. Drawn content has no AT-SPI nodes (FW-016).
+- **Redraw:** `fabrum_gtk_damage_layer` redraws the whole layer. A draw of the
+  400 by 420 fixture costs about 0.2 ms with the Cairo renderer in software.
+  The check fails over 40 ms. Partial damage is not needed yet.
+
+Gaps that the checks found, and that are fixed:
+
+- **A press on empty space reached no drawn content.** GTK 4.14 picks the
+  `GtkFixed` of the host where no widget is. The host looked for a canvas
+  inside it and found none. Now that place is the base canvas.
+- **Tab skipped native text fields.** `GtkEntry` and `GtkSpinButton` hand
+  focus to the `GtkText` inside them and are not focusable themselves. The
+  focus order now uses that inner widget.
+- **A drawn text input got no keys and no IME.** The shell sent only Tab,
+  Space and Return. It now sends all keys and the input method's text (see
+  "Drawn text input" above). Space and Return click the focused drawn element
+  on release, as the runtime documents.
+- **A wrapping label in a frame shorter than its text overflowed the frame.**
+  `GtkFixed` gives a child at least its minimum height. The label now has a
+  line limit that fits its frame, with an ellipsis. The shell lifts the limit
+  while it measures. A one-line label already ended with an ellipsis on Linux.
+- **The label font** equals the button font on Linux (the same Pango font
+  description). The smaller font seen on macOS is not reproduced.
+
+Not covered: a real IME with candidate windows, a real Linux desktop
+(a window manager, a compositor with text-input-v3), a mouse hover, keyboard
+navigation inside `GtkDropDown` and `GtkSpinButton`, X11 with a real window
+manager (focus and decorations), and Wayland in Mutter or KWin.
 
 ## `none`: the app's own host
 
