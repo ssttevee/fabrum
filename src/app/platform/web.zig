@@ -110,6 +110,10 @@ const imports = struct {
     /// Writes the theme as ten `u32`: seven colors, two `f32` (font size,
     /// control height) and a flags word (1 dark, 2 full keyboard access).
     extern "fabrum" fn native_theme(out: *[10]u32) void;
+
+    /// Gives the page's accessibility mirror the changes of the tree: a
+    /// batch record (`web/wire.zig`, `Writer.accessibility`).
+    extern "fabrum" fn a11y_update(ptr: [*]const u8, len: u32) void;
 };
 
 // the std.Io of the page: a clock, random bytes, and nothing else
@@ -375,6 +379,9 @@ pub const Flags = struct {
     /// The page makes DOM controls for `app.widgets`. Without it, they are
     /// drawn.
     pub const native_controls: u32 = 16;
+    /// The page has an accessibility mirror (`web/a11y.js`), which takes
+    /// the accessibility tree of drawn content.
+    pub const accessibility: u32 = 32;
 };
 
 /// The look of drawn widgets on the web, for the user's color scheme.
@@ -447,6 +454,11 @@ pub fn App(comptime RootComponent: type) type {
         /// Which regions of each canvas layer changed (DOM controls only:
         /// without them there is one layer and the runtime's damage).
         canvas_damage: native.CanvasDamage = .{},
+        /// The accessibility batches for the page.
+        a11y_out: wire.Writer,
+        /// Whether the next batch has the whole tree, for a mirror that
+        /// starts late or lost its state.
+        a11y_resync: bool = false,
 
         const Self = @This();
         pub const Root = RootComponent;
@@ -463,7 +475,9 @@ pub fn App(comptime RootComponent: type) type {
                 .viewport = viewport,
                 .controls = .init(gpa),
                 .native_controls = controls,
+                .a11y_out = .init(gpa),
             };
+            errdefer self.a11y_out.deinit();
             errdefer self.renderer.deinit();
             errdefer self.controls.deinit();
             // with controls, the page sets the background from its own theme
@@ -483,6 +497,7 @@ pub fn App(comptime RootComponent: type) type {
                 // the watchdog logs, and a slow first frame is not a bug
                 .watchdog_ms = null,
             });
+            self.runtime.setAccessibility(flags & Flags.accessibility != 0);
         }
 
         pub fn deinit(self: *Self) void {
@@ -490,6 +505,7 @@ pub fn App(comptime RootComponent: type) type {
             self.canvas_damage.deinit(self.gpa);
             self.controls.deinit();
             self.renderer.deinit();
+            self.a11y_out.deinit();
             self.* = undefined;
         }
 
@@ -523,6 +539,7 @@ pub fn App(comptime RootComponent: type) type {
                 std.log.err("fabrum: frame failed: {t}", .{err});
                 return false;
             };
+            self.sendAccessibility();
             if (self.native_controls) {
                 const drew = self.drawScene();
                 self.updateCursor();
@@ -541,6 +558,44 @@ pub fn App(comptime RootComponent: type) type {
             }
             self.updateCursor();
             return drew;
+        }
+
+        /// Gives the page's mirror what the frame changed in the
+        /// accessibility tree, or the whole tree when it asked for one.
+        fn sendAccessibility(self: *Self) void {
+            if (!self.runtime.accessibilityEnabled()) return;
+            const tree = self.runtime.accessibilityTree();
+            var diff = self.runtime.accessibilityDiff();
+            var all: std.ArrayList(u32) = .empty;
+            defer all.deinit(self.gpa);
+            if (self.a11y_resync) {
+                self.a11y_resync = false;
+                all.ensureTotalCapacity(self.gpa, tree.nodes.len) catch return;
+                for (0..tree.nodes.len) |i| all.appendAssumeCapacity(@intCast(i));
+                diff = .{ .added = all.items, .focus_changed = true };
+            } else if (diff.isEmpty()) return;
+            self.a11y_out.clear();
+            self.a11y_out.accessibility(tree, diff) catch return std.log.err("fabrum: out of memory sending the accessibility tree", .{});
+            imports.a11y_update(self.a11y_out.bytes.items.ptr, @intCast(self.a11y_out.bytes.items.len));
+        }
+
+        /// Does what the page's mirror was asked to do by assistive
+        /// technology. Returns whether the node did it.
+        pub fn accessibilityAction(self: *Self, id: u64, action: u32, argument: f64) bool {
+            const kind = std.enums.fromInt(app.a11y.ActionKind, action) orelse return false;
+            self.runtime.accessibilityAction(id, kind, if (kind == .set_value) argument else null) catch return false;
+            return true;
+        }
+
+        /// Asks for the whole tree in the next batch, in the next frame.
+        pub fn resyncAccessibility(self: *Self) void {
+            self.a11y_resync = true;
+            self.invalidate();
+        }
+
+        /// Takes drawn focus away, as when Tab leaves the app.
+        pub fn blurFocus(self: *Self) void {
+            self.runtime.core.requestBlur();
         }
 
         fn draw(self: *Self, commands: []const fabrum.layout.RenderCommand, damage: ?[]const Rect) bool {
@@ -803,6 +858,22 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
             return if (started and instance.focusWraps(forward != 0)) 1 else 0;
         }
 
+        /// Asks for `action` (the index in `a11y.ActionKind`) on the node
+        /// `id_lo | id_hi << 32`. `argument` is the number of a set value.
+        fn a11yAction(id_lo: u32, id_hi: u32, action: u32, argument: f64) callconv(.c) u32 {
+            if (!started) return 0;
+            const id = @as(u64, id_lo) | @as(u64, id_hi) << 32;
+            return if (instance.accessibilityAction(id, action, argument)) 1 else 0;
+        }
+
+        fn a11yResync() callconv(.c) void {
+            if (started) instance.resyncAccessibility();
+        }
+
+        fn blur() callconv(.c) void {
+            if (started) instance.blurFocus();
+        }
+
         fn layerHits(layer: u32, x: f32, y: f32) callconv(.c) u32 {
             return if (started and instance.layerHits(layer, vec(x, y))) 1 else 0;
         }
@@ -837,6 +908,9 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
         @export(&exports.nativeEvent, .{ .name = "fabrum_native_event" });
         @export(&exports.focusWraps, .{ .name = "fabrum_focus_wraps" });
         @export(&exports.layerHits, .{ .name = "fabrum_layer_hits" });
+        @export(&exports.a11yAction, .{ .name = "fabrum_a11y_action" });
+        @export(&exports.a11yResync, .{ .name = "fabrum_a11y_resync" });
+        @export(&exports.blur, .{ .name = "fabrum_blur" });
         @export(&exports.scratchPtr, .{ .name = "fabrum_scratch" });
         @export(&exports.alloc, .{ .name = "fabrum_alloc" });
         @export(&exports.free, .{ .name = "fabrum_free" });

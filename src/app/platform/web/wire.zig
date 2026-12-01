@@ -23,10 +23,24 @@
 //! its container (0 for the host), the number of slots, and for each slot a
 //! kind (0 canvas, 1 native) and a value (the layer index or the handle).
 //! Then the number of layers, and for each its offset as two f32.
+//!
+//! Accessibility batch (`a11y`): the version (1); the focused node's ID
+//! (two words, low then high); the number of removed nodes and their IDs; the
+//! number of nodes that are added or changed and, for each in document
+//! order, a node record. A 64-bit ID is two words, low then high. A node:
+//! the ID, the parent's ID (0 for the top level), the ID of the previous
+//! sibling (0 for the first); the role (the index in `a11y.Role`); flags (a
+//! bit set, see `NodeFlag`); the actions (a bit for each `a11y.ActionKind`);
+//! the frame as four f32 (x, y, width, height, in CSS pixels from the host's
+//! top left); the heading level; the row index and the row count; the
+//! native ID (two words); the link ID; the label (a string); and the value:
+//! a kind (0 none, 1 text, 2 number), then a string, or four f64 (now, min,
+//! max, step). `web/a11y.js` reads the same layout.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 const native = @import("../../native.zig");
+const a11y = @import("../../a11y.zig");
 const Spec = native.Spec;
 const Value = native.Value;
 
@@ -163,6 +177,86 @@ pub const Writer = struct {
         }
     }
 
+    fn id64(self: *Writer, id: u64) Allocator.Error!void {
+        try self.u32_(@truncate(id));
+        try self.u32_(@truncate(id >> 32));
+    }
+
+    /// The nodes of a tree that a diff added or changed, and the nodes it
+    /// removed, for the page's mirror.
+    pub fn accessibility(self: *Writer, tree: a11y.Tree, diff: a11y.Diff) Allocator.Error!void {
+        try self.u32_(1);
+        try self.id64(tree.focused);
+        try self.u32_(@intCast(diff.removed.len));
+        for (diff.removed) |id| try self.id64(id);
+        try self.u32_(@intCast(diff.added.len + diff.changed.len));
+        // both lists are in document order: merge them
+        var a: usize = 0;
+        var c: usize = 0;
+        while (a < diff.added.len or c < diff.changed.len) {
+            const take_added = c >= diff.changed.len or (a < diff.added.len and diff.added[a] < diff.changed[c]);
+            const index = if (take_added) diff.added[a] else diff.changed[c];
+            if (take_added) a += 1 else c += 1;
+            try self.node(tree.nodes[index]);
+        }
+    }
+
+    fn node(self: *Writer, n: a11y.Node) Allocator.Error!void {
+        try self.id64(n.id);
+        try self.id64(n.parent);
+        try self.id64(n.prev);
+        try self.u32_(@intFromEnum(n.role));
+        var flags: u32 = 0;
+        const set = struct {
+            fn bit(flags_: *u32, which: NodeFlag, on: bool) void {
+                if (on) flags_.* |= @as(u32, 1) << @intFromEnum(which);
+            }
+        }.bit;
+        set(&flags, .checked_present, n.checked != null);
+        set(&flags, .checked, n.checked orelse false);
+        set(&flags, .selected_present, n.selected != null);
+        set(&flags, .selected, n.selected orelse false);
+        set(&flags, .expanded_present, n.expanded != null);
+        set(&flags, .expanded, n.expanded orelse false);
+        set(&flags, .disabled, n.disabled);
+        set(&flags, .busy, n.busy);
+        set(&flags, .focusable, n.focusable);
+        set(&flags, .focused, n.focused);
+        set(&flags, .native, n.native != null);
+        set(&flags, .index_present, n.index != null);
+        set(&flags, .count_present, n.count != null);
+        set(&flags, .link, n.link != null);
+        try self.u32_(flags);
+        var actions: u32 = 0;
+        var it = n.actions.iterator();
+        while (it.next()) |kind| actions |= @as(u32, 1) << @intFromEnum(kind);
+        try self.u32_(actions);
+        try self.f32_(n.frame.x);
+        try self.f32_(n.frame.y);
+        try self.f32_(n.frame.w);
+        try self.f32_(n.frame.h);
+        try self.u32_(n.level);
+        try self.u32_(@intCast(n.index orelse 0));
+        try self.u32_(@intCast(n.count orelse 0));
+        try self.id64(n.native orelse 0);
+        try self.u32_(n.link orelse 0);
+        try self.str(n.label);
+        switch (n.value) {
+            .none => try self.u32_(0),
+            .text => |t| {
+                try self.u32_(1);
+                try self.str(t);
+            },
+            .number => |v| {
+                try self.u32_(2);
+                try self.f64_(v.now);
+                try self.f64_(v.min);
+                try self.f64_(v.max);
+                try self.f64_(v.stepSize());
+            },
+        }
+    }
+
     fn scope(self: *Writer, handle: u32, slots: []const native.Scene.Slot) Allocator.Error!void {
         try self.u32_(handle);
         try self.u32_(@intCast(slots.len));
@@ -177,6 +271,24 @@ pub const Writer = struct {
             },
         };
     }
+};
+
+/// The bits of a node's flags in an accessibility batch.
+pub const NodeFlag = enum(u5) {
+    checked_present,
+    checked,
+    selected_present,
+    selected,
+    expanded_present,
+    expanded,
+    disabled,
+    busy,
+    focusable,
+    focused,
+    native,
+    index_present,
+    count_present,
+    link,
 };
 
 /// The kinds of `native.Spec`, in the order of the union: the tags of
@@ -234,4 +346,43 @@ test "a scene lists the host's slots, the containers' and the layers" {
     for (&words, 0..) |*word, i| word.* = std.mem.readInt(u32, w.bytes.items[i * 4 ..][0..4], .little);
     // 2 scopes; host: handle 0, 2 slots (canvas 0, native 7); container 7: 1 slot (canvas 1)
     try std.testing.expectEqualSlices(u32, &.{ 2, 0, 2, 0, 0, 1, 7, 7, 1, 0, 1, 2, 0, 0, 0, @bitCast(@as(f32, 4)) }, &words);
+}
+
+test "an accessibility batch has the focus, the removed IDs and the added and changed nodes in order" {
+    var w: Writer = .init(std.testing.allocator);
+    defer w.deinit();
+    const nodes = [_]a11y.Node{
+        .{ .id = 1, .parent = 0, .prev = 0, .role = .list, .count = 5 },
+        .{ .id = 0x1_0000_0002, .parent = 1, .prev = 0, .role = .button, .label = "Go", .frame = .init(1, 2, 3, 4) },
+        .{ .id = 3, .parent = 1, .prev = 0x1_0000_0002, .role = .slider, .value = .{ .number = .{ .now = 2, .min = 0, .max = 10 } } },
+    };
+    const removed = [_]u64{9};
+    try w.accessibility(.{ .nodes = &nodes, .focused = 3 }, .{ .added = &.{ 0, 2 }, .changed = &.{1}, .removed = &removed });
+    const bytes = w.bytes.items;
+    const word = struct {
+        fn at(b: []const u8, i: usize) u32 {
+            return std.mem.readInt(u32, b[i * 4 ..][0..4], .little);
+        }
+    }.at;
+    try std.testing.expectEqual(@as(u32, 1), word(bytes, 0));
+    // focused 3, one removed (9), three nodes
+    try std.testing.expectEqual(@as(u32, 3), word(bytes, 1));
+    try std.testing.expectEqual(@as(u32, 0), word(bytes, 2));
+    try std.testing.expectEqual(@as(u32, 1), word(bytes, 3));
+    try std.testing.expectEqual(@as(u32, 9), word(bytes, 4));
+    try std.testing.expectEqual(@as(u32, 0), word(bytes, 5));
+    try std.testing.expectEqual(@as(u32, 3), word(bytes, 6));
+    // the first node: id 1, parent 0, prev 0, role list
+    try std.testing.expectEqual(@as(u32, 1), word(bytes, 7));
+    try std.testing.expectEqual(@intFromEnum(a11y.Role.list), word(bytes, 13));
+    // flags: count present
+    try std.testing.expectEqual(@as(u32, 1) << @intFromEnum(NodeFlag.count_present), word(bytes, 14));
+}
+
+test "the roles keep their numbers, which the page's script reads" {
+    try std.testing.expectEqual(@as(u32, 0), @intFromEnum(a11y.Role.none));
+    try std.testing.expectEqual(@as(u32, 5), @intFromEnum(a11y.Role.button));
+    try std.testing.expectEqual(@as(u32, 15), @intFromEnum(a11y.Role.list));
+    try std.testing.expectEqual(@as(u32, 21), @intFromEnum(a11y.Role.native));
+    try std.testing.expectEqual(@as(u32, 2), @intFromEnum(a11y.ActionKind.increment));
 }

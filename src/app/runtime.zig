@@ -1495,6 +1495,8 @@ pub const Core = struct {
     fn focusWraps(self: *const Core, direction: FocusDirection) bool {
         if (self.modal != null) return false;
         const chain = self.reconciler.chain.items;
+        // nothing to focus: the keyboard has no place here
+        if (chain.len == 0) return true;
         const focus = self.focus orelse return false;
         const current = self.chainIndex(focus) orelse return false;
         return switch (direction) {

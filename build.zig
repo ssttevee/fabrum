@@ -469,7 +469,7 @@ fn addExamples(b: *std.Build, test_step: *std.Build.Step, mod: *std.Build.Module
 /// What goes into one `fabrum` module: its platform, and the renderers
 /// that come with fabrum.
 /// The web build: `zig build web` installs each web example into
-/// `zig-out/web/<name>/` (`index.html`, `fabrum.js`, `controls.js` and `<name>.wasm`, with
+/// `zig-out/web/<name>/` (`index.html`, `fabrum.js`, `controls.js`, `a11y.js` and `<name>.wasm`, with
 /// relative URLs only, so the folder works under any path prefix), and
 /// `zig build test-web-node` runs the module in Node, with no browser.
 fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.OptimizeMode) void {
@@ -513,6 +513,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
         test_step.dependOn(&exe.step);
         web_step.dependOn(&b.addInstallFileWithDir(b.path("src/app/platform/web/fabrum.js"), dir, "fabrum.js").step);
         web_step.dependOn(&b.addInstallFileWithDir(b.path("src/app/platform/web/controls.js"), dir, "controls.js").step);
+        web_step.dependOn(&b.addInstallFileWithDir(b.path("src/app/platform/web/a11y.js"), dir, "a11y.js").step);
         web_step.dependOn(&b.addInstallFileWithDir(b.path(example.page), dir, "index.html").step);
         if (std.mem.eql(u8, example.name, "counter")) counter_wasm = exe.getEmittedBin();
         if (std.mem.eql(u8, example.name, "form")) form_wasm = exe.getEmittedBin();
@@ -529,6 +530,11 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     controls_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
     controls_node.addFileArg(form_wasm.?);
     node_step.dependOn(&controls_node.step);
+    const a11y_node = b.addSystemCommand(&.{"node"});
+    a11y_node.addFileArg(b.path("test/web/a11y_test.mjs"));
+    a11y_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
+    a11y_node.addFileArg(form_wasm.?);
+    node_step.dependOn(&a11y_node.step);
 }
 
 const Features = struct {
