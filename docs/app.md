@@ -958,8 +958,9 @@ ask. The host reads the focused editor with `Runtime.textClient()` (its
 text, selection, a pre-edit flag and the caret in the viewport, as of the
 last frame), shows its own text input there, and sends what the user does
 with `Runtime.textInput` (`commit`, `preedit`, `replace`, `select`,
-`command`). The web does this on touch devices with a hidden `<textarea>`
-(see "Text entry on touch devices" in [the platforms page](platforms.md)).
+`command`). The web does this in every browser with a hidden `<textarea>`, unless the
+page turns it off (see "Text entry on touch devices" in
+[the platforms page](platforms.md)).
 Keep `systemText` for hosts without an inline path. A long press on a drawn
 field selects the word under the finger.
 
