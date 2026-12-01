@@ -302,6 +302,7 @@ test {
     _ = @import("app/hybrid_test.zig");
     _ = @import("app/host_test.zig");
     _ = @import("app/input_test.zig");
+    _ = @import("app/rich_text_test.zig");
     _ = @import("app/segmentation.zig");
     _ = text_editor;
     _ = Keymap;

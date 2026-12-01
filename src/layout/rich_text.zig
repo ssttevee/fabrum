@@ -69,7 +69,7 @@ pub fn join(allocator: Allocator, pieces: []const Piece) Allocator.Error!struct 
     for (pieces, runs) |piece, *run| {
         @memcpy(joined[pos..][0..piece.text.len], piece.text);
         var style = piece.style;
-        if (style.font_family) |family| style.font_family = try allocator.dupeZ(u8, family);
+        if (style.font_family) |family| style.font_family = try allocator.dupeSentinel(u8, family, 0);
         run.* = .{ .start = pos, .end = pos + piece.text.len, .style = style, .link = piece.link };
         pos += piece.text.len;
     }
