@@ -188,7 +188,10 @@ What a renderer must do:
   a text, a font and the spacing, but not for the color, so that a line that
   is drawn again (a scroll, a repaint of a damaged region) is not shaped
   again. The Cairo, Direct2D and Quartz renderers keep a table of 1,024
-  lines. A line that shares a slot with another one replaces it.
+  lines. A line that shares a slot with another one replaces it. A line of
+  more than 2,048 bytes is not kept. The Cairo and Quartz tables belong to the
+  thread that draws. The Direct2D table belongs to the text backend and goes
+  with it.
 - **Grid.** A grid is a column of `rich_text` commands, one for each row (see
   [layout.md](layout.md#grid)). A renderer that draws rich text draws a grid.
   Draw each fragment at its position: the grid puts every non-ASCII cell in

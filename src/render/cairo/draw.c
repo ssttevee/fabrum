@@ -194,7 +194,11 @@ typedef struct {
     bool italic;
 } LayoutSlot;
 
-static LayoutSlot layout_slots[LAYOUT_SLOTS];
+// One table for each thread, so that two threads that draw never share a
+// layout. A line with more than `LAYOUT_MAX_LEN` bytes is not kept, which
+// bounds what the tables hold for the life of the process.
+#define LAYOUT_MAX_LEN 2048
+static _Thread_local LayoutSlot layout_slots[LAYOUT_SLOTS];
 
 static uint64_t hash_bytes(uint64_t h, const void *data, size_t len) {
     const unsigned char *p = data;
@@ -205,6 +209,7 @@ static uint64_t hash_bytes(uint64_t h, const void *data, size_t len) {
 // The layout for the line, from the table when it is there. The caller
 // does not own it.
 static PangoLayout *cached_layout(const char *text, size_t len, const char *family, size_t family_len, double size, int weight, bool italic, double letter_spacing) {
+    if (len > LAYOUT_MAX_LEN) return NULL;
     if (family_len >= sizeof layout_slots[0].family) family_len = sizeof layout_slots[0].family - 1;
     uint64_t h = 0xcbf29ce484222325ULL;
     h = hash_bytes(h, text, len);

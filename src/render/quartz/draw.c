@@ -228,11 +228,16 @@ typedef struct {
     size_t len;
 } LineSlot;
 
-static LineSlot line_slots[LINE_SLOTS];
+// One table for each thread, so that two threads that draw never share a
+// line. A line with more than `LINE_MAX_LEN` bytes is not kept, which
+// bounds what the tables hold for the life of the process.
+#define LINE_MAX_LEN 2048
+static _Thread_local LineSlot line_slots[LINE_SLOTS];
 
 // The line for `text` in `font`, from the table when it is there. The
 // caller does not own it. Null if the line cannot be made.
 static CTLineRef cached_line(const char *text, size_t len, CTFontRef font) {
+    if (len > LINE_MAX_LEN) return NULL;
     uint64_t h = 0xcbf29ce484222325ULL ^ (uint64_t)CFHash(font);
     for (size_t i = 0; i < len; i++) h = (h ^ (unsigned char)text[i]) * 0x100000001b3ULL;
     LineSlot *slot = &line_slots[h % LINE_SLOTS];
@@ -274,6 +279,12 @@ void quartz_renderer_draw_text(
     uint8_t a
 ) {
     CTLineRef line = cached_line(text, text_len, font);
+    bool owned = false;
+    if (!line) {
+        // too long to keep, or no room: draw it and let it go
+        line = quartz_renderer_text_line(text, text_len, font);
+        owned = true;
+    }
     if (!line) return;
     double height, baseline;
     quartz_renderer_line_metrics(line, font, &height, &baseline);
@@ -285,6 +296,7 @@ void quartz_renderer_draw_text(
     CGContextSetTextPosition(context, x, y + baseline);
     CTLineDraw(line, context);
     CGContextRestoreGState(context);
+    if (owned) CFRelease(line);
 }
 
 void quartz_renderer_draw_path(
