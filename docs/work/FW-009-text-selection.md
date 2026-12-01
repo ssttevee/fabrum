@@ -98,8 +98,8 @@ Select drawn text and rich text across blocks and list rows, and copy it.
     interactive container, and selects only when it is the text unit. A test
     covers it.
   - Rejected findings: none.
-- `zig build test` passes on `none` and on AppKit (default). `zig build test
-  -Dplatform=gtk` passes (Homebrew GTK on this Mac).
+- `zig build test` passes on `none` (347 tests), on AppKit (the default) and
+  with `-Dplatform=gtk` (357 tests; Homebrew GTK on this Mac).
 - Manual check on AppKit: `zig build examples` and
   `FABRUM_LONG_LIST_SNAPSHOT=<png> ./zig-out/bin/long-list`. The app ran, the
   stream ran for 80 ticks, select all ran, and the snapshot shows the text of
