@@ -30,6 +30,7 @@ Give drawn text editors an input method in desktop browsers too, and make the we
 - 2026-12-01: New `test/web/desktop_text_test.mjs` (`zig build test-web-desktop`, part of `test-web`): composition by `Input.imeSetComposition` in Chromium and by events in the other engines. Copy and paste run only in Chromium: the page clipboard needs a permission in the other two.
 - 2026-12-01: Fetch, Form, Services, Long list and Transcript pad by `ui.safeArea()`. Counter and Grid export a shared component and are not changed.
 - 2026-12-01: Docs updated (`platforms.md`, `app.md`, `development.md`).
+- 2026-12-01: Review by a Codex child. One finding: an Alt+letter shortcut never reached the module while the mirror had focus. Fixed in part: `mirrorOwnsKey` now gives Alt plus a letter or digit to the module when the key value stays the plain letter (Windows, Linux). Option on a Mac makes another character, so the mirror keeps it as text. A full fix needs the shortcut list of the module in JS.
 - 2026-12-01: Tests: `zig build test`, `zig build test-web-node`, `zig build test-web` pass in Chromium, Firefox and WebKit.
 
 ## Follow-ups

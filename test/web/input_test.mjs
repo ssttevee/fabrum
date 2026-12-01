@@ -54,6 +54,10 @@ test("the mirror owns typed characters, Backspace and composition keys, not navi
   assert.equal(key("Backspace", { altKey: true }), false);
   assert.equal(key("a", { metaKey: true }), false);
   assert.equal(key("z", { ctrlKey: true }), false);
+  // Alt+S is a shortcut when the key stays `s`; Option+S on a Mac types `ß`
+  assert.equal(key("s", { altKey: true, code: "KeyS" }), false);
+  assert.equal(key("ß", { altKey: true, code: "KeyS" }), true);
+  assert.equal(key("s", { code: "KeyS" }), true);
   assert.equal(key("Enter"), false);
   assert.equal(key("ArrowLeft"), false);
   assert.equal(key("Tab"), false);

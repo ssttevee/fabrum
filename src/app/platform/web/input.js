@@ -70,6 +70,9 @@ export function mirrorOwnsKey(event) {
   const key = event.key;
   if (key === "Unidentified" || key === "Process" || key === "Dead") return true;
   if (event.altKey && (key === "Backspace" || key === "Delete")) return false;
+  // Alt that leaves the letter as it is (Windows, Linux) is a shortcut; Option on a Mac makes
+  // another character (`ß` for S), and that is text
+  if (event.altKey && event.code && (event.code === `Key${key.toUpperCase()}` || event.code === `Digit${key}`)) return false;
   if (key === "Backspace" || key === "Delete") return true;
   return [...key].length === 1;
 }
