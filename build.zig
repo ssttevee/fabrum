@@ -342,6 +342,7 @@ pub fn build(b: *std.Build) void {
     guide_docs.addOption([]const u8, "services", @embedFile("docs/guides/services.md"));
     guide_docs.addOption([]const u8, "testing", @embedFile("docs/guides/testing.md"));
     guide_docs.addOption([]const u8, "timers_and_animation", @embedFile("docs/guides/timers-and-animation.md"));
+    guide_docs.addOption([]const u8, "virtual_lists", @embedFile("docs/guides/virtual-lists.md"));
     guide_docs.addOption([]const u8, "widgets_and_input", @embedFile("docs/guides/widgets-and-input.md"));
     guide_docs.addOption([]const u8, "writing_a_platform", @embedFile("docs/guides/writing-a-platform.md"));
     guide_docs.addOption([]const u8, "writing_a_renderer", @embedFile("docs/guides/writing-a-renderer.md"));

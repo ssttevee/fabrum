@@ -1098,6 +1098,12 @@ rt.scrollInfo(id)
   and swept with it, applied as the clip's `child_offset` so hit-testing stays in viewport
   coordinates. Scroll containers clip both axes (content overflowing the axis that doesn't
   scroll is hidden rather than holding the container open).
+- A virtual list (`app.widgets.list`, `src/app/list.zig`) is a scroll view whose
+  rows outside the view are two spacers. The runtime keeps its anchor, measures the
+  rows after the layout and shifts the laid-out units (`Context.shiftChildren`) when
+  the anchor row moved. For a native scroll view it sets the reconciler's offset and
+  calls the optional backend `scrollTo` after `setContentSize` (the platform reports the
+  same offset back, which the list knows as its own). See `docs/app.md`, "Long lists".
 - The wheel goes to the innermost scroll container under the pointer; what it can't absorb
   goes on to its scrolling ancestors (Gio's `clampSplit`). A trackpad gesture
   (`scroll_phase`) stays latched to the container it began in. Offsets clamp to the

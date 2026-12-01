@@ -1135,6 +1135,80 @@ test "guide declared alerts disappear after answering in both widget modes" {
 }
 // end-guide-snippet
 
+// docs/guides/virtual-lists.md, "Declare the list"
+const ChatList = struct {
+    pub const State = struct {
+        messages: std.ArrayList([]const u8) = .empty,
+
+        pub fn deinit(self: *State, gpa: std.mem.Allocator) void {
+            for (self.messages.items) |text| gpa.free(text);
+            self.messages.deinit(gpa);
+        }
+    };
+    pub const Msg = union(enum) { received: []const u8, to_top };
+    pub const Props = struct {};
+
+    pub fn update(state: *State, msg: Msg, ctx: *app.Update(ChatList)) !void {
+        switch (msg) {
+            .received => |text| try state.messages.append(ctx.gpa, try ctx.gpa.dupe(u8, text)),
+            .to_top => ctx.scrollToIndex("transcript", 0, .start),
+        }
+    }
+
+    fn rowKey(state: *const State, index: usize) usize {
+        // the position in a list that only grows at its end
+        _ = state;
+        return index;
+    }
+
+    fn row(state: *const State, ui: *app.Ui, index: usize) !void {
+        try ui.open(null, .{ .layout = .{ .sizing = .{ .width = .grow(.{}), .height = .fit(.{}) }, .padding = .all(8) } });
+        defer ui.close();
+        try ui.text(state.messages.items[index], .{});
+    }
+
+    pub fn view(ui: *app.Ui, state: *const State, _: Props) !void {
+        try ui.open(null, .{ .layout = .{ .sizing = .grow(.{}), .axis = .y } });
+        defer ui.close();
+        try widgets.button(ui, "top", .{ .label = "To the first message", .on_click = ui.messages(ChatList).bind(.to_top) });
+        try widgets.list(ui, "transcript", .{
+            .count = state.messages.items.len,
+            .context = state,
+            .key = rowKey,
+            .row = row,
+            .estimate = 40,
+            .stick_to_bottom = true,
+        });
+    }
+};
+// end-guide-snippet
+
+// docs/guides/virtual-lists.md, "Test it"
+test "the transcript stays at the end until the user scrolls up" {
+    var h: app.testing.Harness(.{}, ChatList) = try .init(.{}, .{ .widgets = .drawn, .viewport = .init(300, 200) });
+    defer h.deinit();
+    try h.frame();
+    const received = h.root().handler(ChatList, .received);
+    for (0..500) |i| {
+        try h.post(received, if (i % 3 == 0) "A short message." else "A longer message that is likely to wrap over more than one line.");
+    }
+    try h.frame();
+    const info = h.runtime.listInfo(h.root().element("transcript")).?;
+    try std.testing.expectEqual(500, info.count);
+    try std.testing.expectEqual(500, info.last_visible);
+    try h.expectText("A short message.");
+    // far fewer rows than messages are in the layout
+    try std.testing.expect(info.last - info.first < 40);
+
+    _ = try h.scrollAt(.init(100, 100), .init(0, -300));
+    const away = h.runtime.listInfo(h.root().element("transcript")).?;
+    try std.testing.expect(!away.stuck);
+    try h.post(received, "A new message arrives.");
+    try h.frame();
+    try std.testing.expectEqual(away.offset, h.runtime.listInfo(h.root().element("transcript")).?.offset);
+}
+// end-guide-snippet
+
 const guide_docs = @import("guide_docs");
 const Guide = struct { path: []const u8, text: []const u8 };
 const guides = [_]Guide{
@@ -1148,6 +1222,7 @@ const guides = [_]Guide{
     .{ .path = "docs/guides/services.md", .text = guide_docs.services },
     .{ .path = "docs/guides/concurrency.md", .text = guide_docs.concurrency },
     .{ .path = "docs/guides/timers-and-animation.md", .text = guide_docs.timers_and_animation },
+    .{ .path = "docs/guides/virtual-lists.md", .text = guide_docs.virtual_lists },
     .{ .path = "docs/guides/testing.md", .text = guide_docs.testing },
     .{ .path = "docs/guides/custom-content.md", .text = guide_docs.custom_content },
     .{ .path = "docs/guides/hosting.md", .text = guide_docs.hosting },
