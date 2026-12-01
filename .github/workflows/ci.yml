@@ -130,6 +130,7 @@ jobs:
       - name: GTK input checks (Xvfb)
         env:
           FABRUM_FIXTURE: ${{ github.workspace }}/zig-out/bin/gtk-validate-fixture
+          FABRUM_A11Y_FIXTURE: ${{ github.workspace }}/zig-out/bin/gtk-a11y-fixture
           GSK_RENDERER: cairo
           LIBGL_ALWAYS_SOFTWARE: "1"
           XDG_RUNTIME_DIR: /tmp/xdg-runtime
@@ -301,7 +302,8 @@ jobs:
           zig build test-win32-palette test-win32-fonts check-win32-policies --summary all
           zig build build-win32-overlays build-win32-text build-win32-rendering \
             build-win32-capture build-win32-scrolling build-win32-services \
-            build-win32-metrics build-win32-theme build-win32-controls build-win32-widgets --summary all
+            build-win32-metrics build-win32-theme build-win32-controls build-win32-widgets \
+            build-win32-a11y --summary all
 
       - name: Single-window test
         if: ${{ !cancelled() }}
@@ -411,3 +413,10 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: zig build test-win32-services --summary all
+
+      # New, and not run on Windows by its author yet: it stays here until it
+      # passes on many runs.
+      - name: UI Automation tests of drawn content
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: zig build test-win32-a11y --summary all

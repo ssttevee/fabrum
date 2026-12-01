@@ -136,7 +136,7 @@ SHA-256. The jobs cache the compiler, and the Zig build cache.
 | `web` | `ubuntu-24.04` | `zig build web`, `test-web-node`, and `test-web` in Chromium, Firefox and WebKit (Playwright, with its system libraries) |
 | `macos` | `macos-latest` | `zig build`, `zig build test` |
 | `windows` | `windows-latest` | `zig build`, `zig build test`, the Win32 checks without a desktop, compile of all `build-win32-*` tests, and the desktop tests that are listed below |
-| `windows-desktop` | `windows-latest` | `test-windows` (all native window tests) and `test-win32-services` |
+| `windows-desktop` | `windows-latest` | `test-windows` (all native window tests), `test-win32-services` and `test-win32-a11y` |
 
 The `linux-input` and `windows-desktop` jobs have `continue-on-error`, so a failure does not fail
 the run. Hosted Windows runners have a desktop session, but focus and timing

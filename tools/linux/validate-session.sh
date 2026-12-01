@@ -334,6 +334,60 @@ check_atspi() {
     echo "tree in atspi.txt"
 }
 
+# ---- drawn content in AT-SPI -------------------------------------------------------
+# A second program (`test/gtk_a11y_fixture.zig`) has drawn widgets. The first
+# query of the AT-SPI client turns its tree on, and `atspi_drawn.py` reads it
+# again until it has the nodes. The `STATE` lines of the program say what a
+# node's action did.
+
+a11y_fixture=${FABRUM_A11Y_FIXTURE:-$root/.tools/linux-cache/out/bin/gtk-a11y-fixture}
+a11y_title=fabrum-gtk-a11y
+alog=$out/a11y-fixture.log
+atspi() { python3 -I "$here/validate/atspi_drawn.py" "$a11y_title" "$out/atspi-drawn.txt" "$@"; }
+a_state() { grep '^STATE' "$alog" | tail -1; }
+a_field() { a_state | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }
+a_is() { [ "$(a_field "$1")" = "$2" ]; }
+
+start_a11y_fixture() {
+    : >"$alog"
+    "$a11y_fixture" >>"$alog" 2>&1 &
+    a11y_pid=$!
+    pids+=($a11y_pid)
+    wait_for 30 grep -q '^STATE' "$alog" || { echo "the accessibility fixture did not start"; cat "$alog"; return 1; }
+    sleep 0.5
+}
+
+check_drawn_tree() {
+    atspi tree || { cat "$out/atspi-drawn.txt" 2>/dev/null; return 1; }
+    echo "tree in atspi-drawn.txt"
+}
+check_drawn_press() {
+    atspi do "push button:Press" press || return 1
+    wait_for 5 a_is clicks 1 || { echo "clicks=$(a_field clicks)"; return 1; }
+    echo "clicks=1"
+}
+check_drawn_checkbox() {
+    atspi do "check box:I agree" press || return 1
+    wait_for 5 a_is agree 1 || { echo "agree=$(a_field agree)"; return 1; }
+    wait_for 5 atspi state "check box:I agree" checked || { echo "the check box is not checked"; return 1; }
+    echo "agree=1, checked"
+}
+check_drawn_slider() {
+    atspi setvalue "slider:Volume" 0.8 || return 1
+    wait_for 5 a_is volume 0.80 || { echo "volume=$(a_field volume)"; return 1; }
+    echo "volume=0.80"
+}
+check_drawn_focus() {
+    atspi do "push button:Press" focus || return 1
+    wait_for 5 atspi state "push button:Press" focused || { echo "the button is not focused"; return 1; }
+    echo "the button has the focused state"
+}
+check_drawn_link() {
+    atspi do "link:the docs" press || return 1
+    wait_for 5 a_is links 1 || { echo "links=$(a_field links)"; return 1; }
+    echo "links=1"
+}
+
 # `fabrum_gtk_damage_layer` redraws a whole layer. The fixture counts the
 # canvas draws and their time, so a pathological cost shows up here.
 check_draw_cost() {
@@ -410,7 +464,6 @@ wanted scale && {
     else skip "scale: native and drawn controls line up" "screen capture is done on X11 only"; fi
 }
 wanted atspi && check "atspi: roles and names of the controls" check_atspi
-
 if wanted input; then
     if [ "$backend" = weston ]; then
         for name in "click a button" "type in a text field" "Tab moves focus between controls" "type in the drawn editor" "wheel scrolls the scroll view" "drag the slider"; do
@@ -435,6 +488,29 @@ if wanted ime; then
     else
         run_ime
     fi
+fi
+
+# last: its window takes the X focus from the fixture of the other checks
+if wanted drawn; then
+    if start_a11y_fixture; then
+        check "drawn: tree has roles, names, interfaces, text and rows" check_drawn_tree
+        check "drawn: press a button with doAction" check_drawn_press
+        check "drawn: press a check box with doAction" check_drawn_checkbox
+        check "drawn: set a slider through the Value interface" check_drawn_slider
+        check "drawn: press a link of rich text with doAction" check_drawn_link
+        if atspi active >/dev/null 2>&1; then
+            check "drawn: focus a button with its focus action" check_drawn_focus
+        else
+            # GTK reports a focused node only while its window is active
+            atspi do "push button:Press" focus >/dev/null 2>&1 && skip "drawn: focus a button with its focus action" "the window is not active on this compositor; doAction focus worked" ||
+                record FAIL "drawn: focus a button with its focus action" "doAction focus failed"
+        fi
+    else
+        record FAIL "drawn: start" "the accessibility fixture did not start"
+    fi
+    # its window must not take the input of the checks that follow
+    kill "${a11y_pid:-}" 2>/dev/null
+    wait "${a11y_pid:-}" 2>/dev/null
 fi
 
 echo

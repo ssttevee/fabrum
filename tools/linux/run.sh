@@ -71,4 +71,5 @@ docker run --rm -i "${tty[@]}" \
     -e ZIG_GLOBAL_CACHE_DIR=/work/.tools/linux-cache/global \
     -e ZIG_LOCAL_CACHE_DIR=/work/.tools/linux-cache/local \
     -e FABRUM_DISPLAY="$display" \
+    -e FABRUM_VALIDATE_ONLY \
     "$image" /work/tools/linux/entry.sh "$@"

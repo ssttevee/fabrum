@@ -510,6 +510,56 @@ in a consumer build, where `dependency` is its `b.dependency("fabrum", ...)`.
 Compatibility declarations permit
 the host's layered child canvas to compose drawn content with native controls.
 
+### Accessibility
+
+Drawn content is in the UI Automation tree of the window (hybrid-design §23).
+Narrator and Accessibility Insights read it. The code is `win32/a11y.cpp`. It
+is a COM bridge only. The tree and the actions are in Zig.
+
+- The base canvas (layer 0) answers `WM_GETOBJECT` with a fragment root. Its
+  fragments are the drawn nodes. The first query turns the tree on, and the
+  first frame after it makes the nodes. The root returns the window's own
+  provider as its host, so the properties of the window stay.
+- Native child windows are not fragments. UI Automation finds them through the
+  window hierarchy, so they are siblings of the drawn fragments: a client sees
+  the drawn nodes and the native controls in the order of the window hierarchy,
+  not in document order.
+- A node has the control type of its role (button, check box, slider, edit,
+  hyperlink, list, list item, text, and so on), a name, help text, enabled
+  and keyboard focusable. A heading has its level. A row has the position and
+  the size of its set. The help text is "3 of 200" for a row.
+- Patterns: Invoke (a node with `press`), Toggle (check box, switch), Value
+  (a text value, read only), RangeValue (a number: a slider can be set, a
+  progress bar is read only), SelectionItem (radio, tab, selected rows),
+  ExpandCollapse and ScrollItem. A pattern is only there when the node can do
+  it. Disabled nodes refuse their actions.
+- Text has no Text pattern yet. A paragraph is a text element with its whole
+  text as the name, and each link is a hyperlink element. Narrator reads it
+  by the name. A client cannot move by word or line inside it.
+- Events: structure changed (children invalidated) when nodes come, go or
+  move; property changed for the name, enabled, toggle state, selection,
+  expand state and values; and focus changed. They go out only when a client
+  listens (`UiaClientsAreListening`).
+- Focus: the base canvas has keyboard focus while a drawn node is focused. The
+  root answers `GetFocus`. `SetFocus` of a fragment focuses the canvas and
+  calls the `focus` action.
+- Threads: all objects ask for COM threading, so UI Automation calls them on
+  the UI thread, one at a time. Each fragment holds a shared state with a copy
+  of the nodes, not pointers into the frame. A fragment of a node that is gone
+  returns `UIA_E_ELEMENTNOTAVAILABLE`. The mutex is never held across a call
+  into Zig or UI Automation.
+- Bounds are screen pixels: the window point times the DPI scale of the window,
+  moved by the client origin of the window. A hit test finds the last node in
+  document order that holds the point.
+
+`zig build test-win32-a11y` runs `test/native_win32_a11y.zig` (needs a
+desktop). A UI Automation client in `test/win32_a11y_probe.cpp` runs on a
+worker thread and uses `IUIAutomation`: it finds elements by name, reads the
+properties, uses Invoke, Toggle and RangeValue, sets focus, hit tests a point
+and finds a native text field beside the drawn nodes. `build-win32-a11y`
+compiles it on any machine. Nothing here has run on Windows yet (see the work
+item FW-016).
+
 ### Win32 manual checklist
 
 These checks need a Windows machine. No CI runner and no Mac can run them.
@@ -554,6 +604,16 @@ Appearance:
   button of a search field is readable.
 - [ ] Check rich text in a drawn paragraph: italic, bold, a link, a background
   and an underline. Check that the glyphs sit on one baseline.
+
+Accessibility (Narrator and Accessibility Insights): the exact steps are in the
+work item FW-016.
+
+- [ ] Run Narrator on a window with drawn widgets. Check the name, the role and
+  the press of a drawn button.
+- [ ] Open Accessibility Insights for Windows, point at a drawn button and check
+  the control type, the name, the bounds and the Invoke pattern.
+- [ ] Read a rich text paragraph and its link.
+- [ ] Check that Narrator follows the focus when you press Tab.
 
 ### Windows validation and font lifetime
 
@@ -874,7 +934,7 @@ How each part works:
   their text as name. The text field, the slider and the scroll view have
   the roles `text`, `slider` and `scroll pane`. The text field and the slider
   have **no accessible name**, because the native specs have no label option.
-  The tree is in `atspi.txt`. Drawn content has no AT-SPI nodes (FW-016).
+  The tree is in `atspi.txt`. Drawn content has its own checks (see "Accessibility" below).
 - **Redraw:** `fabrum_gtk_damage_layer` redraws the whole layer. A draw of the
   400 by 420 fixture costs about 0.2 ms with the Cairo renderer in software.
   The check fails over 40 ms. Partial damage is not needed yet.
@@ -897,6 +957,82 @@ Gaps that the checks found, and that are fixed:
   while it measures. A one-line label already ended with an ellipsis on Linux.
 - **The label font** equals the button font on Linux (the same Pango font
   description). The smaller font seen on macOS is not reproduced.
+
+### Accessibility
+
+Drawn content is in the AT-SPI tree of the window (hybrid-design §23). Orca
+and other screen readers read it.
+
+**How it works.** GTK 4.14 gives the Action interface of AT-SPI to widgets
+only. So each drawn node is a small widget that draws nothing (`FabrumNode` in
+`gtk/shell.c`). The widget is a child of the node that holds it, or of the
+base canvas. The base canvas is a `FabrumCanvas`: a drawing area that places
+these children at their frames. GTK makes the AT-SPI objects from the widget
+tree. The nodes are `can-target = false`, so they take no input.
+
+- The first query of a client on the canvas turns the tree on
+  (`get_first_accessible_child`). The first frame after it makes the nodes.
+  GTK tells the client when the nodes come, move or go.
+- A node keeps its widget while its ID lives. Each frame with a diff updates
+  the widgets from the tree. A node that changes its role gets a new widget,
+  because GTK does not allow a role to change.
+- Roles: `button` is a push button, `checkbox` a check box, `switch` a
+  switch, `slider` a slider, `progress` a progress bar, `text_input` a text
+  box, `heading` a heading, `text` a label, `link` a link, `list` a list,
+  `list_item` a list item, `image` an image, `tab`, `menu`, `menu_item`,
+  `dialog`, `group` and `popup_button` (a combo box).
+- The label is the accessible label. A number value is `value-now`,
+  `value-min` and `value-max`. States are checked, selected, expanded,
+  disabled and busy. A heading has its level.
+- **Text.** A text, a heading and a text input implement `GtkAccessibleText`
+  (GTK 4.14). A paragraph answers the Text interface with its whole text.
+  A link of rich text is a child node with the role `link`. The text has no
+  ranges for links, no attributes and no character geometry.
+- **Value.** A slider, a spin button and a progress bar implement
+  `GtkAccessibleRange`. A client that sets the Value interface calls the
+  handler of the node (`set_value`).
+- **Actions.** Each node has the GActions `fabrum.press`, `fabrum.focus`,
+  `fabrum.increment`, `fabrum.decrement` and `fabrum.scroll-into-view`. A
+  node enables the ones that its core node has. AT-SPI lists them as actions
+  of the node, and `doAction` runs them through `Runtime.accessibilityAction`.
+- **Focus.** The focused node has real GTK focus. GTK 4.14 has no public call
+  to send a focus change of a custom accessible, so the node must be the GTK
+  focus widget for the focus event to go out. The keys that reach a node go
+  to the base canvas, as the node counts as layer 0. The focus moves only if
+  GTK focus is in drawn content already. A focus action of a client takes the
+  focus from a native widget too. GTK reports a focused node only in an
+  active window.
+- **Lists.** GTK 4.14 does not export the place in a set to AT-SPI. The node
+  has the relations `posinset` and `setsize` for newer GTK, and a
+  description: "3 of 200" for a row, "200 items" for a list. A list in a
+  native scroll view is a node of the canvas beside the scroll view of GTK.
+- **Native widgets** are not spliced into the drawn order. The overlay holds the
+  base canvas first and the native widgets after it, so a screen reader reads
+  the drawn nodes and then the native widgets. A placeholder has no widget.
+  What is inside a native scroll view is a child of the nearest drawn node
+  above it, or of the canvas.
+- **Older GTK.** The code needs GTK 4.10 (custom `GtkAccessible`,
+  `GtkAccessibleRange`, `gtk_at_context_create` is not used). Below 4.14
+  `FABRUM_HAS_ACCESSIBLE_TEXT` is not defined: a text node is a label with its
+  text as the name, without the Text interface. This path is not tested.
+- **Not supported by GTK 4.14:** screen coordinates of the Component
+  interface (GTK returns zero), `grabFocus` (use the `focus` action),
+  `posinset` and `setsize` attributes.
+
+`WindowAutomation` has `accessibilityEnable`, `accessibilityDump` (the node
+widgets, as `gtk role|label|flags|actions`) and `accessibilityPerform` (an
+action by label, through the GAction as `doAction` does).
+
+`tools/linux/validate.sh` checks the drawn nodes with the group `drawn`
+(`FABRUM_VALIDATE_ONLY=drawn`). It builds `test/gtk_a11y_fixture.zig` and
+reads it with `tools/linux/validate/atspi_drawn.py` (`pyatspi`): the roles,
+names and interfaces of a drawn button, a check box, a slider, a rich text
+paragraph with a link and a list; the text of the paragraph; the row
+descriptions; `doAction` on a button, a check box and a link; a number set
+through the Value interface; and a focus action. On X11, sway and Weston.
+On Wayland a window that is not active gives no focused state: the check is
+skipped and the action only has to work. The steps for Orca are in the work
+item FW-016.
 
 Not covered: a real IME with candidate windows, a real Linux desktop
 (a window manager, a compositor with text-input-v3), a mouse hover, keyboard
