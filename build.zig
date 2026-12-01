@@ -489,13 +489,14 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     addSegmentation(b, fabrum, wasm, web_optimize);
 
     const web_step = b.step("web", "Build the web examples into zig-out/web (wasm32-freestanding, with the page script)");
-    const examples = [_]struct { name: []const u8, title: []const u8, source: []const u8, page: []const u8 }{
+    const examples = [_]struct { name: []const u8, title: []const u8, source: []const u8, page: []const u8, data: []const []const u8 = &.{} }{
         .{ .name = "counter", .title = "Counter", .source = "examples/counter_web.zig", .page = "examples/web/counter.html" },
         .{ .name = "form", .title = "Form", .source = "examples/form_web.zig", .page = "examples/web/form.html" },
         .{ .name = "long_list", .title = "Long list", .source = "examples/long_list_web.zig", .page = "examples/web/long_list.html" },
         .{ .name = "transcript", .title = "Transcript", .source = "examples/transcript_web.zig", .page = "examples/web/transcript.html" },
         .{ .name = "services", .title = "Services", .source = "examples/services_web.zig", .page = "examples/web/services.html" },
         .{ .name = "grid", .title = "Grid", .source = "examples/grid_web.zig", .page = "examples/web/grid.html" },
+        .{ .name = "fetch", .title = "Fetch", .source = "examples/fetch_web.zig", .page = "examples/web/fetch.html", .data = &.{"examples/web/fetch/data.json"} },
     };
     // the PWA files are made from templates by a tool that runs on the build machine
     const pack = b.addExecutable(.{
@@ -507,7 +508,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     });
     const web_dir = "src/app/platform/web/";
     // what each example's folder gets as it is, next to its page and module
-    const shared = [_][]const u8{ "fabrum.js", "controls.js", "text.js", "services.js", "pwa/pwa.js", "pwa/icon-192.png", "pwa/icon-512.png" };
+    const shared = [_][]const u8{ "fabrum.js", "controls.js", "text.js", "services.js", "tasks.js", "pwa/pwa.js", "pwa/icon-192.png", "pwa/icon-512.png" };
     // the whole site, as a directory in the build cache: installed into zig-out/web,
     // and served by the browser tests
     const site = b.addWriteFiles();
@@ -516,6 +517,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     var form_wasm: ?std.Build.LazyPath = null;
     var transcript_wasm: ?std.Build.LazyPath = null;
     var grid_wasm: ?std.Build.LazyPath = null;
+    var fetch_wasm: ?std.Build.LazyPath = null;
     for (examples) |example| {
         const exe = b.addExecutable(.{
             .name = example.name,
@@ -547,15 +549,22 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
             run.addFileArg(source);
             _ = site.addCopyFile(source, b.fmt("{s}/{s}", .{ example.name, std.fs.path.basename(file) }));
         }
+        // data files that the page loads: next to the page, and cached by the service worker
+        for (example.data) |file| {
+            const source = b.path(file);
+            run.addFileArg(source);
+            _ = site.addCopyFile(source, b.fmt("{s}/{s}", .{ example.name, std.fs.path.basename(file) }));
+        }
         _ = site.addCopyDirectory(generated, example.name, .{});
         if (std.mem.eql(u8, example.name, "counter")) counter_wasm = exe.getEmittedBin();
         if (std.mem.eql(u8, example.name, "form")) form_wasm = exe.getEmittedBin();
         if (std.mem.eql(u8, example.name, "transcript")) transcript_wasm = exe.getEmittedBin();
         if (std.mem.eql(u8, example.name, "grid")) grid_wasm = exe.getEmittedBin();
+        if (std.mem.eql(u8, example.name, "fetch")) fetch_wasm = exe.getEmittedBin();
     }
     web_step.dependOn(&b.addInstallDirectory(.{ .source_dir = site.getDirectory(), .install_dir = .{ .custom = "web" }, .install_subdir = "" }).step);
 
-    const node_step = b.step("test-web-node", "Run the web modules in Node, without a browser: the counter's frame loop and command buffer, the form's DOM controls on a fake DOM, and the grid's rows (needs node)");
+    const node_step = b.step("test-web-node", "Run the web modules in Node, without a browser: the counter's frame loop and command buffer, the form's DOM controls on a fake DOM, the grid's rows, and async imports (needs node)");
     const node = b.addSystemCommand(&.{"node"});
     node.addFileArg(b.path("test/web/node_test.mjs"));
     node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
@@ -583,6 +592,11 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     grid_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
     grid_node.addFileArg(grid_wasm.?);
     node_step.dependOn(&grid_node.step);
+    const tasks_node = b.addSystemCommand(&.{"node"});
+    tasks_node.addFileArg(b.path("test/web/tasks_test.mjs"));
+    tasks_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
+    tasks_node.addFileArg(fetch_wasm.?);
+    node_step.dependOn(&tasks_node.step);
     const text_node = b.addSystemCommand(&.{"node"});
     text_node.addFileArg(b.path("test/web/text_test.mjs"));
     text_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));

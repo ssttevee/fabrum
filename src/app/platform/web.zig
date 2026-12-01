@@ -36,8 +36,9 @@
 //! ## What is different from other platforms
 //!
 //! - There is one thread. `Runtime.poster()` works from the thread that
-//!   runs frames. Tasks (`Update.spawn`) fail until the web has its own
-//!   task runner.
+//!   runs frames. `Update.run` and `Ui.task` fail with
+//!   `error.ConcurrencyUnavailable`. Async work goes through async imports
+//!   (`Update.runImport`): the page script runs a promise (`interop`).
 //! - The runtime gets its `std.Io` from `io`: a clock from `performance.now()`
 //!   and random bytes from `crypto.getRandomValues`, and nothing else.
 //! - Logs go to `console`.
@@ -59,6 +60,9 @@ const keys = @import("web/keys.zig");
 /// The services of the page (dialogs, menus, clipboard, file chooser) and
 /// the page URL: `location`, `push`, `replace`, `onPopState`.
 pub const services = @import("web/services.zig");
+/// Async imports (`Update.runImport`) and posts from the app's own JS code
+/// (`onPost`): see `interop.zig`.
+pub const interop = @import("web/interop.zig");
 const wire = @import("web/wire.zig");
 
 comptime {
@@ -154,7 +158,7 @@ const io_vtable: std.Io.VTable = blk: {
 /// fails as in `std.Io.failing`: no files, no network, no threads. A mutex
 /// that is not contended works, so the runtime's message queue does, from
 /// the one thread. Concurrent work (`Io.Group.concurrent`) reports
-/// `error.ConcurrencyUnavailable`.
+/// `error.ConcurrencyUnavailable`; use async imports instead.
 pub const io: std.Io = .{ .userdata = null, .vtable = &io_vtable };
 
 fn logToConsole(
@@ -487,6 +491,7 @@ pub fn App(comptime RootComponent: type) type {
                 .text_context = self.renderer.text_context,
                 .platform = .{ .ptr = self, .vtable = &platform_vtable },
                 .services = self.host.services(),
+                .imports = interop.backend(),
                 .capabilities = capabilities(flags),
                 .theme = look,
                 .keymap = if (flags & Flags.apple != 0) .macos else .linux,
@@ -494,9 +499,11 @@ pub fn App(comptime RootComponent: type) type {
                 // the watchdog logs, and a slow first frame is not a bug
                 .watchdog_ms = null,
             });
+            interop.attach(&self.runtime.core);
         }
 
         pub fn deinit(self: *Self) void {
+            interop.detach(&self.runtime.core);
             self.runtime.deinit();
             self.canvas_damage.deinit(self.gpa);
             self.controls.deinit();
@@ -858,6 +865,7 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
         @export(&exports.focusMove, .{ .name = "fabrum_focus_move" });
         @export(&exports.shouldClose, .{ .name = "fabrum_should_close" });
         services.exportServices();
+        interop.exportInterop();
         @export(&exports.nativeEvent, .{ .name = "fabrum_native_event" });
         @export(&exports.focusWraps, .{ .name = "fabrum_focus_wraps" });
         @export(&exports.layerHits, .{ .name = "fabrum_layer_hits" });
@@ -870,5 +878,6 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
 test {
     _ = keys;
     _ = services;
+    _ = interop;
     _ = wire;
 }
