@@ -258,10 +258,20 @@ export class A11yMirror {
     const parent = node.parent === 0n ? null : this.entries.get(node.parent);
     parent?.children.add(node.id);
     const parentEl = parent ? parent.el : this.root;
-    const before = node.prev === 0n ? null : this.entries.get(node.prev);
+    // the sibling before it that has an element: a skipped one (DOM text) has none
+    let before = null;
+    for (let id = node.prev; id !== 0n; ) {
+      const e = this.entries.get(id);
+      if (!e) break;
+      if (!e.skipped) {
+        before = e;
+        break;
+      }
+      id = e.node.prev;
+    }
     // the first slot is after the parent's own text
     const first = parent?.holder ? parent.holder.nextSibling : parentEl.firstChild;
-    const ref = before && !before.skipped ? before.el.nextSibling : first;
+    const ref = before ? before.el.nextSibling : first;
     if (ref !== entry.el) parentEl.insertBefore(entry.el, ref);
     return entry;
   }
@@ -351,7 +361,7 @@ export class A11yMirror {
     }
     if (!entry.holder) {
       const holder = this.doc.createElement("span");
-      holder.setAttribute("data-fabrum-text", "");
+      holder.setAttribute("data-fabrum-a11y-text", "");
       entry.holder = holder;
       entry.el.insertBefore(holder, entry.el.firstChild);
     }
@@ -393,14 +403,24 @@ export class A11yMirror {
   /** Moves DOM focus to the element of the focused node. */
   syncFocus(id) {
     if (id === this.focusedId) return;
-    this.focusedId = id;
-    if (id === 0n) return;
+    if (id === 0n) {
+      this.focusedId = id;
+      return;
+    }
     const entry = this.entries.get(id);
-    if (!entry || entry.skipped) return;
+    if (!entry || entry.skipped) {
+      this.focusedId = id;
+      return;
+    }
     const active = this.doc.activeElement;
-    if (active === entry.el) return;
-    // focus that is elsewhere in the page (a dialog, a menu, a field of the page) stays there
+    if (active === entry.el) {
+      this.focusedId = id;
+      return;
+    }
+    // focus that is elsewhere in the page (a dialog, a menu, a field of the page) stays
+    // there. The id is not recorded, so that the next batch tries again.
     if (active && active !== this.doc.body && !this.host.contains(active)) return;
+    this.focusedId = id;
     this.syncing = true;
     try {
       entry.el.focus({ preventScroll: true });

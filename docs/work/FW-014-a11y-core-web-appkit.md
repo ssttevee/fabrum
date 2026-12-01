@@ -93,6 +93,33 @@ Make drawn content accessible: semantics, an accessibility tree, and bridges for
     them through the API (`AXList` with `AXListItem` and the row texts). What is lost is
     the scroll area behavior of the native scroll view. This is a follow-up.
   - The review found no arena lifetime error and no wire format error.
+- 2026-12-01: Merged `trunk` (39ba567: FW-006, FW-010, FW-012, FW-020). Conflicts in
+  `build.zig`, `src/app.zig`, `fabrum.js`, `docs/performance.md` and `docs/platforms.md`
+  resolved so that both sides stay. `a11y.js` is in the `shared` list, so the service
+  worker caches it. The a11y Node test and `bench-accessibility` run beside the new ones.
+- 2026-12-01: Changes after the orchestrator's answers:
+  - DOM text: the placeholder of a `Spec.rich_text` has the node flag `dom_text` (wire bit
+    14). The mirror makes no element for it, so DOM text is never read twice. The app sets
+    nothing. Tests: `dom_text_test.zig`, `a11y_test.mjs`.
+  - AppKit: the tree stays on when VoiceOver runs at window start. The first client query
+    turns the tree on, and `axState` asks for a frame at once (the AppKit test reads the tree
+    in the next step).
+  - Grid: `ui.grid` has a `label` option and is a focusable `text_input` node. Test in
+    `grid_test.zig`.
+  - Found by the browser tests (Firefox and WebKit, `test-web`): a press ended when
+    the mirror moved DOM focus into the host (the host's `blur` called `pointerCancel`), and
+    the mirror took focus back from a dialog or a menu. Now the `blur` ignores focus that
+    moves inside the host, and the mirror moves DOM focus only from the host, its elements or
+    the body. My mirror text holder used `data-fabrum-text`, which the DOM text tests use for
+    paragraphs: renamed to `data-fabrum-a11y-text`.
+  - Merge review (Codex child, merge and the three changes) found two real defects, both
+    fixed with tests: a node after a skipped (DOM text) sibling was placed first in the mirror,
+    and a focus change that the mirror declined (focus was in a page field) was not tried
+    again. It found no lost hunk.
+  - Tests that pass after the merge: `zig build test` (also `-Dplatform=gtk`),
+    `zig build test-windows`, `zig build test-appkit-a11y`, `zig build web test-web-node`,
+    `FABRUM_WEB_ENGINES=firefox,webkit zig build test-web` (34 + 18 tests). Chromium was not
+    run, as agreed.
 - Manual checks that are open (they need a person with VoiceOver):
   1. macOS app: build the AppKit accessibility test window (`zig build run` of an
      example with drawn widgets, or `zig build test-appkit-a11y` and stop it at the

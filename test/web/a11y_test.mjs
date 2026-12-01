@@ -111,7 +111,7 @@ const all = (el, out = []) => {
   return out;
 };
 const roleOf = (el) => el.getAttribute("data-fabrum-role");
-const textOf = (el) => el.children.find((c) => c.hasAttribute("data-fabrum-text"))?.textContent ?? "";
+const textOf = (el) => el.children.find((c) => c.hasAttribute("data-fabrum-a11y-text"))?.textContent ?? "";
 const byRole = (t, role, label) => all(t.mirror.root).find((el) => roleOf(el) === role && (label === undefined || textOf(el) === label || el.getAttribute("aria-label") === label));
 
 const tests = [];
@@ -180,7 +180,7 @@ test("the mirror makes elements with roles, names, states and frames, nested by 
   assert.equal(field.getAttribute("aria-label"), "Name");
   assert.equal(t.mirror.element(9n).getAttribute("aria-valuenow"), "0.5");
   // hidden from the eye, not from assistive technology
-  for (const el of all(t.mirror.root).filter((e) => !e.hasAttribute("data-fabrum-text"))) {
+  for (const el of all(t.mirror.root).filter((e) => !e.hasAttribute("data-fabrum-a11y-text"))) {
     assert.ok(el.style.cssText.includes("opacity:0"));
     assert.ok(!el.style.cssText.includes("display:none") && !el.style.cssText.includes("visibility:hidden"));
     assert.equal(el.getAttribute("aria-hidden"), null);
@@ -248,6 +248,14 @@ test("a unit that the page shows as DOM has no mirror element, nor do its childr
   assert.equal(t.mirror.element(3n), null);
   assert.ok(t.mirror.element(4n));
   assert.equal(t.mirror.element(1n).children.length, 1);
+});
+
+test("a node after a skipped sibling is placed after the sibling before that", () => {
+  const t = mirrorOnly();
+  t.mirror.apply(batch({ nodes: [{ id: 1n, role: "text", label: "A" }, { id: 2n, prev: 1n, role: "native", domText: true, native: 9n }, { id: 3n, prev: 2n, role: "text", label: "C" }] }));
+  assert.deepEqual(t.mirror.root.children.map(textOf), ["A", "C"]);
+  t.mirror.apply(batch({ nodes: [{ id: 4n, prev: 3n, role: "text", label: "D" }] }));
+  assert.deepEqual(t.mirror.root.children.map(textOf), ["A", "C", "D"]);
 });
 
 test("the mirror does not take focus from an element outside the host", () => {
