@@ -89,7 +89,9 @@ pub const Settings = struct {
     fn form(ui: *app.Ui, state: *const State, theme: *const app.native.Theme, on: app.Messages(Settings)) !void {
         const enabled = state.enabled;
 
-        try widgets.scrollView(ui, "settings", .{ .content = .{ .axis = .y, .padding = .all(16), .child_gap = 8 } });
+        // the notch and the home indicator must not cover the content
+        const safe = ui.safeArea();
+        try widgets.scrollView(ui, "settings", .{ .content = .{ .axis = .y, .padding = .init(16 + safe.left, 16 + safe.right, 16 + safe.top, 16 + safe.bottom), .child_gap = 8 } });
         defer ui.close();
 
         try widgets.label(ui, "title", .{ .text = "Settings", .font_size = 22 });

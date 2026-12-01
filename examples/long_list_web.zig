@@ -65,6 +65,10 @@ pub const Transcript = struct {
     pub fn view(ui: *app.Ui, state: *const State, _: Props) !void {
         const on = ui.messages(Transcript);
         try ui.every("stream", .fromMilliseconds(33), on.bind(.tick));
+        // the notch and the home indicator must not cover the rows
+        const safe = ui.safeArea();
+        try ui.open(null, .{ .layout = .{ .sizing = .grow(.{}), .axis = .y, .padding = .init(safe.left, safe.right, safe.top, safe.bottom) } });
+        defer ui.close();
         try widgets.list(ui, "transcript", .{
             .count = state.finished + 1,
             .context = state,

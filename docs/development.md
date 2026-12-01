@@ -22,6 +22,7 @@ is AppKit, on Linux it is GTK 4 and on Windows it is Win32.
 | `zig build web` | Build the web examples into `zig-out/web` (with the PWA files) | no |
 | `zig build test-web-node` | Run the web modules in Node, on a fake page | no |
 | `zig build test-web` | Run the web examples in Chromium, Firefox and WebKit | no (headless browsers) |
+| `zig build test-web-desktop` | Test inline text entry on a desktop profile (mouse and keyboard, three engines) | no (headless browsers) |
 | `zig build test-web-touch` | Test inline text entry with touch profiles (Pixel 7 in Chromium, iPhone 15 in WebKit) | no (headless browsers) |
 | `zig build test-web-setup` | Install Playwright and its browsers into `.tools/web-test` | no |
 

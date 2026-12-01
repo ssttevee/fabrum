@@ -103,7 +103,9 @@ pub const Transcript = struct {
         const on = ui.messages(Transcript);
         const theme = ui.use(app.native.Theme);
         try ui.every("stream", .fromMilliseconds(33), on.bind(.tick));
-        try ui.open(null, .{ .layout = .{ .sizing = .grow(.{}), .axis = .y } });
+        // the notch and the home indicator must not cover the content
+        const safe = ui.safeArea();
+        try ui.open(null, .{ .layout = .{ .sizing = .grow(.{}), .axis = .y, .padding = .init(safe.left, safe.right, safe.top, safe.bottom) } });
         defer ui.close();
         {
             try ui.open(null, .{ .layout = .{ .padding = .all(10) } });

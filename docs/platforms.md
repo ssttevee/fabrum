@@ -1157,8 +1157,10 @@ script gives it `position: relative` if it is not positioned, and it sets
   The script calls `preventDefault` only when the app took the key. When the
   host gets focus from the keyboard (Tab), focus moves to the first drawn
   element. Tab and Shift-Tab then move between drawn elements. Drawn focus
-  wraps around, so the keyboard can leave the host only after the
-  runtime clears focus (for example with Escape). A better exit comes with
+  wraps around, so the keyboard leaves the host only after the
+  runtime clears focus (for example with Escape). The exception is the
+  hidden text input of a drawn editor: Tab at the end of the chain goes on
+  in the page. A better exit comes with
   the accessibility work.
 - **Device.** `fabrum_start` takes flags: a coarse pointer (touch
   capabilities, no hover), reduced motion, a dark color scheme (the theme
@@ -1591,7 +1593,10 @@ an online and offline notice that the page posts.
 `web/input.js` edits drawn text in place. It is for the drawn text editors
 (`app.drawn.textEditor`, and the drawn text fields). DOM text controls
 already do this with the browser. On a phone, a drawn editor needs the same
-on-screen keyboard, input method, autocorrect and predictive bar.
+on-screen keyboard, input method, autocorrect and predictive bar. On a
+desktop browser, it needs the input method. The mirror is on in every
+browser by default, so a drawn editor on the web matches AppKit, GTK and
+Win32.
 
 **The mirror.** While a drawn text editor has focus, the page keeps one hidden
 `<textarea>` in the host: the mirror. The mirror is at the drawn caret, nearly
@@ -1633,12 +1638,26 @@ that clears focus, or Escape), the page removes the mirror and gives the
 focus back to the host. When the user hides the keyboard (the mirror
 blurs), the page does not take it back until the next tap.
 
+**Desktop browsers.** The mirror does not change what a physical keyboard and
+a mouse do:
+
+- The mirror has `pointer-events:none`, so a click or a drag in the drawn
+  editor goes to the module. The press keeps the focus in the mirror.
+- Arrow keys, Home, End, Enter, Escape and shortcuts (Control or Command with
+  a key, such as select all, copy, paste and undo) go to the module. The
+  module then writes the new selection to the mirror.
+- Tab and Shift-Tab move the drawn focus. When the chain would wrap (the last
+  element for Tab, the first for Shift-Tab), the keyboard goes on to the
+  page, as it does for a DOM control. Without the mirror, a drawn element
+  keeps Tab in the host.
+- When the focus leaves the mirror for the page, the mirror does not take it
+  back until the next click on a drawn editor.
+
 **No inline path.** Without the exports (an older module) or with
-`start(..., { inlineText: false })`, a touch device uses the modal text
-request (`Update.systemText`). The page turns inline text on by default when
-the primary pointer is coarse. `{ inlineText: true }` turns it on for a
-desktop browser too, which gives drawn editors an input method there.
-`Capabilities.inline_text` tells the app.
+`start(..., { inlineText: false })`, the page does not make the mirror. A
+touch device then uses the modal text request (`Update.systemText`), and a
+desktop browser gets the characters of `keydown` only, without an input
+method. `Capabilities.inline_text` tells the app.
 
 **Secure fields.** A `<textarea>` cannot hide its text, and the keyboard may
 offer predictions for it. For a drawn secure field the page sets
@@ -1869,8 +1888,10 @@ check any of this.
    after "Push URL" moves in the history.
 7. Safe area: the pages use `viewport-fit=cover`. In the Phone example, check
    that no text or field is under the notch, the home bar or the rounded
-   corners, in portrait and in both landscape directions. The other examples
-   do not pad by `ui.safeArea()`: record what you see.
+   corners, in portrait and in both landscape directions. The Fetch, Form,
+   Services, Long list and Transcript examples pad their content by
+   `ui.safeArea()` too: check them the same way. Counter and Grid fill the
+   window with a shared component and do not pad.
 8. Update: deploy a new build, open the app, close it and open it again.
    The new build runs.
 
@@ -1926,6 +1947,16 @@ an `input` event made, the keys that the mirror owns, typing, Backspace,
 autocorrect, a composition that ends before or after its last `input` event,
 a composition that the user cancels, both directions of the selection, a
 keyboard that the user hid, the safe area and the visual viewport.
+
+`zig build test-web-desktop` runs `test/web/desktop_text_test.mjs` on a desktop
+profile in Chromium, Firefox and WebKit, with a mouse and a keyboard. It
+opens the Phone example and checks typed text, arrow keys, Home, End and
+Shift selections, select all and undo, a click and a drag in the drawn
+editor, a composition (made of events, and by `Input.imeSetComposition` in
+Chromium), Enter, Tab and Shift-Tab at the ends of the chain, a click
+elsewhere in the page, Escape, copy and paste (Chromium only: the other
+engines do not give the page the clipboard in a test), and `inlineText:
+false`.
 
 `zig build test-web-touch` runs `test/web/touch_test.mjs` with touch
 profiles: Chromium with the Pixel 7 profile, WebKit with the iPhone 15
