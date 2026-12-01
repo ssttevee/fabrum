@@ -1,6 +1,6 @@
 # FW-011: Win32 beyond initial
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** FW-001
 - **Branch:** `fw/011-win32-parity`
 
@@ -68,6 +68,7 @@ Bring Win32 to parity with AppKit and GTK: per-monitor DPI, IME and the widget s
 - 2026-12-01: Checks run here: `zig build build-win32-*` for every step with
   `-Dtarget=x86_64-windows` (all compile), and `zig build test` on the host.
   The new desktop test and the Direct2D test have not run: no Windows machine.
+- 2026-12-01: Merged into `trunk` (a conflict in `README.md` only). Orchestrator decision: the push-like toggle is the switch for now, because it is a native control. A sliding owner-drawn switch stays a follow-up. The manual checklist waits for the user's Windows machine.
 
 ## Follow-ups
 

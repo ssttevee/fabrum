@@ -11,12 +11,12 @@ Status values: Planned, In progress, Review, Merged, Blocked.
 | [FW-003](FW-003-web-core.md) | Web platform core | none | Merged |
 | [FW-004](FW-004-rich-text-layout.md) | Rich text layout | none | Merged |
 | [FW-005](FW-005-web-dom-controls.md) | Web DOM controls | FW-003 | In progress |
-| [FW-006](FW-006-web-services-pwa.md) | Web services, PWA and browser tests | FW-003 | Planned |
+| [FW-006](FW-006-web-services-pwa.md) | Web services, PWA and browser tests | FW-003 | In progress |
 | [FW-007](FW-007-virtual-list.md) | Virtual list | FW-002 | In progress |
 | [FW-008](FW-008-gtk-linux-validation.md) | GTK 4 validated on Linux | FW-001 | In progress |
 | [FW-009](FW-009-text-selection.md) | Selection and copy across text | FW-004, FW-007 | Planned |
 | [FW-010](FW-010-grid-content.md) | Grid content for terminals | FW-003 | Planned |
-| [FW-011](FW-011-win32-parity.md) | Win32 beyond initial | FW-001 | In progress |
+| [FW-011](FW-011-win32-parity.md) | Win32 beyond initial | FW-001 | Merged |
 | [FW-012](FW-012-web-rich-text.md) | Rich text and selection on the web | FW-004, FW-005 | Planned |
 | [FW-013](FW-013-touch-text-entry.md) | Inline text entry on touch devices | FW-005, FW-006 | Planned |
 | [FW-014](FW-014-a11y-core-web-appkit.md) | Accessibility of drawn content: core, web and AppKit | FW-004, FW-005 | Planned |
