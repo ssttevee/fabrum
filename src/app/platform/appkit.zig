@@ -262,6 +262,11 @@ const CTheme = extern struct {
     dark: c_int,
 };
 
+extern fn fabrum_appkit_post_key(context: ?*anyopaque, key_code: c_ushort, characters: [*:0]const u8, ignoring: [*:0]const u8, modifiers: c_uint, down: bool) callconv(.c) void;
+extern fn fabrum_appkit_ime(context: ?*anyopaque, op: c_int, bytes: [*]const u8, len: usize, a: c_long, b: c_long, out: *[4]c_long) callconv(.c) bool;
+extern fn fabrum_appkit_ime_rect(context: ?*anyopaque, out: *[4]f64) callconv(.c) bool;
+extern fn fabrum_appkit_send_action(context: ?*anyopaque, selector: [*:0]const u8) callconv(.c) bool;
+extern fn fabrum_appkit_menu_enabled(context: ?*anyopaque, menu: [*:0]const u8, title: [*:0]const u8) callconv(.c) bool;
 extern fn fabrum_appkit_open(options: COptions, host: CHost) callconv(.c) *anyopaque;
 extern fn fabrum_appkit_loop() callconv(.c) noreturn;
 extern fn fabrum_appkit_present(context: *anyopaque) callconv(.c) void;
@@ -1525,6 +1530,55 @@ pub const WindowAutomation = struct {
     }
     pub fn synthesizeClick(self: WindowAutomation, x: f64, y: f64) void {
         fabrum_appkit_synthesize_click(self.context, x, y);
+    }
+    /// Posts a key press or release to the window, with `modifiers`: shift 1,
+    /// control 2, option 4, command 8. `characters` is what the key types and
+    /// `ignoring` what it types without modifiers.
+    pub fn postKey(self: WindowAutomation, key_code: u16, characters: [:0]const u8, ignoring: [:0]const u8, modifiers: u32, down: bool) void {
+        fabrum_appkit_post_key(self.context, key_code, characters, ignoring, modifiers, down);
+    }
+    /// Calls `setMarkedText:` of the canvas, as an input method does, with
+    /// the selection `selected_start` and `selected_len` in UTF-16 units.
+    pub fn imeMark(self: WindowAutomation, text: []const u8, selected_start: usize, selected_len: usize) void {
+        var out: [4]c_long = undefined;
+        _ = fabrum_appkit_ime(self.context, 0, text.ptr, text.len, @intCast(selected_start), @intCast(selected_len), &out);
+    }
+    /// Calls `insertText:` of the canvas, as an input method does to commit.
+    pub fn imeInsert(self: WindowAutomation, text: []const u8) void {
+        var out: [4]c_long = undefined;
+        _ = fabrum_appkit_ime(self.context, 1, text.ptr, text.len, 0, 0, &out);
+    }
+    /// Calls `unmarkText` of the canvas.
+    pub fn imeUnmark(self: WindowAutomation) void {
+        var out: [4]c_long = undefined;
+        _ = fabrum_appkit_ime(self.context, 2, "", 0, 0, 0, &out);
+    }
+    /// What the canvas answers to `hasMarkedText`, `markedRange` and
+    /// `selectedRange`. A location of -1 is `NSNotFound`.
+    pub const ImeRanges = struct { has_marked: bool, marked: [2]i64, selected: [2]i64 };
+    pub fn imeRanges(self: WindowAutomation) ImeRanges {
+        var out: [4]c_long = undefined;
+        const has = fabrum_appkit_ime(self.context, 3, "", 0, 0, 0, &out);
+        _ = fabrum_appkit_ime(self.context, 4, "", 0, 0, 0, &out);
+        return .{ .has_marked = has, .marked = .{ out[0], out[1] }, .selected = .{ out[2], out[3] } };
+    }
+    /// The rectangle the canvas gives the input method for its candidate
+    /// window, in points from the top left of the content, and whether it
+    /// lies inside the window.
+    pub const ImeRect = struct { rect: Rect, inside_window: bool };
+    pub fn imeRect(self: WindowAutomation) ImeRect {
+        var out: [4]f64 = undefined;
+        const inside = fabrum_appkit_ime_rect(self.context, &out);
+        return .{ .rect = .{ .x = @floatCast(out[0]), .y = @floatCast(out[1]), .w = @floatCast(out[2]), .h = @floatCast(out[3]) }, .inside_window = inside };
+    }
+    /// Sends an action such as `"copy:"` down the responder chain, as a menu
+    /// item with no target does. Returns whether a responder took it.
+    pub fn sendAction(self: WindowAutomation, selector: [:0]const u8) bool {
+        return fabrum_appkit_send_action(self.context, selector);
+    }
+    /// Whether a menu item is enabled, as the menu bar shows it.
+    pub fn menuEnabled(self: WindowAutomation, menu: [:0]const u8, title: [:0]const u8) bool {
+        return fabrum_appkit_menu_enabled(self.context, menu, title);
     }
     pub fn synthesizeKey(self: WindowAutomation, key_code: c_ushort, characters: [:0]const u8, shift: bool) void {
         fabrum_appkit_synthesize_key(self.context, key_code, characters, shift);

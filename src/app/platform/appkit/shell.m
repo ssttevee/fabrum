@@ -2547,6 +2547,105 @@ void fabrum_appkit_synthesize_key(void *context, unsigned short key_code, const 
     }
 }
 
+// Posts a key down or up to the window, with `modifiers` (shift 1, control 2,
+// option 4, command 8), as the keyboard would. `characters` is what the key
+// types and `ignoring` what it types without modifiers. Window-level events:
+// only for an unlocked session.
+void fabrum_appkit_post_key(void *context, unsigned short key_code, const char *characters, const char *ignoring, unsigned modifiers, bool down) {
+    FabrumWindowContext *owner = context ? (__bridge FabrumWindowContext *)context : active_owner();
+    NSWindow *window = owner.window;
+    NSEventModifierFlags flags = ((modifiers & 1) ? NSEventModifierFlagShift : 0) | ((modifiers & 2) ? NSEventModifierFlagControl : 0) |
+                                 ((modifiers & 4) ? NSEventModifierFlagOption : 0) | ((modifiers & 8) ? NSEventModifierFlagCommand : 0);
+    NSEvent *event = [NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp
+                                      location:NSZeroPoint
+                                 modifierFlags:flags
+                                     timestamp:[[NSProcessInfo processInfo] systemUptime]
+                                  windowNumber:window.windowNumber
+                                       context:nil
+                                    characters:[NSString stringWithUTF8String:characters]
+                   charactersIgnoringModifiers:[NSString stringWithUTF8String:ignoring]
+                                     isARepeat:NO
+                                       keyCode:key_code];
+    [window sendEvent:event];
+}
+
+static FabrumCanvasView *first_canvas(void *context) {
+    FabrumWindowContext *owner = context ? (__bridge FabrumWindowContext *)context : active_owner();
+    return owner.layers.count > 0 ? (FabrumCanvasView *)owner.layers[0] : nil;
+}
+
+// What an input method does to the window's drawn text input, by calling the
+// `NSTextInputClient` methods of the canvas: `op` 0 sets marked text (with
+// selection `a`, `b` in UTF-16 units), 1 inserts text, 2 unmarks, 3 asks
+// whether text is marked, 4 gives the marked range into `out` (location, length)
+// and the selected one (location, length) after it.
+bool fabrum_appkit_ime(void *context, int op, const char *bytes, size_t len, long a, long b, long *out) {
+    FabrumCanvasView *canvas = first_canvas(context);
+    if (!canvas) return false;
+    NSString *text = string(bytes, len);
+    switch (op) {
+    case 0: [canvas setMarkedText:text selectedRange:NSMakeRange(a, b) replacementRange:NSMakeRange(NSNotFound, 0)]; return true;
+    case 1: [canvas insertText:text replacementRange:NSMakeRange(NSNotFound, 0)]; return true;
+    case 2: [canvas unmarkText]; return true;
+    case 3: return [canvas hasMarkedText];
+    case 4: {
+        NSRange marked = [canvas markedRange], selected = [canvas selectedRange];
+        out[0] = marked.location == NSNotFound ? -1 : (long)marked.location;
+        out[1] = marked.length;
+        out[2] = selected.location == NSNotFound ? -1 : (long)selected.location;
+        out[3] = selected.length;
+        return true;
+    }
+    }
+    return false;
+}
+
+// The candidate window's anchor: the rectangle `firstRectForCharacterRange:`
+// gives, in points from the top left of the window's content, into `out`
+// (x, y, width, height). Also whether the rectangle lies inside the screen
+// rectangle of the window.
+bool fabrum_appkit_ime_rect(void *context, double *out) {
+    FabrumCanvasView *canvas = first_canvas(context);
+    if (!canvas) return false;
+    NSRect screen = [canvas firstRectForCharacterRange:NSMakeRange(0, 0) actualRange:NULL];
+    NSWindow *window = canvas.window;
+    NSRect content = [window convertRectToScreen:[window.contentView convertRect:window.contentView.bounds toView:nil]];
+    out[0] = screen.origin.x - content.origin.x;
+    out[1] = NSMaxY(content) - NSMaxY(screen);
+    out[2] = screen.size.width;
+    out[3] = screen.size.height;
+    return NSContainsRect(window.frame, screen);
+}
+
+// Sends the action `selector` (such as "copy:") up the responder chain from the
+// window's first responder, as a menu item with no target does when the window
+// is key. Returns whether a responder took it.
+bool fabrum_appkit_send_action(void *context, const char *selector) {
+    FabrumWindowContext *owner = context ? (__bridge FabrumWindowContext *)context : active_owner();
+    return [owner.window.firstResponder tryToPerform:NSSelectorFromString([NSString stringWithUTF8String:selector]) with:nil];
+}
+
+// Whether the item titled `title` in the menu titled `menu` would be enabled:
+// the first responder up the chain that takes its action validates it. Unlike
+// the menu bar, it works while the window is not key.
+bool fabrum_appkit_menu_enabled(void *context, const char *menu, const char *title) {
+    FabrumWindowContext *owner = context ? (__bridge FabrumWindowContext *)context : active_owner();
+    // the built-in menus carry their titles on the submenu, not on the bar item
+    NSMenu *submenu = nil;
+    for (NSMenuItem *holder in owner.menu.itemArray) {
+        if ([holder.submenu.title isEqualToString:[NSString stringWithUTF8String:menu]]) submenu = holder.submenu;
+    }
+    NSMenuItem *item = [submenu itemWithTitle:[NSString stringWithUTF8String:title]];
+    if (!item) return false;
+    for (NSResponder *responder = owner.window.firstResponder; responder; responder = responder.nextResponder) {
+        if (![responder respondsToSelector:item.action]) continue;
+        if ([responder respondsToSelector:@selector(validateMenuItem:)]) return [(id<NSMenuItemValidation>)responder validateMenuItem:item];
+        if ([responder respondsToSelector:@selector(validateUserInterfaceItem:)]) return [(id<NSUserInterfaceValidations>)responder validateUserInterfaceItem:item];
+        return true;
+    }
+    return false;
+}
+
 // Uses a private pasteboard as the clipboard from now on, for automation.
 void fabrum_appkit_use_private_clipboard(void) {
     clipboard_pasteboard = [NSPasteboard pasteboardWithName:@"fabrum.automation"];
