@@ -713,12 +713,12 @@ const Features = struct {
             mod.addImport("win32_c", bindings.createModule());
             mod.addCSourceFiles(.{
                 .root = b.path("src/app/platform/win32"),
-                .files = &.{"file_dialog.cpp"},
+                .files = &.{ "file_dialog.cpp", "a11y.cpp" },
                 .language = .cpp,
                 .flags = &.{ "-std=c++17", "-fexceptions" },
             });
             mod.link_libcpp = true;
-            for ([_][]const u8{ "user32", "gdi32", "comctl32", "comdlg32", "imm32", "ole32", "uuid", "dwmapi", "uxtheme" }) |lib|
+            for ([_][]const u8{ "user32", "gdi32", "comctl32", "comdlg32", "imm32", "ole32", "oleaut32", "uuid", "dwmapi", "uxtheme", "uiautomationcore" }) |lib|
                 mod.linkSystemLibrary(lib, .{ .use_pkg_config = .no });
         }
         if (self.direct2d) {

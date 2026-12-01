@@ -19,6 +19,30 @@ extern fn fabrum_d2d_image_data(*anyopaque) ?[*]const u8;
 extern fn fabrum_d2d_test_fail_end(*anyopaque, bool) void;
 extern fn fabrum_d2d_test_fail_creates(*anyopaque, c_uint) void;
 extern fn fabrum_file_dialog_shutdown() void;
+
+/// What the UI Automation provider (a11y.cpp) asks of the window.
+const UiaHost = extern struct {
+    ctx: ?*anyopaque,
+    state: *const fn (ctx: ?*anyopaque, enabled: c_int) callconv(.c) void,
+    action: *const fn (ctx: ?*anyopaque, id: u64, action: c_int, argument: f64) callconv(.c) bool,
+};
+extern fn fabrum_uia_create(window: c.HWND, canvas: c.HWND, host: UiaHost) ?*anyopaque;
+extern fn fabrum_uia_get_object(state: *anyopaque, hwnd: c.HWND, wparam: c.WPARAM, lparam: c.LPARAM) c.LRESULT;
+extern fn fabrum_uia_update(state: *anyopaque, nodes: [*]const abi.CAxNode, count: usize, focused: u64) void;
+extern fn fabrum_uia_destroy(state: *anyopaque) void;
+
+fn uiaState(ctx: ?*anyopaque, enabled: c_int) callconv(.c) void {
+    const self: *Window = @ptrCast(@alignCast(ctx.?));
+    self.host.ax_state(self.host.ctx, enabled);
+}
+fn uiaAction(ctx: ?*anyopaque, id: u64, action: c_int, argument: f64) callconv(.c) bool {
+    const self: *Window = @ptrCast(@alignCast(ctx.?));
+    return self.host.ax_action(self.host.ctx, id, action, argument);
+}
+/// Gives the UI Automation provider the tree of a frame.
+pub fn axUpdate(p: *anyopaque, nodes: [*]const abi.CAxNode, count: usize, focused: u64) void {
+    if (w(p).uia) |uia| fabrum_uia_update(uia, nodes, count, focused);
+}
 const frame_message = c.WM_APP + 1;
 const task_message = c.WM_APP + 2;
 const paint_message = c.WM_APP + 3;
@@ -57,6 +81,8 @@ const Window = struct {
     root_width: usize = 0,
     root_height: usize = 0,
     root_fail_uploads: u32 = 0,
+    /// The UI Automation provider of the base canvas (a11y.cpp).
+    uia: ?*anyopaque = null,
 };
 const Layer = struct {
     window: *Window,
@@ -521,6 +547,8 @@ fn layerProc(hwnd: c.HWND, msg: c.UINT, wp: c.WPARAM, lp: c.LPARAM) callconv(.wi
             return 0;
         },
         c.WM_ERASEBKGND => return 1,
+        // the base canvas holds the drawn nodes of the accessibility tree
+        c.WM_GETOBJECT => if (l.index == 0) if (self.uia) |uia| return fabrum_uia_get_object(uia, hwnd, wp, lp),
         c.WM_PAINT, paint_message => {
             if (msg == paint_message and !l.paint_pending) return 0;
             const requested = l.paint_pending;
@@ -675,6 +703,10 @@ pub fn fabrum_win32_window_release(p: *anyopaque) void {
     const self = w(p);
     if (self.composite) |target| fabrum_d2d_target_destroy(target);
     _ = services.cancelOwner(p);
+    if (self.uia) |uia| {
+        fabrum_uia_destroy(uia);
+        self.uia = null;
+    }
     for (self.layers.items) |l| {
         _ = c.KillTimer(l.hwnd, 1);
         // An active native service can temporarily retain the detached owner
@@ -1536,6 +1568,7 @@ pub fn fabrum_win32_arrange(p: *anyopaque, container: ?*anyopaque, slots: [*]con
                     return;
                 }
                 _ = c.SetWindowLongPtrW(l.hwnd, c.GWLP_USERDATA, @bitCast(@intFromPtr(l)));
+                if (index == 0 and self.layers.items.len == 0) self.uia = fabrum_uia_create(self.hwnd, l.hwnd, .{ .ctx = self, .state = uiaState, .action = uiaAction });
                 self.layers.append(a, l) catch {
                     _ = c.DestroyWindow(l.hwnd);
                     a.destroy(l);

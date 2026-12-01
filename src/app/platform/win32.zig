@@ -55,6 +55,35 @@ pub const CHost = extern struct {
     event: *const fn (ctx: *anyopaque, id: u64, kind: EventKind, number: f64, text: ?[*]const u8, len: usize) callconv(.c) void,
     should_close: *const fn (ctx: *anyopaque, quit: c_int) callconv(.c) bool,
     will_terminate: *const fn (ctx: *anyopaque) callconv(.c) void,
+    ax_state: *const fn (ctx: *anyopaque, enabled: c_int) callconv(.c) void,
+    ax_action: *const fn (ctx: *anyopaque, id: u64, action: c_int, argument: f64) callconv(.c) bool,
+};
+
+/// One node of the accessibility tree, as in a11y.cpp. Strings are valid for
+/// the call.
+pub const CAxNode = extern struct {
+    id: u64,
+    parent: u64,
+    owner: u64,
+    native: u64,
+    role: c_int,
+    flags: c_uint,
+    actions: c_uint,
+    level: c_uint,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    index: c_long,
+    count: c_long,
+    label: [*]const u8,
+    label_len: usize,
+    value_kind: c_int,
+    text: [*]const u8,
+    text_len: usize,
+    now: f64,
+    min: f64,
+    max: f64,
 };
 
 pub const TextCallback = *const fn (ctx: ?*anyopaque, text: ?[*]const u8, len: usize) callconv(.c) void;
@@ -666,6 +695,10 @@ pub fn WindowWith(comptime RootComponent: type, comptime CanvasRenderer: type, c
         owner: ?*ApplicationWith(CanvasRenderer) = null,
         id: app.WindowId = undefined,
         native_window: *anyopaque,
+        /// The accessibility tree handed to UI Automation, reused between frames.
+        ax_nodes: std.ArrayList(CAxNode) = .empty,
+        /// Set when a client asks for the tree. Any thread can set it.
+        ax_requested: std.atomic.Value(bool) = .init(false),
         alive: bool = true,
         lifetime: *Lifetime,
 
@@ -781,6 +814,8 @@ pub fn WindowWith(comptime RootComponent: type, comptime CanvasRenderer: type, c
                 .event = event,
                 .should_close = shouldClose,
                 .will_terminate = willTerminate,
+                .ax_state = axState,
+                .ax_action = axAction,
             };
         }
         pub fn run(self: *Self) noreturn {
@@ -795,6 +830,7 @@ pub fn WindowWith(comptime RootComponent: type, comptime CanvasRenderer: type, c
             defer self.lifetime.release();
             self.runtime.cancelTasks();
             fabrum_win32_close_now(self.native_window);
+            self.ax_nodes.deinit(self.backend.gpa);
             self.runtime.deinit();
             self.backend.deinit();
             self.renderer.deinit();
@@ -836,12 +872,77 @@ pub fn WindowWith(comptime RootComponent: type, comptime CanvasRenderer: type, c
             const n = fabrum_win32_font_family(&family, family.len);
             if (n > 0) self.renderer.setDefaultFamily(family[0..n]);
             self.viewport = .init(@floatCast(width), @floatCast(height));
+            // a client asked for the tree: it starts with this frame
+            if (self.ax_requested.swap(false, .acq_rel)) self.runtime.setAccessibility(true);
             _ = self.runtime.frame(Root, self.props, self.viewport, .now(self.io, .awake)) catch |err| {
                 std.log.err("frame failed: {t}", .{err});
                 return;
             };
+            self.sendAccessibility();
             shell.positionInput(self.native_window);
             self.afterInput();
+        }
+
+        /// A UI Automation client asked for the tree. The next frame turns
+        /// it on: this call can come while a frame runs.
+        fn axState(ctx: *anyopaque, enabled: c_int) callconv(.c) void {
+            const self = cast(ctx);
+            if (enabled == 0) return;
+            self.ax_requested.store(true, .release);
+            fabrum_win32_request_frame(self.native_window);
+        }
+
+        /// Does what a client asked of a node: its message goes through the
+        /// element's handler, as a click does.
+        fn axAction(ctx: *anyopaque, id: u64, action: c_int, argument: f64) callconv(.c) bool {
+            const self = cast(ctx);
+            const kind = std.enums.fromInt(app.a11y.ActionKind, action) orelse return false;
+            const was_busy = shell.enterRuntime(self.native_window);
+            defer shell.leaveRuntime(self.native_window, was_busy);
+            self.runtime.accessibilityAction(id, kind, if (kind == .set_value) argument else null) catch return false;
+            self.afterInput();
+            return true;
+        }
+
+        /// Gives UI Automation the tree after a frame that changed it. The
+        /// provider keeps its own copy and raises the events.
+        fn sendAccessibility(self: *Self) void {
+            if (!self.runtime.accessibilityEnabled()) return;
+            if (self.runtime.accessibilityDiff().isEmpty()) return;
+            const tree = self.runtime.accessibilityTree();
+            self.ax_nodes.clearRetainingCapacity();
+            self.ax_nodes.ensureTotalCapacity(self.backend.gpa, tree.nodes.len) catch return;
+            for (tree.nodes) |n| {
+                self.ax_nodes.appendAssumeCapacity(.{
+                    .id = n.id,
+                    .parent = n.parent,
+                    .owner = n.owner,
+                    .native = n.native orelse 0,
+                    .role = @intFromEnum(n.role),
+                    .flags = n.flagBits(),
+                    .actions = n.actionBits(),
+                    .level = n.level,
+                    .x = n.frame.x,
+                    .y = n.frame.y,
+                    .w = n.frame.w,
+                    .h = n.frame.h,
+                    .index = if (n.index) |i| @intCast(i) else -1,
+                    .count = if (n.count) |c| @intCast(c) else -1,
+                    .label = n.label.ptr,
+                    .label_len = n.label.len,
+                    .value_kind = switch (n.value) {
+                        .none => 0,
+                        .text => 1,
+                        .number => 2,
+                    },
+                    .text = if (n.value == .text) n.value.text.ptr else n.label.ptr,
+                    .text_len = if (n.value == .text) n.value.text.len else 0,
+                    .now = if (n.value == .number) n.value.number.now else 0,
+                    .min = if (n.value == .number) n.value.number.min else 0,
+                    .max = if (n.value == .number) n.value.number.max else 0,
+                });
+            }
+            shell.axUpdate(self.native_window, self.ax_nodes.items.ptr, self.ax_nodes.items.len, tree.focused);
         }
 
         fn layerOffset(ctx: *anyopaque, layer: c_uint, x: *f32, y: *f32) callconv(.c) void {

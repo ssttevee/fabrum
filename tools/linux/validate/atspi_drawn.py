@@ -16,6 +16,8 @@ The commands:
   state ROLE:NAME STATE
                    Succeeds if the node has the AT-SPI state, for example
                    `focused`.
+  active           Succeeds if the window has the `active` state. GTK reports a
+                   focused node only in an active window.
   value ROLE:NAME  Prints the current value of a node with the Value interface.
   setvalue ROLE:NAME NUMBER
                    Sets the value of the node.
@@ -183,6 +185,8 @@ def main():
         return 1
     if command == "tree":
         return tree(window, dump)
+    if command == "active":
+        return 0 if window.getState().contains(pyatspi.STATE_ACTIVE) else 1
     _, nodes = collect(window, sys.argv[4])
     node = find(nodes, sys.argv[4])
     if node is None:

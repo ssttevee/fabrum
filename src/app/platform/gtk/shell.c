@@ -460,7 +460,7 @@ GType fabrum_canvas_get_type(void);
 
 static GtkWidget *canvas_at(WindowState *s, unsigned layer);
 
-static void ax_sync_focus(WindowState *s);
+static void ax_sync_focus(WindowState *s, bool force);
 
 static void allocate_nodes(GtkWidget *widget, double origin_x, double origin_y) {
     for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
@@ -545,7 +545,7 @@ static void node_action_activated(GSimpleAction *action, GVariant *parameter, gp
     if (kind == AXA_FOCUS && s->ax_nodes) {
         // GTK focus follows at once; the next frame says where the focus is
         s->ax_focused = node->id;
-        ax_sync_focus(s);
+        ax_sync_focus(s, true);
     }
 }
 
@@ -919,19 +919,21 @@ void fabrum_gtk_ax_update(WindowState *s, const fabrum_gtk_ax_node *nodes, size_
     g_ptr_array_unref(stale);
     g_hash_table_destroy(holder);
     s->ax_focused = focused;
-    ax_sync_focus(s);
+    ax_sync_focus(s, false);
     gtk_widget_queue_allocate(GTK_WIDGET(canvas));
 }
 
 // Puts GTK focus on the focused node. That is how AT-SPI hears of the focus:
 // GTK sends the focus events of the widget that gets it. Only when the focus
 // is in drawn content already (on the base canvas or a node): GTK focus on a
-// native widget stays.
-static void ax_sync_focus(WindowState *s) {
+// native widget stays, unless an action of assistive technology (`force`)
+// asked for the node.
+static void ax_sync_focus(WindowState *s, bool force) {
     if (!s->window || !s->canvases || s->canvases->len == 0 || !s->ax_nodes) return;
     GtkWidget *base = g_ptr_array_index(s->canvases, 0);
     GtkWidget *current = gtk_window_get_focus(s->window);
-    if (current && current != base && !FABRUM_IS_NODE(current)) return;
+    // an action of assistive technology takes the focus from a native widget too
+    if (!force && current && current != base && !FABRUM_IS_NODE(current)) return;
     FabrumNode *want = s->ax_focused ? g_hash_table_lookup(s->ax_nodes, &s->ax_focused) : NULL;
     if (want && (want->flags & AXF_FOCUSABLE) == 0) want = NULL;
     if (want) {
