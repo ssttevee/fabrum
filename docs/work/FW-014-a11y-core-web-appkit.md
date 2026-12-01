@@ -1,6 +1,6 @@
 # FW-014: Accessibility of drawn content: core, web and AppKit
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** FW-004, FW-005
 - **Branch:** `fw/014-a11y-core-web-appkit`
 
@@ -149,6 +149,7 @@ Make drawn content accessible: semantics, an accessibility tree, and bridges for
      snapshot, and that Control-Option-Space presses `Save`.
   6. Safari: press Tab. Check that focus goes through the drawn elements and then to
      the next element of the page, and that VoiceOver follows the focus.
+- 2026-12-01: Merged into `trunk` after two merges of `trunk` into the branch (the accessibility start flag moved to 64; the a11y calls use the FW-018 rich text cache path). All checks pass after the merge. The VoiceOver checks go on the release checklist (FW-017).
 
 ## Follow-ups
 
