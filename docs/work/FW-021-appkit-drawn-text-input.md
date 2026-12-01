@@ -59,3 +59,4 @@ Give drawn content on AppKit the same key and text input path as GTK and Win32: 
 - A raw key mode for a terminal grid (FW-010): `Focus.on_key` already gets every key first. Add a flag if FW-010 needs more.
 - Unmodified printable keys go to the input method first, so `on_key` of an editor does not see them. A raw key mode can change this.
 - `performKeyEquivalent:` on the canvas, so that app shortcuts on Cmd+C and Cmd+V can win over the Edit menu. Today the menu has them.
+- `native-appkit-input` failed once on the shared desktop of the build machine (`expected 'ab', got 't ab'`) and passed three times alone. The test posts real key events, so keys from other processes can reach its window. Run it on an idle desktop, or make the test ignore events it did not post.
