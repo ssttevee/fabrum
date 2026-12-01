@@ -1,6 +1,6 @@
 # FW-004: Rich text layout
 
-- **Status:** Planned
+- **Status:** Review
 - **Depends on:** none
 - **Branch:** `fw/004-rich-text-layout`
 
@@ -29,8 +29,33 @@ Lay out one paragraph with inline runs of different styles, with wrapping, hit t
 ## Log
 
 - 2026-12-01: Planned.
+- 2026-12-01: A Codex design child gave a plan. It agreed with the design in the roadmap. Decisions:
+  - `layout.rich_text.Content(TextContext)` keeps the laid out paragraph (`Laid`) in the frame arena. It caches the result for one width.
+  - The width independent part (tokens and measured pieces) is built once for each content. A new width only runs the line fill.
+  - The render command is `rich_text: *const Laid`. The content vtable has an optional `rich_text` table that the iterator uses to emit it. The table also serves the queries.
+  - Underline, strikethrough and background boxes are computed in layout, so all renderers draw the same geometry. A renderer fills boxes and draws text fragments.
+  - The text context has an optional `fontAscent(style)` for the shared baseline.
+- 2026-12-01: Built `Style.italic`, `layout.rich_text`, the three renderers, `ui.richText`, link clicks, the pointer cursor and `Runtime.richText`. Added tests.
+  - The measure cache key includes `italic`.
+  - Cairo and Direct2D externs take an `italic` argument and have an ascent function.
+  - Quartz makes an italic face with `CTFontCreateCopyWithSymbolicTraits`, and slants the upright face if the family has none.
+- 2026-12-01: Checks that pass: `zig build test` (macOS), `zig build test -Dplatform=gtk` (Homebrew GTK, Cairo test draws a paragraph), and `zig build build-win32-rendering build-win32-overlays -Dtarget=x86_64-windows`. The test step also compiles `direct2d.cpp` for Windows. Direct2D code is not run.
+- 2026-12-01: Quartz snapshot: set `FABRUM_RICH_TEXT_SNAPSHOT=/path/rich.ppm` and run `zig build test`. The test writes a PPM of bold, italic, code, a link and strikethrough in one wrapped paragraph. Convert it with `sips -s format png`. The result was checked by eye.
+- 2026-12-01: Measured in a Debug build with Core Text, for a paragraph of 2,000 words (300 different words, one bold run):
+  - cold, with an empty cache: 39 ms
+  - second paragraph with the same words, from the cache: 3.3 ms
+  - new width on a prepared paragraph: 0.4 ms
+  - The default `CachedContext` holds 1,024 entries. A view with more different words thrashes it.
 
 ## Follow-ups
+
+- Selection (FW-009) uses `Runtime.richText(id)` and the `View` queries. A view is valid for one frame only.
+- A paragraph is laid out again each frame, as the view is rebuilt. A cache in the runtime, keyed by the fingerprint and width, would remove the 3 ms for a long paragraph. Raise the default `CachedContext` size or give rich text its own piece cache.
+- Line breaking is at spaces and `\n` only. There is no break after a hyphen, and no UAX #14 rules. CJK text is one long word that breaks at graphemes.
+- Bidirectional text and complex shaping across runs are not handled: runs are laid out left to right.
+- Letter spacing is ignored by the Quartz renderer, as for plain text.
+- Cairo and Direct2D draw each fragment with a new layout. A cache of layouts would help long paragraphs.
+- Hover and pressed styles for links: the app can read `Runtime.richText(...).linkAt(point)`, but `ui` has no helper yet.
 
 - Web drawing: FW-003 renderer (Canvas2D) gets `rich_text` in FW-012 or earlier if FW-003 is merged first.
 - Selection: FW-009.
