@@ -34,6 +34,26 @@ RUN set -eu; \
     ln -s /opt/zig/zig /usr/local/bin/zig; \
     zig version
 
+# Node.js for the browser tests (test-web). The Playwright system libraries
+# for the three engines come from the same Playwright version as the lock file
+# of test/web. The browsers are not in the image: setup.mjs downloads them.
+ARG NODE_VERSION=22.12.0
+ARG PLAYWRIGHT_VERSION=1.65.1
+RUN set -eu; \
+    case "$(uname -m)" in x86_64) node_arch=x64 ;; aarch64) node_arch=arm64 ;; esac; \
+    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" -o "/tmp/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz"; \
+    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" -o /tmp/node.sums; \
+    (cd /tmp && grep " node-v${NODE_VERSION}-linux-${node_arch}.tar.xz\$" node.sums | sha256sum -c -); \
+    mkdir -p /opt/node; \
+    tar -xJf "/tmp/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" -C /opt/node --strip-components=1; \
+    rm /tmp/node-v*.tar.xz /tmp/node.sums; \
+    ln -s /opt/node/bin/node /usr/local/bin/node; \
+    ln -s /opt/node/bin/npm /usr/local/bin/npm; \
+    ln -s /opt/node/bin/npx /usr/local/bin/npx; \
+    apt-get update; \
+    npx --yes "playwright@${PLAYWRIGHT_VERSION}" install-deps chromium firefox webkit; \
+    rm -rf /var/lib/apt/lists/* /root/.npm
+
 ENV GSK_RENDERER=cairo \
     LIBGL_ALWAYS_SOFTWARE=1 \
     NO_AT_BRIDGE=0 \
