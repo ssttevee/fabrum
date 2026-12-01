@@ -279,7 +279,7 @@ test("streamSend bytes reach onInput in order, also when they come before the ca
   const im = tasks.imports();
   const name = new TextEncoder().encode("echo");
   new Uint8Array(memory.buffer, 0, 4).set(name);
-  assert.equal(im.stream_start(1, 0, 0, 4, 100, 0), 1);
+  assert.equal(im.stream_start(1, 0, 0, 4, 100, 0, 65536), 1);
   const send = (text) => {
     const bytes = new TextEncoder().encode(text);
     new Uint8Array(memory.buffer, 2048, bytes.length).set(bytes);
@@ -308,9 +308,10 @@ test("the input of the page is limited: WouldBlock is answer 1", async () => {
   const tasks = new Tasks(host, {}, { never: () => new Promise(() => {}) });
   const im = tasks.imports();
   new Uint8Array(memory.buffer, 0, 5).set(new TextEncoder().encode("never"));
-  assert.equal(im.stream_start(2, 0, 0, 5, 100, 0), 1);
+  assert.equal(im.stream_start(2, 0, 0, 5, 100, 0, 50000), 1);
   assert.equal(im.stream_send(2, 0, 2048, 40000), 0);
-  assert.equal(im.stream_send(2, 0, 2048, 40000), 1);
+  assert.equal(im.stream_send(2, 0, 2048, 40000), 1, "over the budget");
+  assert.equal(im.stream_send(2, 0, 2048, 60000), 1, "an input bigger than the budget never fits");
   tasks.dispose();
 });
 

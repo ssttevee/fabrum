@@ -31,7 +31,8 @@
 //   what is refused, or fails the stream.
 // - `onInput(callback)` gets the bytes that the app sends with
 //   `Update.streamSend`, in order, each in a microtask. Bytes that arrive
-//   before the callback is set wait (at most 64 KiB).
+//   before the callback is set wait, up to the input budget of the stream
+//   (`StreamBudget.input_bytes`); more gives `error.WouldBlock` to the app.
 // - The returned promise ends the stream when it is fulfilled. A throw or a
 //   rejection fails it. Nothing is posted after a cancel.
 
@@ -72,11 +73,11 @@ export class Tasks {
         return 1;
       },
       task_cancel: (idLo, idHi) => this.cancel(`${idHi}:${idLo}`),
-      stream_start: (idLo, idHi, namePtr, nameLen, argPtr, argLen) => {
+      stream_start: (idLo, idHi, namePtr, nameLen, argPtr, argLen, inputLimit) => {
         if (this.disposed) return 0;
         const name = this.fabrum.string(namePtr, nameLen);
         const arg = new Uint8Array(this.fabrum.memory.buffer, argPtr, argLen).slice();
-        this.startStream(`${idHi}:${idLo}`, idLo, idHi, name, arg);
+        this.startStream(`${idHi}:${idLo}`, idLo, idHi, name, arg, inputLimit);
         return 1;
       },
       stream_send: (idLo, idHi, ptr, len) => {
@@ -108,11 +109,12 @@ export class Tasks {
       });
   }
 
-  startStream(key, idLo, idHi, name, arg) {
+  startStream(key, idLo, idHi, name, arg, inputLimit = STREAM_INPUT_LIMIT) {
     const controller = new AbortController();
     const stream = {
       controller,
       closed: false,
+      inputLimit,
       waiters: [],
       onInput: null,
       pending: [],
@@ -160,7 +162,8 @@ export class Tasks {
 
   /** Bytes from the app into the stream (inside a call of the module: deliver later). */
   sendStream(stream, bytes) {
-    if (stream.pendingBytes + bytes.length > STREAM_INPUT_LIMIT && stream.pendingBytes > 0) return 1;
+    // the limit is the budget of the stream: bigger input never fits
+    if (bytes.length > stream.inputLimit || stream.pendingBytes + bytes.length > stream.inputLimit) return 1;
     stream.pending.push(bytes);
     stream.pendingBytes += bytes.length;
     queueMicrotask(() => this.flushInput(stream));

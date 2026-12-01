@@ -32,7 +32,7 @@ const imports = struct {
     extern "fabrum" fn task_cancel(id_lo: u32, id_hi: u32) void;
     /// Starts the stream with the 64-bit ID, like `task_start`. The script
     /// answers with `fabrum_stream_item` and `fabrum_stream_end`.
-    extern "fabrum" fn stream_start(id_lo: u32, id_hi: u32, name_ptr: [*]const u8, name_len: u32, arg_ptr: [*]const u8, arg_len: u32) u32;
+    extern "fabrum" fn stream_start(id_lo: u32, id_hi: u32, name_ptr: [*]const u8, name_len: u32, arg_ptr: [*]const u8, arg_len: u32, input_limit: u32) u32;
     /// Gives bytes to the stream: 0 taken, 1 the page input is full, 2 closed.
     extern "fabrum" fn stream_send(id_lo: u32, id_hi: u32, ptr: [*]const u8, len: u32) u32;
     /// The queue of the stream has room again, after the page was refused. The
@@ -49,8 +49,9 @@ fn cancel(_: ?*anyopaque, id: u64) void {
     imports.task_cancel(@truncate(id), @truncate(id >> 32));
 }
 
-fn streamStart(_: ?*anyopaque, id: u64, name: []const u8, arg: []const u8) anyerror!void {
-    const ok = imports.stream_start(@truncate(id), @truncate(id >> 32), name.ptr, @intCast(name.len), arg.ptr, @intCast(arg.len));
+fn streamStart(_: ?*anyopaque, id: u64, name: []const u8, arg: []const u8, input_bytes: usize) anyerror!void {
+    const limit: u32 = @intCast(@min(input_bytes, std.math.maxInt(u32)));
+    const ok = imports.stream_start(@truncate(id), @truncate(id >> 32), name.ptr, @intCast(name.len), arg.ptr, @intCast(arg.len), limit);
     if (ok == 0) return error.Unsupported;
 }
 

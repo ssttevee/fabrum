@@ -196,7 +196,8 @@ pub const ImportBackend = struct {
         /// Drops the import or stream with `id`.
         cancel: *const fn (ptr: ?*anyopaque, id: u64) void,
         /// Starts the stream with `id`, like `start`. Null: no streams.
-        stream_start: ?*const fn (ptr: ?*anyopaque, id: u64, name: []const u8, arg: []const u8) anyerror!void = null,
+        /// `input_bytes` is the most that the page queues for `stream_send`.
+        stream_start: ?*const fn (ptr: ?*anyopaque, id: u64, name: []const u8, arg: []const u8, input_bytes: usize) anyerror!void = null,
         /// Gives the stream bytes. Errors: `error.WouldBlock`, `error.Closed`.
         stream_send: ?*const fn (ptr: ?*anyopaque, id: u64, bytes: []const u8) anyerror!void = null,
         /// Tells the stream that its queue has room after a refused item.
@@ -503,7 +504,7 @@ fn StreamWrapper(comptime Op: type) type {
             if (record.core.imports) |backend| {
                 record.started = true;
                 const start = backend.vtable.stream_start orelse return self.ctl.finish(record, .{ .failed = "this page has no streams" });
-                start(backend.ptr, record.id, Op.name, self.arg) catch |err| {
+                start(backend.ptr, record.id, Op.name, self.arg, self.ctl.budget.input_bytes) catch |err| {
                     std.log.warn("app task: stream {s} did not start: {t}", .{ Op.name, err });
                     self.ctl.finish(record, .{ .failed = "the stream did not start" });
                 };

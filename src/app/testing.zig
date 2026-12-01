@@ -136,7 +136,7 @@ pub const FakeImports = struct {
         self.canceled.append(self.gpa, id) catch {};
     }
 
-    fn streamStart(ptr: ?*anyopaque, id: u64, name: []const u8, arg: []const u8) anyerror!void {
+    fn streamStart(ptr: ?*anyopaque, id: u64, name: []const u8, arg: []const u8, _: usize) anyerror!void {
         try start(ptr, id, name, arg);
         const self: *FakeImports = @ptrCast(@alignCast(ptr.?));
         self.started.items[self.started.items.len - 1].stream = true;
