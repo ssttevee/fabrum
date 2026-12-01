@@ -7,6 +7,7 @@ Escape cancels. Other keys go on to the application.
 
 Usage: ibus_engine.py [ready-file]   (the file is made when the engine is active)
 """
+import os
 import sys
 
 import gi
@@ -15,6 +16,7 @@ gi.require_version("IBus", "1.0")
 from gi.repository import GLib, GObject, IBus  # noqa: E402
 
 NAME = "fabrum-test"
+LOG = os.environ.get("FABRUM_IBUS_LOG")
 
 
 class Engine(IBus.Engine):
@@ -36,6 +38,8 @@ class Engine(IBus.Engine):
         return False
 
     def do_process_key_event(self, keyval, keycode, state):
+        if LOG:
+            print("key", hex(keyval), hex(state), flush=True)
         if state & (IBus.ModifierType.RELEASE_MASK | IBus.ModifierType.CONTROL_MASK | IBus.ModifierType.MOD1_MASK):
             return False
         if ord("a") <= keyval <= ord("z"):

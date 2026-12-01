@@ -4,9 +4,10 @@
 #
 #   validate-session.sh <backend> [scale]
 #
-# backend: x11     Xvfb, real input from xdotool
+# backend: x11     Xvfb (start it first: `run.sh --xvfb`), real input from xdotool
 #          weston  headless Weston: no input device can be driven
-#          sway    headless sway (wlroots): real input from wtype and swaymsg
+#          sway    headless sway (wlroots): real input from wtype and a
+#                  virtual pointer (validate/vptr.c)
 # scale:   1 or 2. On X11 it sets GDK_SCALE. On Wayland the compositor
 #          output has that scale.
 #
@@ -46,7 +47,10 @@ record() { # record <PASS|FAIL|SKIP> <check> <detail>
 check() { # check <name> <command...>: the command prints its detail
     local name=$1 detail
     shift
-    if detail=$("$@" 2>&1); then record PASS "$name" "$detail"; else record FAIL "$name" "$detail"; fi
+    detail=$("$@" 2>&1)
+    local status=$?
+    detail=${detail//$'\n'/ }
+    if [ "$status" = 0 ]; then record PASS "$name" "$detail"; else record FAIL "$name" "$detail"; fi
 }
 skip() { record SKIP "$1" "$2"; }
 wanted() { [ -z "$only" ] || [[ " $only " == *" $1 "* ]]; }
@@ -94,8 +98,35 @@ CONF
         export SWAYSOCK=$socket
         export WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-* | grep -v lock | head -1)")
         export GDK_BACKEND=wayland
+        start_virtual_pointer
+        ;;
+    weston)
+        weston --backend=headless --renderer=pixman --socket=wayland-validate --scale="$scale" \
+            --width=1280 --height=800 >"$out/weston.log" 2>&1 &
+        pids+=($!)
+        wait_for 10 test -S "$XDG_RUNTIME_DIR/wayland-validate" || { echo "Weston did not start"; return 1; }
+        export WAYLAND_DISPLAY=wayland-validate
+        export GDK_BACKEND=wayland
+        wayland-info >"$out/weston-protocols.txt" 2>&1
         ;;
     esac
+}
+
+# Headless sway has no input device. `vptr` makes a virtual pointer (the
+# wlroots protocol) and takes its commands from a pipe.
+start_virtual_pointer() {
+    local protocol=$here/validate/wlr-virtual-pointer-unstable-v1.xml size width height
+    mkdir -p "$out/vptr"
+    wayland-scanner client-header "$protocol" "$out/vptr/wlr-virtual-pointer-unstable-v1-client-protocol.h" &&
+        wayland-scanner private-code "$protocol" "$out/vptr/protocol.c" &&
+        gcc -Wall -I"$out/vptr" -o "$out/vptr/vptr" "$here/validate/vptr.c" "$out/vptr/protocol.c" -lwayland-client || return 1
+    size=$(swaymsg -t get_outputs -r | python3 -c 'import json, sys; r = json.load(sys.stdin)[0]["rect"]; print(r["width"], r["height"])')
+    read -r width height <<<"$size"
+    mkfifo "$out/vptr/commands"
+    exec 9<>"$out/vptr/commands"
+    "$out/vptr/vptr" "$width" "$height" <"$out/vptr/commands" >"$out/vptr/log" 2>&1 &
+    pids+=($!)
+    wait_for 10 grep -q ready "$out/vptr/log" || { echo "vptr did not start"; cat "$out/vptr/log"; return 1; }
 }
 
 # ---- input drivers: x11 (xdotool) and sway (wtype, swaymsg) -------------------
@@ -115,15 +146,44 @@ mouse_to() {
     read -r px py < <(point "$1" "$2")
     case $backend in
     x11) xdotool mousemove --window "$win_id" "$px" "$py" ;;
-    sway) swaymsg -q "seat seat0 cursor set $px $py" ;;
+    sway) echo "move $px $py" >&9 ;;
     esac
 }
-mouse_down() { case $backend in x11) xdotool mousedown 1 ;; sway) swaymsg -q "seat seat0 cursor press button1" ;; esac; }
-mouse_up() { case $backend in x11) xdotool mouseup 1 ;; sway) swaymsg -q "seat seat0 cursor release button1" ;; esac; }
+mouse_down() { case $backend in x11) xdotool mousedown 1 ;; sway) echo down >&9 ;; esac; }
+mouse_up() { case $backend in x11) xdotool mouseup 1 ;; sway) echo up >&9 ;; esac; }
 click_at() { mouse_to "$1" "$2"; sleep 0.15; mouse_down; sleep 0.1; mouse_up; sleep 0.15; }
-wheel_down() { case $backend in x11) xdotool click 5 ;; sway) swaymsg -q "seat seat0 cursor press button5"; swaymsg -q "seat seat0 cursor release button5" ;; esac; }
-key() { case $backend in x11) xdotool key "$1" ;; sway) wtype -k "$1" ;; esac; }
-type_text() { case $backend in x11) xdotool type --delay 80 "$1" ;; sway) wtype -d 80 "$1" ;; esac; }
+wheel_down() { case $backend in x11) xdotool click 5 ;; sway) echo "wheel 1" >&9 ;; esac; }
+# wtype makes a virtual keyboard for each call. The seat sends the window a
+# leave and an enter for it, so a call starts with a pause (-s 300) that lets
+# GTK see the keymap, and a pre-edit does not live from one call to the next.
+key() { case $backend in x11) xdotool key "$1" ;; sway) wtype -s 300 -k "$1"; sleep 0.2 ;; esac; }
+type_text() { case $backend in x11) xdotool type --delay 80 "$1" ;; sway) wtype -s 300 -d 80 "$1"; sleep 0.2 ;; esac; }
+# type_seq text:abc key:Name pause:MS ... : one keyboard session
+type_seq() {
+    local item args=()
+    case $backend in
+    x11)
+        for item in "$@"; do
+            case $item in
+            text:*) xdotool type --delay 80 "${item#text:}" ;;
+            key:*) xdotool key "${item#key:}" ;;
+            pause:*) sleep "$(awk -v ms="${item#pause:}" 'BEGIN { print ms / 1000 }')" ;;
+            esac
+        done
+        ;;
+    sway)
+        args=(-s 300)
+        for item in "$@"; do
+            case $item in
+            text:*) args+=(-d 80 "${item#text:}") ;;
+            key:*) args+=(-k "${item#key:}") ;;
+            pause:*) args+=(-s "${item#pause:}") ;;
+            esac
+        done
+        wtype "${args[@]}"
+        ;;
+    esac
+}
 center() { # center <key>: the middle of a control
     local x y w h
     read -r x y w h < <(rect "$1")
@@ -274,13 +334,16 @@ check_atspi() {
 
 # ---- input method (ibus with the test engine) --------------------------------------
 
+# The keys go in one call and the checks watch the app while it runs: the
+# pauses are long enough for each state to be seen.
 check_ime_entry() {
     click_on entry
     wait_for 5 focus_is GtkEntry || { echo "focus '$(quoted focus)'"; return 1; }
-    type_text ni
-    wait_for 5 is_field entry_composing 1 || { echo "the entry shows no pre-edit"; return 1; }
-    is_quoted text "" || { echo "the model changed during the pre-edit: '$(quoted text)'"; return 1; }
-    key space
+    type_seq text:ni pause:2500 key:space &
+    local keys=$!
+    wait_for 8 is_field entry_composing 1 || { echo "the entry shows no pre-edit"; wait "$keys"; return 1; }
+    is_quoted text "" || { echo "the model changed during the pre-edit: '$(quoted text)'"; wait "$keys"; return 1; }
+    wait "$keys"
     wait_for 5 is_quoted text 日本 || { echo "text='$(quoted text)'"; return 1; }
     wait_for 5 is_field entry_composing 0 || { echo "the composition did not end"; return 1; }
     echo "pre-edit held the model; commit gave '日本'"
@@ -288,16 +351,15 @@ check_ime_entry() {
 check_ime_drawn() {
     click_on editor_box
     wait_for 5 focus_is canvas || { echo "focus '$(quoted focus)'"; return 1; }
-    type_text ka
-    wait_for 5 is_quoted preedit KA || { echo "preedit='$(quoted preedit)'"; return 1; }
-    is_quoted editor "" || { echo "the pre-edit went into the text: '$(quoted editor)'"; return 1; }
-    key space
-    wait_for 5 is_quoted editor 日本 || { echo "editor='$(quoted editor)'"; return 1; }
-    is_quoted preedit "" || { echo "the pre-edit stayed after the commit"; return 1; }
-    type_text x
-    wait_for 5 is_quoted preedit X || { echo "preedit='$(quoted preedit)'"; return 1; }
-    key Escape
-    wait_for 5 is_quoted preedit "" || { echo "Escape did not cancel the pre-edit"; return 1; }
+    type_seq text:ka pause:2500 key:space pause:2500 text:x pause:2500 key:Escape &
+    local keys=$!
+    wait_for 8 is_quoted preedit KA || { echo "preedit='$(quoted preedit)'"; wait "$keys"; return 1; }
+    is_quoted editor "" || { echo "the pre-edit went into the text: '$(quoted editor)'"; wait "$keys"; return 1; }
+    wait_for 8 is_quoted editor 日本 || { echo "editor='$(quoted editor)'"; wait "$keys"; return 1; }
+    is_quoted preedit "" || { echo "the pre-edit stayed after the commit"; wait "$keys"; return 1; }
+    wait_for 8 is_quoted preedit X || { echo "preedit='$(quoted preedit)'"; wait "$keys"; return 1; }
+    wait_for 8 is_quoted preedit "" || { echo "Escape did not cancel the pre-edit"; wait "$keys"; return 1; }
+    wait "$keys"
     is_quoted editor 日本 || { echo "the cancelled pre-edit changed the text: '$(quoted editor)'"; return 1; }
     echo "pre-edit shown apart, commit gave '日本', Escape cancelled"
 }
@@ -318,7 +380,7 @@ run_ime() {
 
 # ---- run ----------------------------------------------------------------------------
 
-start_display
+if [ "$backend" != x11 ]; then start_display || exit 1; fi
 if [ "$backend" = x11 ]; then export GDK_SCALE=$scale; fi
 export GTK_A11Y=atspi
 
@@ -339,8 +401,8 @@ wanted atspi && check "atspi: roles and names of the controls" check_atspi
 
 if wanted input; then
     if [ "$backend" = weston ]; then
-        for name in click type tab "drawn typing" wheel slider; do
-            skip "input: $name" "headless Weston has no virtual pointer or keyboard protocol"
+        for name in "click a button" "type in a text field" "Tab moves focus between controls" "type in the drawn editor" "wheel scrolls the scroll view" "drag the slider"; do
+            skip "input: $name" "headless Weston 13 has no wl_seat and no virtual input protocol (weston-protocols.txt)"
         done
     else
         check "input: click a button" check_click
@@ -354,8 +416,8 @@ fi
 
 if wanted ime; then
     if [ "$backend" = weston ]; then
-        skip "ime: native entry" "headless Weston has no input device to type with"
-        skip "ime: drawn editor" "headless Weston has no input device to type with"
+        skip "ime: native entry shows a pre-edit and commits" "headless Weston 13 has no wl_seat, so nothing can type"
+        skip "ime: drawn editor shows a pre-edit and commits" "headless Weston 13 has no wl_seat, so nothing can type"
     else
         run_ime
     fi
