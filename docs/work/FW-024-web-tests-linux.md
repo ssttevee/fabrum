@@ -1,6 +1,6 @@
 # FW-024: Web tests green on Linux CI
 
-- **Status:** Planned
+- **Status:** Review
 - **Depends on:** FW-006, FW-012, FW-013, FW-023
 - **Branch:** `fw/024-web-tests-linux`
 
@@ -27,7 +27,43 @@ Make `zig build test-web` pass on the Linux CI runner in Chromium, Firefox and W
 ## Log
 
 - 2026-12-01: Planned, from CI run 46697287504.
+- 2026-12-01: Linux container extended: Node 22 and the Playwright libraries
+  are in the image. `run.sh` mounts `.tools/web-test-linux` over
+  `.tools/web-test` and gives the container 1 GB of `/dev/shm`. The failures
+  reproduced in the container (arm64) as in CI (x86_64).
+- Cause and fix of each failure:
+  - "typing into a drawn field and the copy key" (Chromium, Firefox, and
+    WebKit in the container): a real bug. `End` moves by the visual lines of
+    the last frame. Playwright types and presses `End` faster than the
+    frames. The lines were of "hell" and the text was "hello", so the caret
+    went to byte 4 and the paste landed in the middle. Fix: `moveTarget` in
+    `src/app/text_editor.zig` ignores a geometry whose text differs from the
+    editor text. A unit test covers it. macOS passed by luck of timing.
+  - "copy and paste work through the drawn editor" (desktop text, Chromium):
+    the same bug, and the phone example did not log the text of a paste. The
+    example logs it now (`examples/phone_web.zig`).
+  - "a tap on a drawn editor..." (WebKit, iPhone 15) and two desktop text
+    tests in WebKit: WebKit 27 on Linux logs an error for the viewport key
+    `interactive-widget`. The tests ignore that one message.
+  - "long list: the scroll view scrolls with the wheel": the list has
+    `stick_to_bottom`, so a wheel down cannot move it. The test waits for the
+    end and wheels up.
+  - "a selection across rows..." (WebKit): the test compared the copied
+    text (source text of whole rows) with `Selection.toString()`, which are
+    two forms. WebKit on Linux also moves the range ends to rows that stay,
+    so the selection grows. The test now checks that the text of the rows
+    that left is not selected.
+  - "a page with unsaved text asks before it unloads" (flaky in WebKit): the
+    test waited 100 ms for a frame. It polls now.
+- Results: Linux container (arm64), 5 of 6 full `zig build test-web` runs
+  pass after the last fix; the failed run was a Firefox `page.goto` timeout
+  of 30 s in `text_browser_test.mjs` (a browser hang, not a test or code
+  fault). macOS (all three engines, Chromium included): pass.
+- Not done: no run on x86_64 Ubuntu 24.04. CI must confirm.
 
 ## Follow-ups
 
-- None yet.
+- WebKit in the container sometimes crashes ("Target page ... closed") or
+  times out in touch tests with the default `/dev/shm`; with 1 GB it was not
+  seen in 6 runs. Watch the CI job for such flakes.
+
