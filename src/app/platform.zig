@@ -49,6 +49,7 @@
 //! | `menu` | `NSMenu` popup | `GtkPopoverMenu` | a menu drawn by fabrum |
 //! | `editText` | not provided | not provided | `error.Unsupported`; drawn fields take keys |
 //! | `openFile`, `openDirectory` | `NSOpenPanel` | `GtkFileDialog` | `error.Unsupported` |
+//! | `openFileData` | not provided | not provided | `error.Unsupported` (the web provides it) |
 //! | `writeClipboard`, `readClipboard` | `NSPasteboard` | `GdkClipboard` (read is async) | a clipboard private to the program |
 //! | `quit`, `close`, `cancelClose` | coordinated quit, window close, cancellation | coordinated quit, window close, cancellation | `error.Unsupported` |
 //!
@@ -176,6 +177,10 @@ pub const Services = struct {
         /// Shows a chooser for one existing file, and later sends its path,
         /// or null if the user cancelled, through `reply`, from any thread.
         openFile: ?*const fn (ptr: *anyopaque, request: *const FileRequest, reply: Reply) Error!void = null,
+        /// Shows a chooser for one existing file, and later sends its name
+        /// and its bytes, or null if the user cancelled, through `reply`.
+        /// For hosts where the app can not open a path itself (the web).
+        openFileData: ?*const fn (ptr: *anyopaque, request: *const FileRequest, reply: FileReply) Error!void = null,
         /// Shows a chooser for a directory, and later sends its path or
         /// null through `reply`.
         openDirectory: ?*const fn (ptr: *anyopaque, request: *const FileRequest, reply: Reply) Error!void = null,
@@ -278,6 +283,26 @@ pub const Reply = struct {
 
     pub fn send(self: Reply, text: ?[]const u8) Allocator.Error!void {
         try message.postText(self.poster, self.handler, text);
+    }
+};
+
+/// A file that a chooser gave the app: its name, and all of its bytes.
+/// `name` has no directory: a host that can not give a path (the web) gives
+/// only the name.
+pub const File = struct {
+    name: []const u8,
+    bytes: []const u8,
+};
+
+/// Where a host sends a chosen file, or null for none (a cancelled
+/// chooser). Thread-safe; the name and the bytes are copied, and the
+/// message borrows the copy until `update` has run.
+pub const FileReply = struct {
+    poster: Poster,
+    handler: Handler(?File),
+
+    pub fn send(self: FileReply, file: ?File) Allocator.Error!void {
+        try message.postFile(self.poster, self.handler, file);
     }
 };
 

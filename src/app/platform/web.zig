@@ -40,7 +40,9 @@
 //! - The runtime gets its `std.Io` from `io`: a clock from `performance.now()`
 //!   and random bytes from `crypto.getRandomValues`, and nothing else.
 //! - Logs go to `console`.
-//! - Services (dialogs, clipboard, choosers) are not provided yet.
+//! - Services (dialogs, menus, the clipboard, a file chooser) are `Services`
+//!   of `services.Host`, and the page URL has an API in `services`
+//!   (`location`, `push`, `replace`, `onPopState`).
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
@@ -53,6 +55,9 @@ const Color = fabrum.Color;
 const native = @import("../native.zig");
 const input = @import("../input.zig");
 const keys = @import("web/keys.zig");
+/// The services of the page (dialogs, menus, clipboard, file chooser) and
+/// the page URL: `location`, `push`, `replace`, `onPopState`.
+pub const services = @import("web/services.zig");
 
 comptime {
     if (!builtin.target.cpu.arch.isWasm()) @compileError("fabrum: the web platform needs a wasm target (wasm32-freestanding)");
@@ -252,6 +257,8 @@ pub fn App(comptime RootComponent: type) type {
         /// Frames run, for tests: an idle page runs none.
         frames: u32 = 0,
         shown_cursor: input.Cursor = .default,
+        /// The services of the page (`services.zig`).
+        host: services.Host,
 
         const Self = @This();
         pub const Root = RootComponent;
@@ -265,6 +272,7 @@ pub fn App(comptime RootComponent: type) type {
                 .runtime = undefined,
                 .props = props,
                 .viewport = viewport,
+                .host = .init(gpa),
             };
             errdefer self.renderer.deinit();
             const bg = look.window_background;
@@ -273,6 +281,7 @@ pub fn App(comptime RootComponent: type) type {
                 .io = io,
                 .text_context = self.renderer.text_context,
                 .platform = .{ .ptr = self, .vtable = &platform_vtable },
+                .services = self.host.services(),
                 .capabilities = capabilities(flags),
                 .theme = look,
                 .keymap = if (flags & Flags.apple != 0) .macos else .linux,
@@ -284,6 +293,7 @@ pub fn App(comptime RootComponent: type) type {
 
         pub fn deinit(self: *Self) void {
             self.runtime.deinit();
+            self.host.deinit();
             self.renderer.deinit();
             self.* = undefined;
         }
@@ -515,6 +525,13 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
             if (started) instance.focusMove(forward != 0);
         }
 
+        /// The page is about to unload: whether the app lets it (a close guard
+        /// asks the app; see `Runtime.shouldClose`).
+        fn shouldClose() callconv(.c) u32 {
+            if (!started) return 1;
+            return if (instance.runtime.shouldClose(.window) catch true) 1 else 0;
+        }
+
         fn scratchPtr() callconv(.c) [*]u8 {
             return &scratch;
         }
@@ -542,6 +559,8 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
         @export(&exports.key, .{ .name = "fabrum_key" });
         @export(&exports.text, .{ .name = "fabrum_text" });
         @export(&exports.focusMove, .{ .name = "fabrum_focus_move" });
+        @export(&exports.shouldClose, .{ .name = "fabrum_should_close" });
+        services.exportServices();
         @export(&exports.scratchPtr, .{ .name = "fabrum_scratch" });
         @export(&exports.alloc, .{ .name = "fabrum_alloc" });
         @export(&exports.free, .{ .name = "fabrum_free" });
@@ -550,4 +569,5 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
 
 test {
     _ = keys;
+    _ = services;
 }

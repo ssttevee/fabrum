@@ -444,9 +444,22 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     addSegmentation(b, fabrum, wasm, web_optimize);
 
     const web_step = b.step("web", "Build the web examples into zig-out/web (wasm32-freestanding, with the page script)");
-    const examples = [_]struct { name: []const u8, source: []const u8, page: []const u8 }{
-        .{ .name = "counter", .source = "examples/counter_web.zig", .page = "examples/web/counter.html" },
+    const examples = [_]struct { name: []const u8, title: []const u8, source: []const u8, page: []const u8 }{
+        .{ .name = "counter", .title = "Counter", .source = "examples/counter_web.zig", .page = "examples/web/counter.html" },
+        .{ .name = "services", .title = "Services", .source = "examples/services_web.zig", .page = "examples/web/services.html" },
     };
+    // the PWA files are made from templates by a tool that runs on the build machine
+    const pack = b.addExecutable(.{
+        .name = "web_pack",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("build/web_pack.zig"),
+            .target = b.graph.host,
+        }),
+    });
+    const web_dir = "src/app/platform/web/";
+    // what each example's folder gets as it is, next to its page and module
+    const shared = [_][]const u8{ "fabrum.js", "services.js", "pwa/pwa.js", "pwa/icon-192.png", "pwa/icon-512.png" };
+    web_step.dependOn(&b.addInstallFileWithDir(b.path("examples/web/index.html"), .{ .custom = "web" }, "index.html").step);
     var counter_wasm: ?std.Build.LazyPath = null;
     for (examples) |example| {
         const exe = b.addExecutable(.{
@@ -465,8 +478,22 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
         web_step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = dir } }).step);
         // `zig build test` also checks that each web example compiles
         test_step.dependOn(&exe.step);
-        web_step.dependOn(&b.addInstallFileWithDir(b.path("src/app/platform/web/fabrum.js"), dir, "fabrum.js").step);
         web_step.dependOn(&b.addInstallFileWithDir(b.path(example.page), dir, "index.html").step);
+
+        const run = b.addRunArtifact(pack);
+        const generated = run.addOutputDirectoryArg(b.fmt("web-pwa-{s}", .{example.name}));
+        run.addArg(example.title);
+        run.addFileArg(b.path(web_dir ++ "pwa/sw.js"));
+        run.addFileArg(b.path(web_dir ++ "pwa/manifest.webmanifest"));
+        // the files that the service worker caches: the page and everything that it loads
+        run.addPrefixedFileArg("index.html=", b.path(example.page));
+        run.addFileArg(exe.getEmittedBin());
+        for (shared) |file| {
+            const source = b.path(b.fmt("{s}{s}", .{ web_dir, file }));
+            run.addFileArg(source);
+            web_step.dependOn(&b.addInstallFileWithDir(source, dir, std.fs.path.basename(file)).step);
+        }
+        web_step.dependOn(&b.addInstallDirectory(.{ .source_dir = generated, .install_dir = dir, .install_subdir = "" }).step);
         if (std.mem.eql(u8, example.name, "counter")) counter_wasm = exe.getEmittedBin();
     }
 

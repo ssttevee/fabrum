@@ -20,6 +20,8 @@
 //     scratch, alloc, free
 // Memory can grow in any call, so no view of it is kept across calls.
 
+import { Services } from "./services.js";
+
 const MAGIC = 0x32524246;
 const VERSION = 1;
 
@@ -114,6 +116,24 @@ export class Fabrum {
         view.setFloat32(out + 4, height, true);
       },
       draw: (layer, ptr, len) => this.draw(layer, new DataView(this.memory.buffer, ptr, len)),
+      ...this.serviceImports(),
+    };
+  }
+
+  // ---- services (see services.js) ----
+  // `env.services` is optional: a page without it (a test in Node) answers
+  // every request with "unsupported".
+
+  serviceImports() {
+    const env = this.env;
+    return {
+      service: (kind, id, ptr, len) => env.services?.request(kind, id, this.string(ptr, len)) ?? 0,
+      location_get: (ptr, cap) => {
+        const bytes = this.encoder.encode(env.services?.location() ?? "");
+        if (bytes.length <= cap) new Uint8Array(this.memory.buffer, ptr, bytes.length).set(bytes);
+        return bytes.length;
+      },
+      location_set: (mode, ptr, len) => (env.services ? env.services.setLocation(mode, this.string(ptr, len)) : 1),
     };
   }
 
@@ -530,6 +550,8 @@ function deviceFlags() {
  * Response, or bytes. `options.element` is the host element: the canvas
  * layers are its children, and it takes input. It gets `position: relative`
  * unless it is positioned. Without one, a full-window element is made.
+ * `options.base` is the URL that the app's relative page URLs resolve against
+ * (see `app.platform.web.services`); it defaults to the directory of the page.
  * Returns the `Fabrum` host.
  */
 export async function start(source, options = {}) {
@@ -580,6 +602,9 @@ export async function start(source, options = {}) {
     },
   };
 
+  // the services of the page: dialogs, menus, clipboard, file chooser, the page URL
+  const services = new Services({ host, window, base: options.base });
+  env.services = services;
   const fabrum = new Fabrum(env);
   await fabrum.load(source);
   const size = () => {
@@ -588,6 +613,7 @@ export async function start(source, options = {}) {
   };
   const [width, height, dpr] = size();
   if (!fabrum.start(width, height, dpr, deviceFlags())) throw new Error("fabrum: the app failed to start; see the console");
+  services.attach(fabrum);
   attachInput(fabrum, host, size);
   watchSize(fabrum, host, size);
   return fabrum;
@@ -717,7 +743,7 @@ function attachInput(fabrum, host, size) {
   // ---- focus ----
   host.addEventListener("focus", () => {
     // reached by the keyboard (Tab): focus the first drawn element, or the last for Shift-Tab
-    if (host.matches(":focus-visible")) fabrum.focusMove(!lastShift);
+    if (host.matches(":focus-visible") && !fabrum.env.services?.restoringFocus) fabrum.focusMove(!lastShift);
   });
   host.addEventListener("blur", () => {
     clearLongPress();
