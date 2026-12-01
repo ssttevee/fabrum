@@ -1,6 +1,6 @@
 # FW-019: Timed frames on AppKit and GTK
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** none
 - **Branch:** `fw/019-host-timed-frames`
 
@@ -35,6 +35,7 @@ Make the AppKit and GTK hosts run a frame when the runtime asks for one in the f
 - 2026-12-01: Results. `zig build test` and `zig build test -Dplatform=native` pass on this Mac. `zig build test-windows -Dplatform=native` passes. `tools/linux/run.sh --xvfb` and `--weston` with `zig build test-windows -Dplatform=gtk` pass. `zig build test -Dplatform=gtk` in the container has 1 failure: `render.cairo.test.rich text draws runs, backgrounds and decorations` (`link_pixels > 20`). This code is not part of the change. I did not run it on `trunk`.
 - 2026-12-01: `zig build test` sometimes prints `failed command` lines for test binaries that logged watchdog warnings while other builds loaded the machine. The exit code was 0 each time.
 - 2026-12-01: Review by a Codex agent, 2 findings. (1) Fixed: the scroller style can change while the window is idle. The shell now observes `NSPreferredScrollerStyleDidChangeNotification` and requests a frame for each window. (2) Rejected: the gutter stays reserved when a classic scroller is hidden because the content is short. A gutter that follows the scroller makes the text wrap again when the scroller shows, which can flip the layout in a loop. The cost is 15 points of right margin. It is in `docs/platforms.md`.
+- 2026-12-01: Merged into `trunk`. Orchestrator answers: timers of hidden windows stay a follow-up (an app can stop declaring its timers when it hides a window). The Cairo rich text test failure in the Linux container is checked against the CI Linux job of `trunk`.
 
 ## Follow-ups
 
