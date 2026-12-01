@@ -25,6 +25,8 @@ pub const Services = struct {
         result: []u8 = &.{},
         subscribed: bool = false,
         pushes: u32 = 0,
+        /// Whether the view declares an alert.
+        alert: bool = false,
 
         pub fn deinit(self: *State, gpa: std.mem.Allocator) void {
             gpa.free(self.draft);
@@ -48,6 +50,8 @@ pub const Services = struct {
         chosen: ?app.platform.File,
         moved: ?[]const u8,
         closing: app.platform.CloseReason,
+        show_alert,
+        alerted: usize,
     };
 
     fn setResult(state: *State, gpa: std.mem.Allocator, comptime format: []const u8, args: anytype) !void {
@@ -113,6 +117,11 @@ pub const Services = struct {
                 try setResult(state, ctx.gpa, "closing", .{});
                 try ctx.cancelClose();
             },
+            .show_alert => state.alert = true,
+            .alerted => |index| {
+                state.alert = false;
+                try setResult(state, ctx.gpa, "alert={d}", .{index});
+            },
             .moved => |url| try setResult(state, ctx.gpa, "moved {s}", .{url orelse ""}),
         }
     }
@@ -141,9 +150,17 @@ pub const Services = struct {
             try widgets.button(ui, "file", .{ .label = "Open file", .on_click = on.bind(.file_data) });
             try widgets.button(ui, "folder", .{ .label = "Folder", .on_click = on.bind(.directory) });
             try widgets.button(ui, "push", .{ .label = "Push URL", .on_click = on.bind(.push) });
+            try widgets.button(ui, "alert", .{ .label = "Alert", .on_click = on.bind(.show_alert) });
         }
         try widgets.textField(ui, "draft", .{ .text = state.draft, .placeholder = "Type here", .on_change = on.handler(.typed) });
         try ui.text(state.result, .{ .color = theme.secondary_text });
+        // a declared alert: shown by the page's services while the view declares it
+        if (state.alert) try app.dialogs.alert(ui, "alert", .{
+            .title = "Apply settings?",
+            .message = "The settings change at once.",
+            .buttons = &.{ "Apply", "Cancel" },
+            .on_response = on.handler(.alerted),
+        });
     }
 };
 

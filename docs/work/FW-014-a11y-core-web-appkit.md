@@ -19,6 +19,7 @@ Make drawn content accessible: semantics, an accessibility tree, and bridges for
 - `Harness` queries by role and label.
 - Document it in `docs/app.md` and the design record.
 - A keyboard exit policy for drawn focus on the web: Tab must be able to leave the host element (from FW-003).
+- Reuse `Runtime.focusWraps` (from FW-005) for the Tab exit from drawn focus.
 
 ## Acceptance criteria
 

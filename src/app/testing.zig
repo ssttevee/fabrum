@@ -783,11 +783,19 @@ pub fn TextIterator(comptime Text: type) type {
     };
 }
 
-/// The first unit of `context` whose `Text` is exactly `string`, or null.
+/// The first unit of `context` whose `Text` (or rich text paragraph) is
+/// exactly `string`, or null.
 pub fn findText(comptime Text: type, context: *const layout.Context, string: []const u8) ?*const layout.Unit {
-    var it: TextIterator(Text) = .init(context);
-    while (it.next()) |found| {
-        if (std.mem.eql(u8, found.content.text, string)) return found.unit;
+    for (context.units.items) |*unit| {
+        if (unit.data != .content) continue;
+        const content = unit.data.content;
+        // text in a selection scope is a rich text paragraph
+        if (content.vtable.rich_text) |rich| {
+            if (std.mem.eql(u8, rich.text(content), string)) return unit;
+            continue;
+        }
+        const text = Text.asTextContent(content) orelse continue;
+        if (std.mem.eql(u8, text.text, string)) return unit;
     }
     return null;
 }

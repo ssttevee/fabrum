@@ -24,6 +24,8 @@ export const KIND = {
   cancelClose: 10,
 };
 
+import { EVENTS } from "./controls.js";
+
 const STYLE_ID = "fabrum-services-style";
 const STYLE = `
 dialog.fabrum-dialog { max-width: min(28rem, calc(100vw - 2rem)); padding: 1rem 1.25rem; border-radius: 10px; font: 14px system-ui, sans-serif; }
@@ -72,8 +74,9 @@ export class Services {
   /** Connects the services to the running app, and listens for the page's events. */
   attach(fabrum) {
     this.fabrum = fabrum;
-    this.win.addEventListener("popstate", () => this.callWithText("fabrum_popstate", this.location()));
-    this.win.addEventListener("beforeunload", (event) => {
+    this.onPopState = () => this.callWithText("fabrum_popstate", this.location());
+    this.win.addEventListener("popstate", this.onPopState);
+    this.onBeforeUnload = (event) => {
       if (this.closeApproved || typeof fabrum.exports?.fabrum_should_close !== "function") return;
       const ok = fabrum.enter((e) => e.fabrum_should_close()) !== 0;
       if (!ok) {
@@ -81,7 +84,17 @@ export class Services {
         event.preventDefault();
         event.returnValue = "";
       }
-    });
+    };
+    this.win.addEventListener("beforeunload", this.onBeforeUnload);
+  }
+
+  /** Takes the page listeners off, and closes what is open. Answers to open requests are lost. */
+  dispose() {
+    this.closeDialog(null);
+    this.closeMenu(null);
+    if (this.onPopState) this.win.removeEventListener("popstate", this.onPopState);
+    if (this.onBeforeUnload) this.win.removeEventListener("beforeunload", this.onBeforeUnload);
+    this.fabrum = null;
   }
 
   // ---- the requests ----
@@ -246,7 +259,7 @@ export class Services {
    * Shows a modal `<dialog>`. `build(dialog, done)` fills it; `done(value)` ends it
    * once. Escape ends it with `null`. A dialog that is already open ends with `null`.
    */
-  openDialog(label, build, onDone, role = "alertdialog") {
+  openDialog(label, build, onDone, role = "alertdialog", owner = null) {
     this.ensureStyle();
     this.closeMenu(null);
     this.closeDialog(null);
@@ -256,7 +269,8 @@ export class Services {
     dialog.setAttribute("role", role);
     if (label) dialog.setAttribute("aria-label", label);
     let finished = false;
-    const done = (value) => {
+    let escaped = false;
+    const done = (value, silent = false) => {
       if (finished) return;
       finished = true;
       if (this.dialog?.element === dialog) this.dialog = null;
@@ -267,21 +281,61 @@ export class Services {
       } finally {
         this.restoreFocus(previous);
       }
-      onDone(value);
+      if (!silent) onDone(value, escaped);
     };
     dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
+      escaped = true;
       done(null);
     });
     build(dialog, done);
     this.doc.body.append(dialog);
-    this.dialog = { element: dialog, done };
+    this.dialog = { element: dialog, done, owner };
     dialog.showModal();
     return dialog;
   }
 
   closeDialog(value) {
     this.dialog?.done(value);
+  }
+
+  // ---- declared alerts (`app.dialogs.alert`) ----
+
+  /**
+   * Shows the alert that a view declared (a record of `controls.js`). A button
+   * answers it with a `response` event. Escape answers with a button named
+   * "Cancel", if there is one; otherwise the alert stays until a button is used.
+   */
+  showAlert(controls, rec, { title, message, buttons }) {
+    // not inside the call of the module that made it: see `request`
+    queueMicrotask(() => {
+      if (!controls.records.has(rec.handle)) return;
+      const dialog = this.openDialog(
+        title,
+        (d, done) => {
+          this.heading(d, title, message);
+          this.buttons(d, buttons, 0, (index) => done(index));
+        },
+        (index, escaped) => {
+          if (index === null) {
+            // another dialog took its place: the alert is still declared, and the app shows it again later
+            if (!escaped) return;
+            const cancel = buttons.findIndex((b) => b.toLowerCase() === "cancel");
+            if (cancel < 0) return this.showAlert(controls, rec, { title, message, buttons });
+            index = cancel;
+          }
+          if (controls.records.has(rec.handle)) controls.emit(rec, EVENTS.response, index);
+        },
+        "alertdialog",
+        rec,
+      );
+      dialog.querySelectorAll("button")[0]?.focus();
+    });
+  }
+
+  /** The view no longer declares the alert: it goes away without an answer. */
+  dismissAlert(rec) {
+    if (this.dialog?.owner === rec) this.dialog.done(null, true);
   }
 
   heading(dialog, title, text) {
@@ -535,7 +589,7 @@ export class Services {
     input.addEventListener("change", () => finish(input.files?.[0] ?? null));
     // Playwright's Firefox sends `cancel` before `change` for a chosen file, so a
     // cancel waits a moment for a change that follows it
-    input.addEventListener("cancel", () => setTimeout(() => finish(input.files?.[0] ?? null), 250));
+    input.addEventListener("cancel", () => setTimeout(() => finish(input.files?.[0] ?? null), 1000));
     this.doc.body.append(input);
     // the call runs inside the click that asked: the browser allows the chooser
     input.click();

@@ -102,7 +102,7 @@ pub const Host = struct {
         defer out.deinit();
         out.writer.print("{f}", .{std.json.fmt(value, .{})}) catch return error.OutOfMemory;
         const text = out.written();
-        if (imports.service(@intFromEnum(kind), id, text.ptr, @intCast(text.len)) == 0) return error.Unsupported;
+        if (imports.service(@backingInt(kind), id, text.ptr, @intCast(text.len)) == 0) return error.Unsupported;
     }
 
     /// Keeps a reply until the page answers. Returns the request number.
@@ -170,14 +170,14 @@ pub const Host = struct {
     }
 
     fn writeClipboard(_: *anyopaque, text: []const u8) platform.Services.Error!void {
-        if (imports.service(@intFromEnum(Kind.clipboard_write), 0, text.ptr, @intCast(text.len)) == 0) return error.Unsupported;
+        if (imports.service(@backingInt(Kind.clipboard_write), 0, text.ptr, @intCast(text.len)) == 0) return error.Unsupported;
     }
 
     fn readClipboard(ptr: *anyopaque, reply: platform.Reply) platform.Services.Error!void {
         const self = from(ptr);
         const id = try self.wait(.{ .text = reply });
         errdefer _ = self.pending.remove(id);
-        if (imports.service(@intFromEnum(Kind.clipboard_read), id, "", 0) == 0) return error.Unsupported;
+        if (imports.service(@backingInt(Kind.clipboard_read), id, "", 0) == 0) return error.Unsupported;
     }
 
     /// Nothing quits a page.
@@ -186,11 +186,11 @@ pub const Host = struct {
     /// A page can close only a window that a script opened. The script tries,
     /// and it stops the `beforeunload` guard from asking again.
     fn close(_: *anyopaque) void {
-        _ = imports.service(@intFromEnum(Kind.close), 0, "", 0);
+        _ = imports.service(@backingInt(Kind.close), 0, "", 0);
     }
 
     fn cancelClose(_: *anyopaque) void {
-        _ = imports.service(@intFromEnum(Kind.cancel_close), 0, "", 0);
+        _ = imports.service(@backingInt(Kind.cancel_close), 0, "", 0);
     }
 
     fn take(self: *Host, id: u32) ?Pending {

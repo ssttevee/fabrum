@@ -315,6 +315,19 @@ pub fn build(b: *std.Build) void {
         window_tests.dependOn(&b.addFail("test-windows requires -Dplatform=native on macOS or Windows, or -Dplatform=gtk").step);
     }
 
+    if (features.gtk) {
+        const fixture = b.addExecutable(.{
+            .name = "gtk-validate-fixture",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("test/gtk_linux_fixture.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "fabrum", .module = mod }},
+            }),
+        });
+        b.step("gtk-validate-fixture", "Build the program that tools/linux/validate.sh drives").dependOn(&b.addInstallArtifact(fixture, .{}).step);
+    }
+
     const overlay_tests = b.step("test-overlays", "Run native overlay integration tests (requires a desktop)");
     if (win32_overlays) |exe| {
         const run = b.addRunArtifact(exe);
@@ -358,6 +371,7 @@ pub fn build(b: *std.Build) void {
     guide_docs.addOption([]const u8, "services", @embedFile("docs/guides/services.md"));
     guide_docs.addOption([]const u8, "testing", @embedFile("docs/guides/testing.md"));
     guide_docs.addOption([]const u8, "timers_and_animation", @embedFile("docs/guides/timers-and-animation.md"));
+    guide_docs.addOption([]const u8, "virtual_lists", @embedFile("docs/guides/virtual-lists.md"));
     guide_docs.addOption([]const u8, "widgets_and_input", @embedFile("docs/guides/widgets-and-input.md"));
     guide_docs.addOption([]const u8, "writing_a_platform", @embedFile("docs/guides/writing-a-platform.md"));
     guide_docs.addOption([]const u8, "writing_a_renderer", @embedFile("docs/guides/writing-a-renderer.md"));
@@ -399,6 +413,7 @@ fn addExamples(b: *std.Build, test_step: *std.Build.Step, mod: *std.Build.Module
         .{ .name = "counter", .source = "examples/counter.zig", .needs_window = true },
         .{ .name = "windows", .source = "examples/windows.zig", .needs_window = true },
         .{ .name = "overlay", .source = "examples/overlay.zig", .needs_window = true },
+        .{ .name = "long-list", .source = "examples/long_list.zig", .needs_window = true },
         .{ .name = "tasks", .source = "examples/tasks.zig" },
         .{ .name = "headless", .source = "examples/headless.zig" },
         .{ .name = "layout-only", .source = "examples/layout_only.zig" },
@@ -426,7 +441,7 @@ fn addExamples(b: *std.Build, test_step: *std.Build.Step, mod: *std.Build.Module
 /// What goes into one `fabrum` module: its platform, and the renderers
 /// that come with fabrum.
 /// The web build: `zig build web` installs each web example into
-/// `zig-out/web/<name>/` (`index.html`, `fabrum.js` and `<name>.wasm`, with
+/// `zig-out/web/<name>/` (`index.html`, `fabrum.js`, `controls.js` and `<name>.wasm`, with
 /// relative URLs only, so the folder works under any path prefix), and
 /// `zig build test-web-node` runs the module in Node, with no browser.
 fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.OptimizeMode) void {
@@ -446,6 +461,8 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     const web_step = b.step("web", "Build the web examples into zig-out/web (wasm32-freestanding, with the page script)");
     const examples = [_]struct { name: []const u8, title: []const u8, source: []const u8, page: []const u8 }{
         .{ .name = "counter", .title = "Counter", .source = "examples/counter_web.zig", .page = "examples/web/counter.html" },
+        .{ .name = "form", .title = "Form", .source = "examples/form_web.zig", .page = "examples/web/form.html" },
+        .{ .name = "long_list", .title = "Long list", .source = "examples/long_list_web.zig", .page = "examples/web/long_list.html" },
         .{ .name = "services", .title = "Services", .source = "examples/services_web.zig", .page = "examples/web/services.html" },
     };
     // the PWA files are made from templates by a tool that runs on the build machine
@@ -458,12 +475,13 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     });
     const web_dir = "src/app/platform/web/";
     // what each example's folder gets as it is, next to its page and module
-    const shared = [_][]const u8{ "fabrum.js", "services.js", "pwa/pwa.js", "pwa/icon-192.png", "pwa/icon-512.png" };
+    const shared = [_][]const u8{ "fabrum.js", "controls.js", "services.js", "pwa/pwa.js", "pwa/icon-192.png", "pwa/icon-512.png" };
     // the whole site, as a directory in the build cache: installed into zig-out/web,
     // and served by the browser tests
     const site = b.addWriteFiles();
     _ = site.addCopyFile(b.path("examples/web/index.html"), "index.html");
     var counter_wasm: ?std.Build.LazyPath = null;
+    var form_wasm: ?std.Build.LazyPath = null;
     for (examples) |example| {
         const exe = b.addExecutable(.{
             .name = example.name,
@@ -497,10 +515,11 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
         }
         _ = site.addCopyDirectory(generated, example.name, .{});
         if (std.mem.eql(u8, example.name, "counter")) counter_wasm = exe.getEmittedBin();
+        if (std.mem.eql(u8, example.name, "form")) form_wasm = exe.getEmittedBin();
     }
     web_step.dependOn(&b.addInstallDirectory(.{ .source_dir = site.getDirectory(), .install_dir = .{ .custom = "web" }, .install_subdir = "" }).step);
 
-    const node_step = b.step("test-web-node", "Run the counter's wasm module in Node: frame loop, command buffer and input, without a browser (needs node)");
+    const node_step = b.step("test-web-node", "Run the web modules in Node, without a browser: the counter's frame loop and command buffer, and the form's DOM controls on a fake DOM (needs node)");
     const node = b.addSystemCommand(&.{"node"});
     node.addFileArg(b.path("test/web/node_test.mjs"));
     node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
@@ -518,6 +537,11 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     browsers.addDirectoryArg(site.getDirectory());
     browsers.step.dependOn(&setup.step);
     browser_step.dependOn(&browsers.step);
+    const controls_node = b.addSystemCommand(&.{"node"});
+    controls_node.addFileArg(b.path("test/web/controls_test.mjs"));
+    controls_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
+    controls_node.addFileArg(form_wasm.?);
+    node_step.dependOn(&controls_node.step);
 }
 
 const Features = struct {
@@ -628,7 +652,7 @@ const Features = struct {
                 .language = .c,
             });
             mod.link_libc = true;
-            if (!self.gtk) mod.linkSystemLibrary("pangocairo", .{ .use_pkg_config = .force });
+            if (!self.gtk) linkPkgConfig(b, mod, "pangocairo");
         }
         if (self.gtk) {
             mod.addCSourceFiles(.{
@@ -637,10 +661,65 @@ const Features = struct {
                 .language = .c,
             });
             mod.link_libc = true;
-            mod.linkSystemLibrary("gtk4", .{ .use_pkg_config = .force });
+            linkPkgConfig(b, mod, "gtk4");
         }
     }
 };
+
+/// Links `package` as `pkg-config --cflags --libs` describes it. Zig's own
+/// pkg-config support stops at a flag it does not know, and Ubuntu's
+/// `gtk4.pc` has some on x86_64 (`-mfpmath=sse -msse -msse2`, from
+/// graphene). Only the include and library paths, the libraries, the
+/// frameworks and the macros reach the build here: they are all that
+/// linking needs.
+fn linkPkgConfig(b: *std.Build, mod: *std.Build.Module, package: []const u8) void {
+    var code: u8 = 0;
+    const output = b.runAllowFail(&.{ "pkg-config", "--cflags", "--libs", package }, &code, .inherit) catch |err| {
+        std.log.err("pkg-config could not describe '{s}' ({t}); install its development package", .{ package, err });
+        std.process.exit(1);
+    };
+    var words = std.mem.splitScalar(u8, output, ' ');
+    var flags: std.ArrayList([]const u8) = .empty;
+    // pkg-config separates flags with spaces and escapes a space in a path
+    // with a backslash
+    var pending: std.ArrayList(u8) = .empty;
+    while (words.next()) |word| {
+        const text = std.mem.trim(u8, word, "\t\r\n");
+        if (text.len == 0 and pending.items.len == 0) continue;
+        if (std.mem.endsWith(u8, text, "\\")) {
+            pending.appendSlice(b.allocator, text[0 .. text.len - 1]) catch @panic("OOM");
+            pending.append(b.allocator, ' ') catch @panic("OOM");
+            continue;
+        }
+        pending.appendSlice(b.allocator, text) catch @panic("OOM");
+        if (pending.items.len > 0) flags.append(b.allocator, pending.toOwnedSlice(b.allocator) catch @panic("OOM")) catch @panic("OOM");
+    }
+    var index: usize = 0;
+    while (index < flags.items.len) : (index += 1) {
+        const flag = flags.items[index];
+        if (std.mem.eql(u8, flag, "-framework") and index + 1 < flags.items.len) {
+            index += 1;
+            mod.linkFramework(flags.items[index], .{});
+            continue;
+        }
+        if (flag.len < 2 or flag[0] != '-' or std.mem.indexOfScalar(u8, "ILlD", flag[1]) == null) continue;
+        // a value may follow its flag as the next word: `-I /usr/include`
+        const value = if (flag.len > 2) flag[2..] else if (index + 1 < flags.items.len) blk: {
+            index += 1;
+            break :blk flags.items[index];
+        } else continue;
+        switch (flag[1]) {
+            'I' => mod.addSystemIncludePath(.{ .cwd_relative = value }),
+            'L' => mod.addLibraryPath(.{ .cwd_relative = value }),
+            'l' => mod.linkSystemLibrary(value, .{ .use_pkg_config = .no }),
+            'D' => {
+                const eql = std.mem.indexOfScalar(u8, value, '=');
+                mod.addCMacro(value[0 .. eql orelse value.len], if (eql) |i| value[i + 1 ..] else "1");
+            },
+            else => {},
+        }
+    }
+}
 
 /// Gives `mod` zg's grapheme and word segmentation (UAX #29), fabrum's one
 /// external dependency: `app.TextEditor` moves and deletes by grapheme and
@@ -741,16 +820,23 @@ fn addBench(b: *std.Build, features: Features, target: std.Build.ResolvedTarget)
     mod.addOptions("fabrum_options", features.options(b));
     features.addSources(b, mod);
     addSegmentation(b, mod, target, optimize);
-    const exe = b.addExecutable(.{
-        .name = "bench-long-list",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("bench/long_list.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "fabrum", .module = mod }},
-        }),
-    });
-    const run = b.addRunArtifact(exe);
-    run.has_side_effects = true;
-    b.step("bench", "Measure the frame cost of long lists (ReleaseFast; add -Dphase_timings=true for phases)").dependOn(&run.step);
+    const step = b.step("bench", "Measure the frame cost of long lists and virtual lists (ReleaseFast; add -Dphase_timings=true for phases)");
+    // one after the other, so that they do not disturb each other's times
+    var previous: ?*std.Build.Step = null;
+    inline for (.{ .{ "bench-long-list", "bench/long_list.zig" }, .{ "bench-virtual-list", "bench/virtual_list.zig" } }) |bench| {
+        const exe = b.addExecutable(.{
+            .name = bench[0],
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(bench[1]),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "fabrum", .module = mod }},
+            }),
+        });
+        const run = b.addRunArtifact(exe);
+        run.has_side_effects = true;
+        if (previous) |p| run.step.dependOn(p);
+        previous = &run.step;
+        step.dependOn(&run.step);
+    }
 }

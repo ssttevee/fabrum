@@ -976,6 +976,11 @@ pub fn scrollView(ui: *Ui, key: anytype, options: ScrollViewOptions) !void {
     });
 }
 
+/// `app.widgets.list` with a drawn scroll view, whatever the platform has.
+pub fn list(ui: *Ui, key: anytype, options: anytype) !void {
+    return @import("list.zig").drawnList(ui, key, options);
+}
+
 /// The vertical padding that makes a control of one line of text as tall
 /// as the platform's controls.
 fn padding(theme: *const Theme) f32 {

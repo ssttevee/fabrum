@@ -85,6 +85,67 @@ jobs:
           dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" \
             zig build test-overlays --summary all
 
+  linux-input:
+    name: Linux GTK input (X11)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Real input, an input method and AT-SPI depend on timing in a virtual
+    # display. A failure shows in the run and does not fail it.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libgtk-4-dev xvfb xauth xdotool x11-apps dbus-x11 \
+            at-spi2-core python3-pyatspi python3-gi gir1.2-ibus-1.0 ibus ibus-gtk4 \
+            fonts-dejavu-core adwaita-icon-theme
+
+      - name: Cache the Zig compiler
+        id: zig
+        uses: actions/cache@v4
+        with:
+          path: .tools/zig
+          key: zig-compiler-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
+
+      - name: Install Zig
+        if: steps.zig.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          sha=1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o zig.tar.xz
+          echo "$sha  zig.tar.xz" | sha256sum -c -
+          mkdir -p .tools/zig
+          tar -xJf zig.tar.xz -C .tools/zig --strip-components=1
+          rm zig.tar.xz
+
+      - name: Add Zig to the path
+        run: echo "$GITHUB_WORKSPACE/.tools/zig" >> "$GITHUB_PATH"
+
+      - name: Build the fixture
+        run: zig build gtk-validate-fixture --summary all
+
+      - name: GTK input checks (Xvfb)
+        env:
+          FABRUM_FIXTURE: ${{ github.workspace }}/zig-out/bin/gtk-validate-fixture
+          GSK_RENDERER: cairo
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          XDG_RUNTIME_DIR: /tmp/xdg-runtime
+        run: |
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          tools/linux/validate.sh --local --backend x11
+
+      - name: Keep the snapshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gtk-validate
+          path: .tools/validate
+          if-no-files-found: ignore
+
   macos:
     name: macOS (AppKit)
     runs-on: macos-latest

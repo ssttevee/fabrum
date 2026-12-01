@@ -1098,6 +1098,12 @@ rt.scrollInfo(id)
   and swept with it, applied as the clip's `child_offset` so hit-testing stays in viewport
   coordinates. Scroll containers clip both axes (content overflowing the axis that doesn't
   scroll is hidden rather than holding the container open).
+- A virtual list (`app.widgets.list`, `src/app/list.zig`) is a scroll view whose
+  rows outside the view are two spacers. The runtime keeps its anchor, measures the
+  rows after the layout and shifts the laid-out units (`Context.shiftChildren`) when
+  the anchor row moved. For a native scroll view it sets the reconciler's offset and
+  calls the optional backend `scrollTo` after `setContentSize` (the platform reports the
+  same offset back, which the list knows as its own). See `docs/app.md`, "Long lists".
 - The wheel goes to the innermost scroll container under the pointer; what it can't absorb
   goes on to its scrolling ancestors (Gio's `clampSplit`). A trackpad gesture
   (`scroll_phase`) stays latched to the container it began in. Offsets clamp to the
@@ -1479,15 +1485,30 @@ onto a `GtkButton`, and closing held for the question while the line editor has 
 then quitting. Contract changes it forced: none. The Cairo renderer measures and draws
 text with Pango in the toolkit's family, so drawn text matches the labels.
 
-**Unverified:** real input (no events are posted, as agreed), so hover, drags of
-`GtkScale`, keyboard navigation inside widgets and the input method's pre-edit are
-untested; `GtkFixed` gives a child at least its natural size, so a `GtkLabel` wider than
-its frame overflows rather than truncating; a `GtkLabel`'s default font looked smaller than
-the controls' in the snapshot and wasn't chased; `fabrum_gtk_damage_layer` redraws the
-whole layer; Linux itself (the spike only ran on macOS; GTK's X11 and Wayland backends
-and AT-SPI weren't exercised); the Kitchen's `levelIndicator` falls back to a slider on
-GTK, as designed. `fabrum.render.Cairo` draws no pictures (SVG paths, bitmaps) yet, so
-the Kitchen's drawn screen stays Quartz-only.
+**Unverified on macOS (checked later on Linux, see below):** real input (no events are
+posted, as agreed), so hover, drags of `GtkScale`, keyboard navigation inside widgets and
+the input method's pre-edit are untested; `GtkFixed` gives a child at least its natural
+size, so a `GtkLabel` wider than its frame overflows rather than truncating; a
+`GtkLabel`'s default font looked smaller than the controls' in the snapshot and wasn't
+chased; `fabrum_gtk_damage_layer` redraws the whole layer; Linux itself (the spike only ran
+on macOS; GTK's X11 and Wayland backends and AT-SPI weren't exercised); the Kitchen's
+`levelIndicator` falls back to a slider on GTK, as designed. `fabrum.render.Cairo` draws no
+pictures (SVG paths, bitmaps) yet, so the Kitchen's drawn screen stays Quartz-only.
+
+**Checked on Linux (FW-008).** `tools/linux/validate.sh` runs a fixture app in the Linux
+container (GTK 4.14.5) on X11 (Xvfb, `xdotool`), on Wayland in headless sway (`wtype` and
+a virtual pointer) and in headless Weston (no input device), at scale 1 and 2, with an ibus
+test engine and the AT-SPI tree. The table of results is in
+[platforms.md](platforms.md#gtk-4-on-linux-what-is-checked). Real input, the pre-edit in a
+native entry and in a drawn editor, HiDPI and AT-SPI pass on X11 and sway. It found and
+fixed four faults that the macOS run could not show: presses on empty space did not reach
+drawn content (GTK 4.14 picks the host's `GtkFixed` there), Tab skipped native text fields
+(`GtkEntry` is not focusable, its `GtkText` is), a drawn text input got no keys and no
+input method (the shell sent only Tab, Space and Return), and a wrapping label in a short
+frame overflowed it. A one-line label already ended with an ellipsis, and the label font
+equals the button font. `fabrum_gtk_damage_layer` stays a whole-layer redraw: a draw of the
+fixture costs about 0.2 ms. Still open: a real IME (Anthy, Pinyin) and a real desktop,
+accessible names for text fields and sliders, and AT-SPI for drawn content (FW-016).
 
 The separate `zig-fabrum-renderer-quartz` repo can be retired: nothing depends on it any
 more (the Kitchen uses `fabrum.render.Quartz`, which carries its history).
@@ -1502,8 +1523,9 @@ more (the Kitchen uses `fabrum.render.Quartz`, which carries its history).
   a sibling in a row wraps at what the sibling leaves it rather than at the ancestor's
   whole width.
 - **A one-line native label is cut at its limit** rather than overflowing: the box is the
-  limit's width and AppKit truncates with an ellipsis; GTK's `GtkFixed` doesn't
-  (unverified above).
+  limit's width and AppKit truncates with an ellipsis; GTK's does on Linux too (checked
+  in FW-008). A wrapping label in a frame shorter than its text gets a line limit and an
+  ellipsis.
 - **The Cairo canvas moves commands on the CPU** (`drawLayer` copies them by minus the
   layer's offset) where Quartz translates the context; a `cairo_translate` would do.
 - **`reparent` is optional** so an external backend (the InkView package) builds
@@ -1538,3 +1560,48 @@ fixed here:
   error comes out of `frame` through `Ui.open`, `text` and `print`; `Ui.spacer` and
   `Ui.content` keep returning nothing, so the runtime notes their failure and fails the
   frame with it after the view. The next frame starts over, as a failed view's does.
+
+## 22. The web platform: DOM controls (FW-005)
+
+The web platform (`fabrum.app.platform.web`) implements the contract of §2 with DOM
+elements. The module and the page script share one wire format
+(`platform/web/wire.zig`), and the script (`platform/web/controls.js`) owns the elements.
+`docs/platforms.md` lists the elements and the imports. This section gives the decisions.
+
+- **Handles.** A handle is a number from the script, never a pointer. A native event
+  carries the 64-bit element ID in two halves. The script keeps the ID, so the module
+  keeps no table.
+- **Controlled values (§4).** The reconciler decides what to write. The script adds two
+  guards. It writes a text only when `input.value` differs, so the caret stays. It reports
+  a text only when it differs from the last one that it reported or wrote. DOM writes fire
+  no `input` or `change` event, so there is no echo to suppress.
+- **Composition.** `composing` is true between `compositionstart` and `compositionend`.
+  The commit is reported once, then `composition_end`. Browsers differ in the order of the
+  last `input` and `compositionend`: the report is the same in all of them, because a repeat
+  of the same text is dropped. A Return that ends a composition is not a submit.
+- **Stacking (§5).** The scene's slots are the order of the DOM children of the host (or of
+  a container's content), each with `z-index` equal to its slot. A frame moves only the
+  nodes that are out of place, because moving a focused node blurs it. A canvas layer is
+  `pointer-events: none`. The page decides in the capture phase who gets a press: if a layer
+  above the control has drawn content at the point (`Layer.hits`, through
+  `fabrum_layer_hits`), the module gets the gesture and the control sees none of it. The
+  `layer_offset` of a container layer makes commands draw in the content's coordinates.
+- **Long containers.** A canvas has a size limit, and a virtual list is 500,000 px long.
+  A container's layer is a `<div>` of the content's size with canvas tiles of at most
+  2048 px near the visible part. A scroll that makes a tile makes every layer draw whole once.
+- **Focus (§6).** `canFocus` is true for an enabled interactive control (the theme says
+  `full_keyboard_access`, as for a browser on a PC). `focus(.canvas)` focuses the host and
+  does not let the host's own `focus` handler move focus again. `focus(.none)` blurs the
+  active control. Tab and Shift-Tab in a control call `Runtime.focusMove`, except at the ends of the chain
+  (`Runtime.focusWraps`, false in a modal scope): there the browser moves focus on, so the
+  keyboard can leave the app. Tab from a drawn element still wraps until FW-014 sets the
+  policy.
+- **Theme (§8).** The script reads CSS system colors (`Canvas`, `CanvasText`, `AccentColor`,
+  `Field`) through a hidden probe, and the metrics through a probe button. The runtime reads
+  the theme each frame, so a change of `prefers-color-scheme` needs only a cache reset
+  and a frame. Unlike AppKit (§8), the web platform does ask for that frame.
+- **Containers (§9).** A scroll view is a scrolling `<div>` with a content `<div>`.
+  `setContentSize` sizes the content, and `scrollTo` (FW-007) sets `scrollLeft` and
+  `scrollTop`. The browser reports the new offset as a scroll event.
+- **Limits.** Menu items, alerts and catalogue widgets have a handle and no element (FW-006).
+  The measure of a control runs before web fonts load.

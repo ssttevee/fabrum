@@ -212,6 +212,7 @@ pub const Backend = struct {
         .present = present,
         .theme = theme,
         .reparent = reparent,
+        .scrollTo = vtScrollTo,
     };
 
     fn kindOf(spec: *const native.Spec) error{NativeCreateFailed}!Kind {
@@ -345,6 +346,10 @@ pub const Backend = struct {
 
     fn destroy(_: *anyopaque, handle: native.Handle) void {
         fabrum_win32_destroy(ptrOf(handle));
+    }
+
+    fn vtScrollTo(_: *anyopaque, handle: native.Handle, offset: Vec2) void {
+        fabrum_win32_scroll_to(ptrOf(handle), offset.x, offset.y);
     }
 
     /// `present` puts every widget in its parent, taking it out of the

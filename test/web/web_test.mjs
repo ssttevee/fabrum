@@ -81,7 +81,7 @@ after(() => server.close());
 const url = (p) => `${server.origin}${PREFIX}${p}`;
 
 /** Opens an example. Returns the page and the `svc` lines it logs. */
-async function open(context, example) {
+async function open(context, example, { drawn = true } = {}) {
   const page = await context.newPage();
   const logs = [];
   const errors = [];
@@ -92,6 +92,11 @@ async function open(context, example) {
   });
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.goto(url(`${example}/`));
+  if (!drawn) {
+    // an example of DOM controls: the first frame has run when the host has its controls
+    await page.waitForFunction(() => (document.getElementById("app").fabrum?.framesRun ?? 0) > 0);
+    return { page, logs, errors };
+  }
   await page.waitForSelector("#app canvas");
   await page.waitForFunction(() => document.querySelector("#app canvas").width > 0);
   // the first frame has drawn when something is not transparent
@@ -167,8 +172,11 @@ async function boxes(page) {
   });
 }
 
+/** Whether the first visible <select> of the form is disabled. */
+const select_disabled = (app) => app.locator("select >> visible=true").first().evaluate((el) => el.disabled);
+
 /** The services example's controls, in the order that it draws them. */
-const BUTTONS = ["copy", "paste", "message", "confirm", "menu", "edit", "file", "folder", "push", "draft"];
+const BUTTONS = ["copy", "paste", "message", "confirm", "menu", "edit", "file", "folder", "push", "alert", "draft"];
 
 async function control(page, name) {
   // a hovered button is shaded, not white: take the pointer away and let the frame draw
@@ -202,8 +210,10 @@ for (const engine of engines) {
       const context = await newContext();
       const { page, errors } = await open(context, "counter");
       assert.equal(new URL(page.url()).pathname, `${PREFIX}counter/`);
-      const found = await boxes(page);
-      assert.ok(found.length >= 2, `buttons are drawn: ${JSON.stringify(found)}`);
+      // the buttons are DOM elements; the count is drawn into the canvas
+      const plus = page.getByRole("button", { name: "+" });
+      const minus = page.getByRole("button", { name: "\u2212" });
+      await plus.waitFor();
       // the canvas as pixels; `changed` counts the pixels that differ from the snapshot
       const take = () => page.evaluate(() => {
         const c = document.querySelector("#app canvas");
@@ -213,21 +223,16 @@ for (const engine of engines) {
         const c = document.querySelector("#app canvas");
         const now = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
         let n = 0;
-        for (let i = 0; i < now.length; i += 4) if (now[i] !== window.__snap[i] || now[i + 1] !== window.__snap[i + 1] || now[i + 2] !== window.__snap[i + 2]) n++;
+        for (let i = 0; i < now.length; i += 4) if (now[i] !== window.__snap[i] || now[i + 1] !== window.__snap[i + 1] || now[i + 2] !== window.__snap[i + 2] || now[i + 3] !== window.__snap[i + 3]) n++;
         return n;
       });
-      const [minus, plus] = found;
-      const clickOn = async (box) => {
-        await page.mouse.click(box[0] + box[2] / 2, box[1] + box[3] / 2);
-        await page.mouse.move(5, 5);
-        await page.waitForTimeout(200);
-      };
-      await page.mouse.move(5, 5);
       await page.waitForTimeout(200);
       await take();
-      await clickOn(plus);
+      await plus.click();
+      await page.waitForTimeout(200);
       assert.ok((await changed()) > 100, "the count changed the picture");
-      await clickOn(minus);
+      await minus.click();
+      await page.waitForTimeout(200);
       assert.ok((await changed()) < 30, "minus brought back the first picture");
       assert.deepEqual(errors, []);
       await context.close();
@@ -420,6 +425,26 @@ for (const engine of engines) {
       await context.close();
     });
 
+    test("a declared alert is a dialog that answers with a button", async () => {
+      const context = await newContext();
+      const { page, logs } = await open(context, "services");
+      const dialog = page.locator("dialog.fabrum-dialog[open]");
+      await press(page, "alert");
+      await dialog.waitFor();
+      assert.match(await dialog.innerText(), /The settings change at once/);
+      await dialog.getByRole("button", { name: "Apply" }).click();
+      await logged(logs, /^alert=0$/);
+      await page.waitForSelector("dialog.fabrum-dialog", { state: "detached" });
+
+      // Escape answers with the button named Cancel
+      const mark = logs.length;
+      await press(page, "alert");
+      await dialog.waitFor();
+      await page.keyboard.press("Escape");
+      await logged(logs, /^alert=1$/, mark);
+      await context.close();
+    });
+
     test("a directory chooser is not available", async () => {
       const context = await newContext();
       const { page, logs } = await open(context, "services");
@@ -465,10 +490,57 @@ for (const engine of engines) {
       await context.close();
     });
 
+    test("form: DOM controls under the prefix take typing, clicks and choices", async () => {
+      const context = await newContext();
+      const { page, errors } = await open(context, "form", { drawn: false });
+      const app = page.locator("#app");
+      // the page keeps hidden probe elements for measure: only visible ones are controls
+      const name = app.locator('input[type="text"] >> visible=true').first();
+      await name.fill("Ada");
+      assert.equal(await name.inputValue(), "Ada");
+      await name.pressSequentially(" Lovelace");
+      assert.equal(await name.inputValue(), "Ada Lovelace", "the model's echo keeps the text and the caret");
+      const box = app.locator('input[type="checkbox"] >> visible=true').first();
+      const was = await box.isChecked();
+      await box.click();
+      await page.waitForTimeout(100);
+      assert.equal(await box.isChecked(), !was);
+      // the form's model disables the other controls while this box is clear: set it again
+      assert.equal(await select_disabled(app), !was ? false : true);
+      await box.click();
+      await page.waitForTimeout(100);
+      assert.equal(await box.isChecked(), was);
+      const select = app.locator("select >> visible=true").first();
+      await select.selectOption({ index: 1 });
+      assert.equal(await select.evaluate((el) => el.selectedIndex), 1);
+      assert.ok((await app.locator("button >> visible=true").count()) > 0, "buttons are <button> elements");
+      assert.deepEqual(errors, []);
+      await context.close();
+    });
+
+    test("long list: the scroll view scrolls with the wheel", async () => {
+      const context = await newContext();
+      const { page, errors } = await open(context, "long_list", { drawn: false });
+      const scroller = () => page.evaluate(() => {
+        const el = [...document.querySelectorAll("#app *")].find((e) => e.scrollHeight > e.clientHeight + 50 && getComputedStyle(e).overflowY !== "visible");
+        return el ? { top: el.scrollTop, height: el.scrollHeight, view: el.clientHeight } : null;
+      });
+      await page.waitForFunction(() => [...document.querySelectorAll("#app *")].some((e) => e.scrollHeight > e.clientHeight + 50 && getComputedStyle(e).overflowY !== "visible"));
+      const first = await scroller();
+      assert.ok(first, "a scroll view with more content than it shows");
+      await page.mouse.move(400, 300);
+      await page.mouse.wheel(0, 300);
+      await page.waitForTimeout(300);
+      const second = await scroller();
+      assert.ok(second.top > first.top, `scrolled: ${first.top} then ${second.top}`);
+      assert.deepEqual(errors, []);
+      await context.close();
+    });
+
     test("the manifest, the icons and the service worker are served under the prefix", async () => {
       const context = await newContext();
       const page = await context.newPage();
-      for (const example of ["counter", "services"]) {
+      for (const example of ["counter", "form", "long_list", "services"]) {
         await page.goto(url(`${example}/`));
         const manifestUrl = await page.evaluate(() => document.querySelector('link[rel="manifest"]').href);
         assert.equal(manifestUrl, url(`${example}/manifest.webmanifest`));
@@ -505,8 +577,7 @@ for (const engine of engines) {
       try {
         await page.reload();
         await page.waitForSelector("#app canvas");
-        const found = await boxes(page);
-        assert.ok(found.length >= 2, "the counter runs offline");
+        await page.getByRole("button", { name: "+" }).waitFor();
         // a page under a query string (the app's history) also loads
         await page.goto(url("counter/?page=3"));
         await page.waitForSelector("#app canvas");

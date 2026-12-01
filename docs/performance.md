@@ -64,6 +64,36 @@ The `streaming` case at 100 rows has a higher median than `static`. The
 streamed text grows by one byte at each frame, up to 20 KB, and a long text
 costs more to measure.
 
+## Frame cost of a virtual list
+
+`bench/virtual_list.zig` (also run by `zig build bench`) shows 10,000 rows
+in `app.widgets.list`. Each row is a box with a wrapped text of 1 to 6
+lines. The viewport is 736 x 900 and `overscan` is 400. Four cases:
+
+- `bottom_static`: the list sticks to the bottom and nothing changes.
+- `bottom_streaming`: at the bottom, the last row grows by one word every
+  33 ms (30 Hz).
+- `middle_static`: the view is in the middle, nothing changes.
+- `middle_append`: the view is in the middle and one row is added at the
+  end in each frame.
+
+Times are the median and the minimum of `frame` plus `damage`, in ms, over
+300 frames. The machine was busy (see above).
+
+| Case | Median (ms) | Min (ms) | Render commands |
+|---|---:|---:|---:|
+| bottom_static | 0.022 | 0.022 | 49 |
+| bottom_streaming | 0.023 | 0.022 | 39 |
+| middle_static | 0.028 | 0.027 | 57 |
+| middle_append | 0.370 | 0.351 | 57 |
+
+The target was under 4 ms. The frame does not grow with the row count:
+the list declares about 50 units. The static plain column of 10,000 rows
+takes 8.5 ms. `middle_append` costs more because a change of `count`
+makes the list call `key` for each of the 10,000 rows and build the sums
+again. The three cases without a change of `count` stay near 0.02 to
+0.03 ms.
+
 ## Where the time goes
 
 Average time of each phase for each frame, in ms, "after" run, busy machine.
@@ -86,4 +116,7 @@ changed: each frame runs the views again and lays out the whole tree.
 - The depth of the tree is fixed by `Context.Config.depth`.
 - Growth allocates on the first frame that needs more room. Make room for
   the usual size with `Options.context` if the first frame must not allocate.
-- There is no virtual list yet. Every row is a unit.
+- A plain column declares every row as a unit. Use the virtual list
+  (`app.widgets.list`) for more than a few hundred rows.
+- A virtual list keeps one number for each row, and calls `key` for each
+  row when `count` or `revision` changes. It is not free for millions of rows.

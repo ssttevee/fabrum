@@ -170,9 +170,121 @@ the paragraph. `on_link` needs a key.
 `Instance.element(key)` in a test, for the ID. The view takes window points:
 `hitTest(point)` is the byte offset of the nearest grapheme boundary,
 `caretRect(offset)` and `selectionRects(allocator, start, end)` give boxes, and
-`linkAt(point)` the link ID. Selection of text uses these. The view is valid
+`linkAt(point)` the link ID. `setSelection(start, end, color)` marks bytes as
+selected for the drawing. Selection of text uses these. The view is valid
 until the next frame is built, so read what you need before you call
 `frame` again.
+
+### Selecting text
+
+The user can select drawn text and rich text across blocks and across the
+rows of a virtual list, and copy it. Declare a selection scope with
+`selectable = true` on a container, or on a list:
+
+```zig
+try ui.open("transcript", .{ .selectable = true, .layout = .{ .axis = .y } });
+defer ui.close();
+try ui.text("A plain paragraph.", .{});
+try ui.richText(null, .{ .copy_text = "**Bold** text" }, &.{.{ .text = "Bold text" }});
+try widgets.list(ui, "messages", .{
+    .count = messages.len,
+    .context = state,
+    .key = key,
+    .row = row,
+    .copy_text = rowText, // fn (context, index) []const u8
+});
+```
+
+- `ui.text`, `ui.print` and `ui.richText` in the scope are the text units
+  of the scope. Text with `overflow` other than `.visible` is not a unit.
+  In a scope, `ui.text` makes a one-run paragraph, so the runtime can find
+  a byte offset at a point.
+- A text unit in an element that takes clicks (`on_click`), pointer drags
+  (`on_pointer`) or focus is not selectable. A button label stays a label.
+  A press on such text does not start a selection.
+- The scope needs a key. A scope can contain other scopes. A unit belongs
+  to the nearest scope around it. A scope in the row of a list selects
+  inside that row only.
+- On a touch screen (`Capabilities.pointer == .touch`) a drag scrolls. The
+  runtime does not select by touch.
+
+**Pointer.** A press on a unit starts a selection. A drag extends it, past
+the drag threshold. A double click selects the word (UAX #29, see
+`segmentation.wordAt`) and a triple click selects the paragraph. Shift and
+a click extends the selection in the same scope. A press that is not on a
+unit clears the selection. A click on a link, with no drag, calls
+`on_link` as before. A drag that starts on a link selects and does not
+call `on_link`.
+
+**Keys.** The selection takes these keys when no drawn text input has
+focus (a focused text input keeps its own commands), and never while a
+native element has focus:
+
+- Copy (`Keymap` command `copy`: Command or Control and C) writes the
+  selected text to the clipboard.
+- Select all (Command or Control and A) selects the whole scope that the
+  user last pressed in, or the only scope the last frame declared.
+- Escape clears the selection.
+
+**Auto-scroll.** While a drag holds the pointer above or below the scroll
+container that the drag began in, the runtime scrolls the container, faster
+for a pointer farther away (60 points a second, plus 12 for each point
+outside, up to 1,600). It asks for a frame every 16 ms with `Runtime.nextFrame`.
+A host that does not wake at `nextFrame` still scrolls on each pointer move.
+A still pointer then does not scroll. AppKit and GTK have this gap until
+the frame scheduling work (FW-019) is done.
+
+**Positions.** A position is a unit ID and a byte offset in the unit's
+text. A keyed unit (`ui.richText(key, ...)`) uses its element ID. An unkeyed
+unit takes an ID from its nearest keyed ancestor, such as the row of a list,
+and from its place among the unkeyed units under that ancestor. Give a
+unit a key when the text above it in the same row can change.
+The text of a unit is the text that was shown. A rich text paragraph can
+set `copy_text`, which a copy uses for the whole paragraph when the whole
+paragraph is selected. A part of the paragraph copies the shown text.
+
+**Rows that are not declared.** A selection can reach rows that the list
+does not declare. The selection keeps the row ID, the place of the unit in
+the row and the offsets, so it finds its ends again when rows move or
+come back. It ends when its row or its scope is no longer declared.
+
+- The list option `copy_text` gives the text of one row: all its units,
+  with a newline between them. A copy uses it for each row that is not
+  declared and is between the ends, and for an end row that is not
+  declared. For an end row the runtime slices the text at the row offset
+  that it noted when the end was last declared. That offset assumes that
+  `copy_text` has the shown text of each unit, joined with newlines. A unit
+  with its own `copy_text` has its replacement text in the row text, so
+  such a row can slice at a wrong place when it is not declared.
+- Without `copy_text` a copy has only the rows that are declared. The
+  rows that are not declared are missing, with no error.
+- Rows of a list in the row of another list count as units of the outer
+  row. Their own rows that are not declared are not in the copy.
+- `Runtime.listRowId(list_id, index)` gives the ID of the element of row
+  `index`, as of the last frame.
+
+**Copy.** The text is in document order, with a newline between units. A
+unit is a block (a paragraph, a code block, a row part). Empty pieces are
+skipped.
+
+**Drawing.** After the layout, the runtime marks the selected bytes of each
+unit. The paragraph draws a box for each selected line, over the run
+backgrounds and under the glyphs, in `Theme.selectionColor()`. The damage
+sees the change. The runtime has no signal for a window that is not key,
+so the color does not change then.
+
+**The API.** `Update.selectAllText()`, `Update.selectedText(gpa)` and
+`Update.clearSelection()` act on the selection from `update`; so do
+`Runtime.selectAllText`, `Runtime.selectedText` and `Runtime.clearSelection`
+for hosts and tests. The `Harness` tests use `h.clipboard()` for the copy.
+
+**The web.** The web platform will show rich text as DOM text with the
+browser's own selection. A scope maps to a DOM subtree. This part is not
+built yet.
+
+Text editing widgets have their own selection inside the field. A press in
+a field clears the selection of a scope, and a press on text of a scope
+takes focus from a field.
 
 ### Reading the frame
 
@@ -490,6 +602,7 @@ try widgets.button(ui, "send", .{ .label = "Send", .on_click = on.bind(.send), .
 | `label` | `text`, `wrap`, `selectable` (native only), `font_size`, `secondary` | | `NSTextField` as a label / `GtkLabel` |
 | `progressBar` | `value` (0 to 1, or null for indeterminate) | | `NSProgressIndicator` / `GtkProgressBar` |
 | `spinner` | `size` (`small`, `regular`) | | `NSProgressIndicator` spinning / `GtkSpinner` |
+| `list` | `count`, `context`, `key`, `row`, `estimate`, `overscan`, `stick_to_bottom`, `revision`, `selectable`, `copy_text`, `sizing`; see [Long lists](#long-lists) | none | `NSScrollView` / `GtkScrolledWindow` |
 | `scrollView` | `horizontal`, `vertical`, `on_scroll`, `content` (the inner `layout.Config`), `sizing`; closed with `ui.close()` | `Handler(ScrollInfo)` (drawn) | `NSScrollView` / `GtkScrolledWindow` |
 
 Every widget also takes `sizing`. It fits by default, except sliders, text
@@ -632,7 +745,9 @@ admits it; the focused text input; the ancestors' `on_key`; the frame's
 shortcuts; then the runtime's own (Tab, Escape, Space, Enter). Keys are only
 the app's while a drawn element has focus; without one, `Runtime.key`
 returns false and an overlay host lets the key through, except that an
-unconsumed unmodified Return activates a declared drawn default button.
+unconsumed unmodified Return activates a declared drawn default button,
+and that the text selection (see [Selecting text](#selecting-text)) takes
+copy, select all and Escape when there is a scope to act on.
 The last enabled default in the active modal scope wins (or in the window
 when there is no modal). A focused button or multiline text input consumes
 Return before this fallback. Disabled defaults do not respond.
@@ -674,6 +789,63 @@ content as of the last frame.
 Content that wraps is measured under a scroll view's size only along the
 axis that doesn't scroll (`layout.ContainerDeclaration.ClipConfig`'s
 `scrolls_*`); along the one that does, it takes the room it needs.
+
+### Long lists
+
+`app.widgets.list` is a scroll view for lists of thousands of rows. The
+frame declares only the rows near the view. The guide
+[Show a long list](guides/virtual-lists.md) has an example.
+
+```zig
+try widgets.list(ui, "transcript", .{
+    .count = state.messages.items.len,
+    .context = state,           // the first argument of key and row
+    .key = rowKey,              // fn (context, index) K
+    .row = row,                 // fn (context, *Ui, index) !void
+    .estimate = 48,             // points, for a row that was not measured
+    .overscan = 400,            // points of rows above and below the view
+    .stick_to_bottom = true,
+    .revision = state.revision, // change it when rows move and count stays
+    .selectable = true,         // the list is a selection scope
+    .copy_text = rowText,       // fn (context, index) []const u8, for a copy
+});
+```
+
+- The runtime keeps a state for each list (`Core.lists`), by the element ID
+  of its scroll view: the key of each row, the height of each row, and the
+  sums of the heights. The height of a row is the one measured when the row
+  was last laid out, else `estimate`.
+- A frame declares a spacer for the rows above the view, the rows from
+  the view minus `overscan` to the view plus `overscan`, and a spacer for
+  the rows below. The content has the size of all rows. The scroll bar,
+  drawn or native, shows the whole list.
+- The list keeps an anchor: a row key and an offset in that row. After the
+  layout the runtime measures the rows, finds the anchor and moves the
+  offset so that the anchor row stays where it was. It moves the laid-out
+  units (`Context.shiftChildren`) and does not lay out again. This holds
+  when rows above the anchor change height, and when rows are added above
+  it or moved.
+- With `stick_to_bottom` the anchor is the end of the list. A scroll by
+  the user (an offset that is not the one the list set) releases it. A
+  scroll to the end sticks it again.
+- `ctx.scrollToIndex(key, index, .start | .center | .end)` scrolls to a
+  row. The list measures the row first, so the result is exact.
+- `ui.listInfo(key)` and `rt.listInfo(id)` give an `app.ListInfo`: the
+  count, the declared rows, the rows in view, the offset, the total height
+  and whether the list is stuck. A platform can use them for accessibility.
+- A drawn scroll view keeps the offset in `Core.scrolls`. A native scroll
+  view keeps the offset the platform reports. For a native view the runtime
+  moves the offset with the optional backend function `scrollTo`, after
+  `setContentSize`. AppKit, GTK, Win32 and the fake tree have it.
+- A row that is a component (`ui.child` in `row`) keeps its state only
+  while the list declares the row. A row far from the view loses its
+  instance. Keep long-lived state in the model.
+- Cost: a frame costs what the declared rows cost. A frame in which `count`
+  or `revision` changed calls `key` once for each row (about 0.35 ms for
+  10,000 rows). A change of height of a row costs one pass over the sums.
+  `docs/performance.md` has the numbers.
+- The keys of the rows must be unique in the component scope, also across
+  lists, as all element keys are. A list can be in the row of another list.
 
 ## Text editing
 
@@ -748,8 +920,9 @@ describes itself in `Runtime.Options.capabilities`. Views read it with
 
 `app.native.Theme` is the platform's look: `accent`, `text`,
 `secondary_text`, `window_background`, `control_background`, `separator`,
-`focus_ring`, `font_size`, `control_height`, `full_keyboard_access`,
-`dark`. With a native backend it is the toolkit's; without one it is
+`focus_ring`, `selection` (the fill behind selected text; null means
+the accent at about 30 percent, read with `selectionColor()`), `font_size`,
+`control_height`, `full_keyboard_access`, `dark`. With a native backend it is the toolkit's; without one it is
 `Runtime.Options.theme`, made `highContrast()` on a gray display. Views read
 it with `ui.use(app.native.Theme)`, and drawn text that should match the
 controls uses its `font_size` and `text`.

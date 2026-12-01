@@ -55,7 +55,12 @@ bounding rectangle. Quartz and Cairo honor the horizontal and vertical flags of 
 2D context for each command. `render` encodes the commands of one layer into
 one buffer in the module's memory, and calls the `draw` import once. The page
 script decodes the buffer and draws. The surface is the layer index:
-`fabrum.layout.draw(&renderer, commands, .canvas2d, 0, damage)`.
+`fabrum.layout.draw(&renderer, commands, .canvas2d, 0, damage)`. A layer of a
+native container draws in its content's coordinates: the caller sets
+`renderer.layer_offset` (the layer's `offset` in the scene) before it draws,
+and the script moves the commands by minus that offset. The damage regions are
+in the layer's own view. The page may split a long layer into canvas tiles;
+the script then draws the buffer into each tile that the damage touches.
 
 It draws rectangles with corner radii, borders (a uniform border is one
 stroke inside the box; a border with different widths is four rectangles),

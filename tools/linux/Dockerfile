@@ -8,8 +8,9 @@ ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl xz-utils git build-essential pkg-config \
         libgtk-4-dev \
-        xvfb xauth xdotool x11-utils \
+        xvfb xauth xdotool x11-utils x11-apps \
         weston \
+        sway wtype grim wayland-utils \
         ibus ibus-gtk4 \
         dbus dbus-x11 at-spi2-core python3 python3-pyatspi \
         adwaita-icon-theme fonts-dejavu-core mesa-utils libgl1-mesa-dri \

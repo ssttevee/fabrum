@@ -33,9 +33,11 @@ pub const font = @import("canvas2d/font.zig");
 /// line height; `letter_spacing` is added to the width of each character.
 extern "fabrum" fn measure_text(text_ptr: [*]const u8, text_len: u32, font_ptr: [*]const u8, font_len: u32, letter_spacing: f32, out: *[2]f32) void;
 
-/// Draws the encoded commands in `ptr[0..len]` into canvas layer `layer`. The
-/// page does not keep the buffer after the call.
-extern "fabrum" fn draw(layer: u32, ptr: [*]const u8, len: u32) void;
+/// Draws the encoded commands in `ptr[0..len]` into canvas layer `layer`,
+/// moved by minus (`offset_x`, `offset_y`): the top left of the layer's
+/// view in the commands' coordinates. Damage regions in the buffer are in
+/// the view's coordinates. The page does not keep the buffer after the call.
+extern "fabrum" fn draw(layer: u32, ptr: [*]const u8, len: u32, offset_x: f32, offset_y: f32) void;
 
 /// The text content this renderer measures and draws, for
 /// `fabrum.app.Runtime`'s `Config.Text`.
@@ -72,6 +74,11 @@ const Measurer = struct {
 allocator: std.mem.Allocator,
 text_context: Text.Context,
 encoder: encode.Encoder(Text) = .{},
+/// Where the top left of the layer drawn next is, in the commands'
+/// coordinates: zero for the host's layers, a native container's scroll
+/// content origin for its layers (`native.Scene.Layer.offset`). The caller
+/// sets it before each `render`.
+layer_offset: Vec2 = .zero,
 
 const Canvas2D = @This();
 
@@ -101,5 +108,5 @@ pub fn render(self: *Canvas2D, commands: []const RenderCommand, surface: fabrum.
         else => return error.UnsupportedSurface,
     };
     try self.encoder.encode(self.allocator, commands, damage);
-    draw(layer, self.encoder.bytes.items.ptr, @intCast(self.encoder.bytes.items.len));
+    draw(layer, self.encoder.bytes.items.ptr, @intCast(self.encoder.bytes.items.len), self.layer_offset.x, self.layer_offset.y);
 }

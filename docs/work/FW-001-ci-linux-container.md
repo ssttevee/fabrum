@@ -43,6 +43,7 @@ Run the tests of fabrum on Linux, macOS and Windows on each push, and run the GT
   - No finding was rejected.
 - The Linux CI job runs the GTK desktop tests under Xvfb as required steps, because they passed 5 of 5 locally. The Windows desktop tests are not required, because nobody could run them before the first push.
 - 2026-12-01: Merged into `trunk`. First CI run (46608495163): macOS and Windows pass. Linux fails: Zig rejects `-mfpmath=sse` in the x86_64 `gtk4.pc` (FW-008 fixes it). The Windows desktop job (not required) fails: `CreateDirectoryFailed` and a leak in the services test, and Direct2D canvas errors on the runner (FW-011 looks at them).
+- 2026-12-01: CI run 46612479001 (after FW-011 and FW-007): macOS and Windows pass. Linux still fails on the `pkg-config` flags (FW-008). The Windows desktop job fails in the text and services tests (FW-020).
 
 ## Follow-ups
 

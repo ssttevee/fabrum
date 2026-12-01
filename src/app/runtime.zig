@@ -48,6 +48,8 @@ const text_editor = @import("text_editor.zig");
 const TextInput = text_editor.TextInput;
 const TextGeometry = text_editor.TextGeometry;
 const Reconciler = @import("reconciler.zig").Reconciler;
+const list_api = @import("list.zig");
+const selection_api = @import("selection.zig");
 const FocusEntry = Reconciler.FocusEntry;
 const makeBorrowed = @import("message.zig").makeBorrowed;
 
@@ -449,6 +451,15 @@ pub fn Runtime(comptime config: Config) type {
             self.core.focusMove(direction);
         }
 
+        /// Whether `focusMove(direction)` would wrap around: the focused
+        /// element is the last of the Tab order (for `.next`) or the first
+        /// (for `.previous`). False when nothing is focused and in a modal
+        /// scope. A host that can pass the keyboard to the page around it
+        /// does so instead of wrapping.
+        pub fn focusWraps(self: *const Self, direction: FocusDirection) bool {
+            return self.core.focusWraps(direction);
+        }
+
         /// Clicks the focused drawn element, as Space does: queues its
         /// `on_click` and processes queued messages. Native elements handle
         /// their own keys.
@@ -473,6 +484,38 @@ pub fn Runtime(comptime config: Config) type {
         pub fn scrollInfo(self: *const Self, id: layout.Unit.Id) ?ScrollInfo {
             const state = self.core.scrolls.get(id.id) orelse return null;
             return state.info();
+        }
+
+        /// What the last frame showed of the virtual list whose scroll
+        /// view has layout ID `id`, or null.
+        pub fn listInfo(self: *const Self, id: layout.Unit.Id) ?list_api.Info {
+            const state = self.core.lists.getPtr(id.id) orelse return null;
+            return state.info();
+        }
+
+        /// The ID of the element of row `index` of the virtual list whose
+        /// scroll view has layout ID `id`, as of the last frame, or null.
+        /// It is the ID `ui.id(key)` gives for the row's key.
+        pub fn listRowId(self: *const Self, id: layout.Unit.Id, index: usize) ?layout.Unit.Id {
+            return self.core.listRowId(id.id, index);
+        }
+
+        /// The selected text of the last frame (see `app.selection`), in
+        /// document order, allocated with `gpa`; null when nothing is
+        /// selected.
+        pub fn selectedText(self: *const Self, gpa: Allocator) Allocator.Error!?[]u8 {
+            return selection_api.selectedText(&self.core, gpa);
+        }
+
+        /// Clears the text selection. Returns whether there was one.
+        pub fn clearSelection(self: *Self) bool {
+            return selection_api.clear(&self.core);
+        }
+
+        /// Selects all the text of the scope the user last pressed in, or
+        /// of the only scope. Returns whether it selected.
+        pub fn selectAllText(self: *Self) bool {
+            return selection_api.selectAll(&self.core);
         }
 
         /// The last frame's canvas layers and native views, for the
@@ -800,6 +843,14 @@ pub const Core = struct {
     scroll_frames: std.ArrayList(ScrollFrame) = .empty,
     /// The scroll containers open while views run, innermost last.
     scroll_open: std.ArrayList(ScrollFrame) = .empty,
+    /// Virtual lists (`app.widgets.list`), by the element ID of their
+    /// scroll view, kept while declared; the lists and rows declared this
+    /// frame.
+    lists: std.AutoHashMapUnmanaged(u64, list_api.State) = .empty,
+    /// The text selection and the text units of the frame in its scopes.
+    sel: selection_api.State = .{},
+    list_frames: std.ArrayList(list_api.Frame) = .empty,
+    list_rows: std.ArrayList(list_api.RowRef) = .empty,
     /// This frame's scrollbar thumbs, by their element ID, to the
     /// container each scrolls.
     thumbs: std.AutoHashMapUnmanaged(u64, Thumb) = .empty,
@@ -876,6 +927,7 @@ pub const Core = struct {
     const ThumbDrag = struct { container: u64, axis: Vec2.Axis, start_offset: Vec2, start_point: Vec2, scale: f32 };
 
     fn deinit(self: *Core) void {
+        self.sel.deinit(self.gpa);
         self.tasks.deinit(self);
         var instances = self.instances.valueIterator();
         while (instances.next()) |instance| {
@@ -907,6 +959,11 @@ pub const Core = struct {
         self.scrolls.deinit(self.gpa);
         self.scroll_frames.deinit(self.gpa);
         self.scroll_open.deinit(self.gpa);
+        var lists = self.lists.valueIterator();
+        while (lists.next()) |state| state.deinit(self.gpa);
+        self.lists.deinit(self.gpa);
+        self.list_frames.deinit(self.gpa);
+        self.list_rows.deinit(self.gpa);
         self.thumbs.deinit(self.gpa);
         self.timers.deinit(self.gpa);
         self.text_geometries.deinit(self.gpa);
@@ -960,6 +1017,8 @@ pub const Core = struct {
         try self.deliverDeferred();
         try self.fireTimers();
         try self.processMessages();
+        // a drag that holds the pointer outside its scroll container scrolls it
+        try selection_api.autoScroll(self);
         if (comptime phase_timings_enabled) self.timings.lap(self.io, .messages, &phase_started);
 
         // from here until the frame is done, native events wait
@@ -970,6 +1029,7 @@ pub const Core = struct {
         self.commands = &.{};
         self.viewport = viewport;
         self.wake = null;
+        selection_api.scheduleWake(self);
         self.pointers.clearRetainingCapacity();
         self.focus_on_press.clearRetainingCapacity();
         self.focus_decls.clearRetainingCapacity();
@@ -988,6 +1048,9 @@ pub const Core = struct {
         self.native_parents.clearRetainingCapacity();
         self.scroll_frames.clearRetainingCapacity();
         self.scroll_open.clearRetainingCapacity();
+        self.list_frames.clearRetainingCapacity();
+        self.list_rows.clearRetainingCapacity();
+        self.sel.begin();
         self.thumbs.clearRetainingCapacity();
         self.text_geometries.clearRetainingCapacity();
         self.close_guard = null;
@@ -997,6 +1060,8 @@ pub const Core = struct {
         {
             var scrolls = self.scrolls.valueIterator();
             while (scrolls.next()) |state| state.seen = false;
+            var lists = self.lists.valueIterator();
+            while (lists.next()) |state| state.seen = false;
             var timers = self.timers.valueIterator();
             while (timers.next()) |timer| timer.seen = false;
         }
@@ -1027,9 +1092,13 @@ pub const Core = struct {
         try self.context.computeLayout();
         if (comptime phase_timings_enabled) self.timings.lap(self.io, .layout, &phase_started);
         self.laid_out = true;
+        // lists measure their rows and move to their anchors
+        const uncovered = try list_api.settle(self);
         // content can shrink under a scrolled view: clamp, and show the
         // clamped position next frame
-        const clamped = self.clampScrolls();
+        const clamped = self.clampScrolls() or uncovered;
+        list_api.finish(self);
+        selection_api.afterLayout(self);
 
         if (comptime phase_timings_enabled) self.timings.lap(self.io, .scroll, &phase_started);
         var commands: std.ArrayList(layout.RenderCommand) = .empty;
@@ -1058,6 +1127,7 @@ pub const Core = struct {
         try self.sweep();
         try self.tasks.finish(self);
         try self.sweepScrolls();
+        try list_api.sweep(self);
         try self.sweepTimers();
         self.dirty = refocus or clamped;
         if (comptime phase_timings_enabled) self.timings.lap(self.io, .cleanup, &phase_started);
@@ -1358,6 +1428,17 @@ pub const Core = struct {
         self.scrollIntoView(chain[next].unit);
     }
 
+    fn focusWraps(self: *const Core, direction: FocusDirection) bool {
+        if (self.modal != null) return false;
+        const chain = self.reconciler.chain.items;
+        const focus = self.focus orelse return false;
+        const current = self.chainIndex(focus) orelse return false;
+        return switch (direction) {
+            .next => current + 1 == chain.len,
+            .previous => current == 0,
+        };
+    }
+
     /// Gives `entry` focus, telling the old and new elements' `on_focus`.
     fn focusEntry(self: *Core, entry: FocusEntry) void {
         if (self.isFocused(entry)) return;
@@ -1480,6 +1561,13 @@ pub const Core = struct {
 
     const LinkPress = struct { unit: u64, link: u32 };
 
+    /// The ID of row `index` of the list `id`.
+    pub fn listRowId(self: *const Core, id: u64, index: usize) ?layout.Unit.Id {
+        const state = self.lists.getPtr(id) orelse return null;
+        if (index >= state.ids.items.len) return null;
+        return .fromInt(state.ids.items[index]);
+    }
+
     /// The rich text element `id` as the last frame laid it out.
     pub fn richText(self: *const Core, id: u64) ?layout.rich_text.View {
         if (!self.laid_out) return null;
@@ -1586,7 +1674,10 @@ pub const Core = struct {
                     },
                 }
             }
+            // text in a selection scope: the press starts a selection
+            if (selection_api.press(self, event)) self.captured = true;
         } else if (down and was_down) {
+            selection_api.drag(self, event.position);
             // a drag away from a link cancels its click, even if it comes back
             if (self.link_press != null) {
                 const away = event.position.sub(self.press_point);
@@ -1634,6 +1725,7 @@ pub const Core = struct {
             if (self.capture) |id| try self.deliverPointer(id, .long_press, event.position);
         }
         if (outcome.release) {
+            selection_api.release(self);
             if (self.capture) |id| {
                 try self.deliverPointer(id, .release, event.position);
                 self.capture = null;
@@ -1718,6 +1810,7 @@ pub const Core = struct {
         self.thumb_drag = null;
         self.pan = null;
         self.dragging = false;
+        selection_api.release(self);
         self.captured = false;
         self.input.primary_down = false;
         self.input.pressed.clearRetainingCapacity();
@@ -1756,6 +1849,7 @@ pub const Core = struct {
         if (self.focus) |focus| {
             if (focus.native == null) taken = try self.routeKey(focus.unit, event);
         }
+        if (!taken) taken = try selection_api.key(self, event);
         if (!taken) taken = try self.defaultKey(event);
         if (taken and event.phase == .press) try self.keys_taken.append(self.gpa, event.key);
         try self.processMessages();
@@ -1832,7 +1926,7 @@ pub const Core = struct {
                 return true;
             },
             .escape => {
-                self.blur();
+                if (!selection_api.clear(self)) self.blur();
                 return true;
             },
             .space, .enter => {
@@ -1981,7 +2075,7 @@ pub const Core = struct {
     /// on to the next (Gio's `clampSplit`), telling each `on_scroll`.
     /// Returns whether anything scrolled; if so the frame is dirty and its
     /// refresh `interactive`.
-    fn scrollBy(self: *Core, chain: []const u64, delta: Vec2) Allocator.Error!bool {
+    pub fn scrollBy(self: *Core, chain: []const u64, delta: Vec2) Allocator.Error!bool {
         var remaining = delta;
         var any = false;
         for (chain) |id| {
