@@ -1,6 +1,6 @@
 # FW-025: Win32 radio test fails on trunk
 
-- **Status:** In progress
+- **Status:** Review
 - **Depends on:** FW-016, FW-022, FW-023
 - **Branch:** `fw/025-win32-radio-regression`
 
@@ -21,7 +21,16 @@ Make the required CI job `windows` green again on `trunk`.
 ## Log
 
 - 2026-12-01: Planned, from CI run 46716451515.
+- 2026-12-01: Log of run 46716451515: `radio phase=3 item=0 checked=1 expected=2`. A Codex design child agreed with the analysis below.
+- Cause: in phase 3 the handler rejects the click. The native radio keeps the click until the next frame writes the model value back.
+- The probe ran before that frame. The test passed only when the frame came first. Extra frame and message traffic from FW-016 changed the timing.
+- Fix 1 (library): `win32.zig` `event` now posts a frame request after each native event except focus.
+- Fix 2 (test): phase 3 waits (at most 200 ticks) until the radios match. A failure prints each `BM_GETCHECK` value and the model state.
+- CI run 46720845308 (head daa9c99): the `windows` job is green in all four scenarios. Linux, GTK and macOS pass. The Web job hit the 30-minute limit during the Playwright download. The branch changes no web file.
+- The trigger is a timing change, likely from the extra messages of FW-016. This is not confirmed.
+- Review by a Codex child: no findings. The child did not run Windows tests.
+- Checks: `zig build test` and all `build-win32-*` steps with `-Dtarget=x86_64-windows` pass. No Windows run yet.
 
 ## Follow-ups
 
-- None yet.
+- Rerun the Web job on the branch or on `trunk` to confirm the Playwright download problem is only CI.

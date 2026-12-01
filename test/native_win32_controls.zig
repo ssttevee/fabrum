@@ -205,11 +205,20 @@ const Probe = struct {
     fn radioButton(self: *Probe, n: usize) Hwnd {
         return GetDlgItem(self.hwnd("radio").?, @intCast(100 + n)) orelse @panic("missing radio button HWND");
     }
+    fn radioMatches(self: *Probe, count: usize, selected: ?usize) bool {
+        for (0..count) |i| {
+            const checked = SendMessageW(self.radioButton(i), 0x00f0, 0, 0);
+            if (checked != @as(isize, if (selected == i) 1 else 0)) return false;
+        }
+        return true;
+    }
     fn checkRadio(self: *Probe, count: usize, selected: ?usize) void {
         for (0..count) |i| {
             const checked = SendMessageW(self.radioButton(i), 0x00f0, 0, 0);
             if (checked != @as(isize, if (selected == i) 1 else 0)) {
                 std.debug.print("radio phase={d} item={d} checked={d} expected={?d}\n", .{ self.phase, i, checked, selected });
+                for (0..count) |k| std.debug.print("  radio {d} BM_GETCHECK={d}\n", .{ k, SendMessageW(self.radioButton(k), 0x00f0, 0, 0) });
+                if (self.gui.runtime.rootState(Root)) |state| std.debug.print("  model selected={?d} selections={d} scenario={d}\n", .{ state.selected, state.selections, state.scenario });
                 check(false, "native radio check state matches controlled selection");
             }
         }
@@ -349,6 +358,13 @@ const Probe = struct {
             3 => {
                 if (s.selections != 2) return;
                 check(s.selected == 2, "radio handler can reject proposed selection");
+                // The native control shows the rejected click until the next
+                // frame writes the model value back. Wait for that frame.
+                if (!self.radioMatches(3, 2) and self.quiet_ticks < 200) {
+                    self.quiet_ticks += 1;
+                    return;
+                }
+                self.quiet_ticks = 0;
                 self.checkRadio(3, 2);
                 // Keep a surviving item focused while its label and siblings
                 // are replaced. The native part itself may be recreated.
