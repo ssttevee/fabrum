@@ -81,6 +81,12 @@ pub const Settings = struct {
     pub fn view(ui: *app.Ui, state: *const State, _: Props) !void {
         const on = ui.messages(Settings);
         const theme = ui.use(app.native.Theme);
+        try form(ui, state, theme, on);
+        // outside the scroll view, so that the dialog stays in the page's layers
+        if (state.help) try helpDialog(ui, theme, on);
+    }
+
+    fn form(ui: *app.Ui, state: *const State, theme: *const app.native.Theme, on: app.Messages(Settings)) !void {
         const enabled = state.enabled;
 
         try widgets.scrollView(ui, "settings", .{ .content = .{ .axis = .y, .padding = .all(16), .child_gap = 8 } });
@@ -121,8 +127,6 @@ pub const Settings = struct {
         try widgets.button(ui, "save", .{ .label = "Save", .on_click = on.bind(.save), .enabled = enabled, .default = true });
         try widgets.button(ui, "help", .{ .label = "Show help", .on_click = on.bind(.{ .help = true }) });
         ui.close();
-
-        if (state.help) try helpDialog(ui, theme, on);
     }
 
     /// A row of controls: close it with `ui.close()`.
