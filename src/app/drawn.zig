@@ -405,7 +405,8 @@ pub const TextBox = struct {
                     .press => {
                         state.anchor = hit.offset;
                         try apply(state, .{ .select = .{ .anchor = hit.offset, .head = hit.offset, .clicks = p.clicks } }, ctx);
-                        if (ctx.use(Capabilities).keyboard == .on_screen) {
+                        const caps = ctx.use(Capabilities);
+                        if (caps.keyboard == .on_screen and !caps.inline_text) {
                             const current = if (props.editor) |e| e.text.items else state.own.text.items;
                             ctx.systemText(.{ .title = props.placeholder, .initial = current, .flags = .{ .multiline = !props.single_line, .password = props.look == .secure } }, ctx.handler(.system_text)) catch |err| switch (err) {
                                 error.Unsupported => {},
@@ -414,7 +415,9 @@ pub const TextBox = struct {
                         }
                     },
                     .drag => try apply(state, .{ .select = .{ .anchor = state.anchor, .head = hit.offset, .clicks = p.clicks } }, ctx),
-                    .release, .cancel, .long_press => {},
+                    // a long press selects the word, as a double click does
+                    .long_press => try apply(state, .{ .select = .{ .anchor = hit.offset, .head = hit.offset, .clicks = 2 } }, ctx),
+                    .release, .cancel => {},
                 }
             },
         }
@@ -515,6 +518,14 @@ pub const TextBox = struct {
         const caret = geometry.caretRect(caret_offset, editor.affinity, line_height);
         geometry.input_caret = caret;
         geometry.input_generation = &editor.generation;
+        if (focused and props.enabled) geometry.input_client = .{
+            .text = try ui.arena().dupe(u8, editor.text.items),
+            .anchor = editor.selection.anchor,
+            .head = editor.selection.head,
+            .single_line = props.single_line,
+            .secure = props.look == .secure,
+            .composing = editor.preedit != null,
+        };
         // keep the caret in view before the frame lays the field out
         if (focused) ui.core.revealInScroll(ui.id(field_key).id, .init(caret.x - 2, caret.y, caret.w + 4, caret.h));
 

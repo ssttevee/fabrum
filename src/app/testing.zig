@@ -88,6 +88,45 @@ pub const Widgets = enum {
 ///
 /// Uses `std.testing.allocator` and `std.testing.io` unless told otherwise,
 /// so leaks fail the test. Must not be moved after its first frame.
+/// The fake page of `Harness.Options.imports`.
+pub const FakeImports = struct {
+    gpa: Allocator,
+    started: std.ArrayList(Started) = .empty,
+    canceled: std.ArrayList(u64) = .empty,
+    /// Makes the next starts fail, as a page that can not run imports.
+    refuse: bool = false,
+
+    pub const Started = struct { id: u64, name: []u8, arg: []u8 };
+
+    pub fn deinit(self: *FakeImports) void {
+        for (self.started.items) |item| {
+            self.gpa.free(item.name);
+            self.gpa.free(item.arg);
+        }
+        self.started.deinit(self.gpa);
+        self.canceled.deinit(self.gpa);
+    }
+
+    pub fn backend(self: *FakeImports) @import("task.zig").ImportBackend {
+        return .{ .ptr = self, .vtable = &.{ .start = start, .cancel = cancel } };
+    }
+
+    fn start(ptr: ?*anyopaque, id: u64, name: []const u8, arg: []const u8) anyerror!void {
+        const self: *FakeImports = @ptrCast(@alignCast(ptr.?));
+        if (self.refuse) return error.Unsupported;
+        const owned_name = try self.gpa.dupe(u8, name);
+        errdefer self.gpa.free(owned_name);
+        const owned_arg = try self.gpa.dupe(u8, arg);
+        errdefer self.gpa.free(owned_arg);
+        try self.started.append(self.gpa, .{ .id = id, .name = owned_name, .arg = owned_arg });
+    }
+
+    fn cancel(ptr: ?*anyopaque, id: u64) void {
+        const self: *FakeImports = @ptrCast(@alignCast(ptr.?));
+        self.canceled.append(self.gpa, id) catch {};
+    }
+};
+
 pub fn Harness(comptime config: Config, comptime Root: type) type {
     return struct {
         runtime: Runtime,
@@ -96,6 +135,7 @@ pub fn Harness(comptime config: Config, comptime Root: type) type {
         viewport: Vec2,
         /// The native widgets, as data. Empty when widgets are drawn.
         tree: *NativeTree,
+        fake: ?*FakeImports = null,
         /// The time frames run at.
         now: std.Io.Timestamp = .zero,
 
@@ -136,7 +176,14 @@ pub fn Harness(comptime config: Config, comptime Root: type) type {
             keymap: ?Keymap = null,
             /// Whether the accessibility tree is on, for `a11yTree`.
             accessibility: bool = true,
+            /// Who performs async imports (`Update.runImport`): the
+            /// operation's own function on `runTasks` (the default), or a fake
+            /// page that records starts and cancels, and answers when the
+            /// test calls `completeImport`.
+            imports: Imports = .threads,
         };
+
+        pub const Imports = enum { threads, fake };
 
         pub const Services = enum { all, basic, none };
 
@@ -172,11 +219,22 @@ pub fn Harness(comptime config: Config, comptime Root: type) type {
             };
             result.runtime.core.tasks.queued = true;
             result.runtime.setAccessibility(options.accessibility);
+            if (options.imports == .fake) {
+                const fake = try gpa.create(FakeImports);
+                fake.* = .{ .gpa = gpa };
+                result.fake = fake;
+                result.runtime.core.imports = fake.backend();
+            }
             return result;
         }
 
         pub fn deinit(self: *Self) void {
             self.runtime.deinit();
+            if (self.fake) |fake| {
+                const gpa = fake.gpa;
+                fake.deinit();
+                gpa.destroy(fake);
+            }
             self.tree.destroy();
             self.* = undefined;
         }
@@ -253,6 +311,29 @@ pub fn Harness(comptime config: Config, comptime Root: type) type {
         /// A thread-safe poster, for code under test that posts by itself.
         pub fn poster(self: *Self) Poster {
             return self.runtime.poster();
+        }
+
+        /// The imports that the fake page started (`Options.imports = .fake`),
+        /// in order. A canceled import stays in the list.
+        pub fn importsStarted(self: *Self) []const FakeImports.Started {
+            return self.fake.?.started.items;
+        }
+
+        /// Makes the fake page refuse to start imports (or accept again).
+        pub fn refuseImports(self: *Self, refuse: bool) void {
+            self.fake.?.refuse = refuse;
+        }
+
+        /// The IDs of the imports that the fake page was told to drop.
+        pub fn importsCanceled(self: *Self) []const u64 {
+            return self.fake.?.canceled.items;
+        }
+
+        /// Answers the import with `id` as the page would, then runs a
+        /// frame. Answers for canceled or finished imports do nothing.
+        pub fn completeImport(self: *Self, id: u64, reply: @import("task.zig").Reply) !void {
+            self.runtime.core.tasks.completeImport(&self.runtime.core, id, reply);
+            try self.frame();
         }
 
         /// Runs the tasks currently queued, in declaration order, then

@@ -250,6 +250,25 @@ test("a unit that the page shows as DOM has no mirror element, nor do its childr
   assert.equal(t.mirror.element(1n).children.length, 1);
 });
 
+test("the mirror does not take focus from the hidden text input of a drawn editor, nor from a DOM control", () => {
+  const t = mirrorOnly();
+  // `input.js` puts its textarea in the host, and a DOM control is in the host too
+  const area = t.doc.createElement("textarea");
+  t.host.appendChild(area);
+  t.mirror.apply(batch({ nodes: [{ id: 1n, role: "text_input", label: "Notes", text: "x", focusable: true, actions: 3 }] }));
+  area.focus();
+  t.mirror.apply(batch({ focused: 1n, nodes: [] }));
+  assert.equal(t.doc.activeElement, area, "the editor keeps the keyboard");
+  assert.deepEqual(t.calls, []);
+  // focus in the mirror's own elements, or on the host, does move on
+  t.mirror.element(1n).focus();
+  t.calls.length = 0;
+  t.host.focus();
+  t.mirror.apply(batch({ focused: 0n, nodes: [] }));
+  t.mirror.apply(batch({ focused: 1n, nodes: [] }));
+  assert.equal(t.doc.activeElement, t.mirror.element(1n));
+});
+
 test("a node after a skipped sibling is placed after the sibling before that", () => {
   const t = mirrorOnly();
   t.mirror.apply(batch({ nodes: [{ id: 1n, role: "text", label: "A" }, { id: 2n, prev: 1n, role: "native", domText: true, native: 9n }, { id: 3n, prev: 2n, role: "text", label: "C" }] }));

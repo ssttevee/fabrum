@@ -503,13 +503,15 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     addSegmentation(b, fabrum, wasm, web_optimize);
 
     const web_step = b.step("web", "Build the web examples into zig-out/web (wasm32-freestanding, with the page script)");
-    const examples = [_]struct { name: []const u8, title: []const u8, source: []const u8, page: []const u8 }{
+    const examples = [_]struct { name: []const u8, title: []const u8, source: []const u8, page: []const u8, data: []const []const u8 = &.{} }{
         .{ .name = "counter", .title = "Counter", .source = "examples/counter_web.zig", .page = "examples/web/counter.html" },
         .{ .name = "form", .title = "Form", .source = "examples/form_web.zig", .page = "examples/web/form.html" },
         .{ .name = "long_list", .title = "Long list", .source = "examples/long_list_web.zig", .page = "examples/web/long_list.html" },
         .{ .name = "transcript", .title = "Transcript", .source = "examples/transcript_web.zig", .page = "examples/web/transcript.html" },
         .{ .name = "services", .title = "Services", .source = "examples/services_web.zig", .page = "examples/web/services.html" },
         .{ .name = "grid", .title = "Grid", .source = "examples/grid_web.zig", .page = "examples/web/grid.html" },
+        .{ .name = "fetch", .title = "Fetch", .source = "examples/fetch_web.zig", .page = "examples/web/fetch.html", .data = &.{"examples/web/fetch/data.json"} },
+        .{ .name = "phone", .title = "Phone", .source = "examples/phone_web.zig", .page = "examples/web/phone.html" },
     };
     // the PWA files are made from templates by a tool that runs on the build machine
     const pack = b.addExecutable(.{
@@ -521,7 +523,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     });
     const web_dir = "src/app/platform/web/";
     // what each example's folder gets as it is, next to its page and module
-    const shared = [_][]const u8{ "fabrum.js", "controls.js", "text.js", "a11y.js", "services.js", "pwa/pwa.js", "pwa/icon-192.png", "pwa/icon-512.png" };
+    const shared = [_][]const u8{ "fabrum.js", "controls.js", "text.js", "services.js", "tasks.js", "input.js", "a11y.js", "pwa/pwa.js", "pwa/icon-192.png", "pwa/icon-512.png" };
     // the whole site, as a directory in the build cache: installed into zig-out/web,
     // and served by the browser tests
     const site = b.addWriteFiles();
@@ -530,6 +532,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     var form_wasm: ?std.Build.LazyPath = null;
     var transcript_wasm: ?std.Build.LazyPath = null;
     var grid_wasm: ?std.Build.LazyPath = null;
+    var fetch_wasm: ?std.Build.LazyPath = null;
     for (examples) |example| {
         const exe = b.addExecutable(.{
             .name = example.name,
@@ -561,15 +564,22 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
             run.addFileArg(source);
             _ = site.addCopyFile(source, b.fmt("{s}/{s}", .{ example.name, std.fs.path.basename(file) }));
         }
+        // data files that the page loads: next to the page, and cached by the service worker
+        for (example.data) |file| {
+            const source = b.path(file);
+            run.addFileArg(source);
+            _ = site.addCopyFile(source, b.fmt("{s}/{s}", .{ example.name, std.fs.path.basename(file) }));
+        }
         _ = site.addCopyDirectory(generated, example.name, .{});
         if (std.mem.eql(u8, example.name, "counter")) counter_wasm = exe.getEmittedBin();
         if (std.mem.eql(u8, example.name, "form")) form_wasm = exe.getEmittedBin();
         if (std.mem.eql(u8, example.name, "transcript")) transcript_wasm = exe.getEmittedBin();
         if (std.mem.eql(u8, example.name, "grid")) grid_wasm = exe.getEmittedBin();
+        if (std.mem.eql(u8, example.name, "fetch")) fetch_wasm = exe.getEmittedBin();
     }
     web_step.dependOn(&b.addInstallDirectory(.{ .source_dir = site.getDirectory(), .install_dir = .{ .custom = "web" }, .install_subdir = "" }).step);
 
-    const node_step = b.step("test-web-node", "Run the web modules in Node, without a browser: the counter's frame loop and command buffer, the form's DOM controls on a fake DOM, and the grid's rows (needs node)");
+    const node_step = b.step("test-web-node", "Run the web modules in Node, without a browser: the counter's frame loop and command buffer, the form's DOM controls on a fake DOM, the grid's rows, and async imports (needs node)");
     const node = b.addSystemCommand(&.{"node"});
     node.addFileArg(b.path("test/web/node_test.mjs"));
     node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
@@ -602,11 +612,21 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     grid_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
     grid_node.addFileArg(grid_wasm.?);
     node_step.dependOn(&grid_node.step);
+    const tasks_node = b.addSystemCommand(&.{"node"});
+    tasks_node.addFileArg(b.path("test/web/tasks_test.mjs"));
+    tasks_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
+    tasks_node.addFileArg(fetch_wasm.?);
+    node_step.dependOn(&tasks_node.step);
     const text_node = b.addSystemCommand(&.{"node"});
     text_node.addFileArg(b.path("test/web/text_test.mjs"));
     text_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
     text_node.addFileArg(transcript_wasm.?);
     node_step.dependOn(&text_node.step);
+
+    const input_node = b.addSystemCommand(&.{"node"});
+    input_node.addFileArg(b.path("test/web/input_test.mjs"));
+    input_node.addFileArg(b.path("src/app/platform/web/input.js"));
+    node_step.dependOn(&input_node.step);
 
     // browser tests of DOM text: Playwright in .tools/web-test (see the test file)
     const text_browser = b.addSystemCommand(&.{"node"});
@@ -617,6 +637,15 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     text_browser_step.dependOn(&text_browser.step);
     // `test-web` is the whole browser suite: the examples and the DOM text
     browser_step.dependOn(&text_browser.step);
+
+    // inline text entry on touch devices: Chromium (Pixel 7) and WebKit (iPhone 15)
+    const touch_browser = b.addSystemCommand(&.{"node"});
+    touch_browser.addFileArg(b.path("test/web/touch_test.mjs"));
+    touch_browser.addDirectoryArg(site.getDirectory());
+    touch_browser.step.dependOn(&setup.step);
+    const touch_step = b.step("test-web-touch", "Test inline text entry with touch device profiles (Playwright; installs it like test-web)");
+    touch_step.dependOn(&touch_browser.step);
+    browser_step.dependOn(&touch_browser.step);
 }
 
 const Features = struct {
@@ -895,10 +924,10 @@ fn addBench(b: *std.Build, features: Features, target: std.Build.ResolvedTarget)
     mod.addOptions("fabrum_options", features.options(b));
     features.addSources(b, mod);
     addSegmentation(b, mod, target, optimize);
-    const step = b.step("bench", "Measure the frame cost of long lists, virtual lists, a grid and the accessibility tree (ReleaseFast; add -Dphase_timings=true for phases)");
+    const step = b.step("bench", "Measure the frame cost of long lists, virtual lists, rich text, a grid and the accessibility tree (ReleaseFast; add -Dphase_timings=true for phases)");
     // one after the other, so that they do not disturb each other's times
     var previous: ?*std.Build.Step = null;
-    inline for (.{ .{ "bench-long-list", "bench/long_list.zig" }, .{ "bench-virtual-list", "bench/virtual_list.zig" }, .{ "bench-grid", "bench/grid.zig" }, .{ "bench-accessibility", "bench/accessibility.zig" } }) |bench| {
+    inline for (.{ .{ "bench-long-list", "bench/long_list.zig" }, .{ "bench-virtual-list", "bench/virtual_list.zig" }, .{ "bench-rich-list", "bench/rich_list.zig" }, .{ "bench-grid", "bench/grid.zig" }, .{ "bench-accessibility", "bench/accessibility.zig" } }) |bench| {
         const exe = b.addExecutable(.{
             .name = bench[0],
             .root_module = b.createModule(.{

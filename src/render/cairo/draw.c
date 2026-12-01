@@ -7,6 +7,7 @@
 #include <pango/pangocairo.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <math.h>
 
@@ -174,14 +175,89 @@ double fabrum_cairo_ascent(const char *family, size_t family_len, double size, i
     return ascent;
 }
 
+// Layouts of the lines drawn lately, so that a line that is drawn again
+// (a scroll moves the same text, a repaint of a damaged region) does not
+// shape its glyphs again. A layout holds the text, the font and the letter
+// spacing, never the color, so one layout serves every color. The table is
+// direct mapped: a line that shares a slot with another one replaces it.
+#define LAYOUT_SLOTS 1024
+typedef struct {
+    uint64_t hash;
+    PangoLayout *layout;
+    char *text;
+    size_t len;
+    char family[128];
+    size_t family_len;
+    double size;
+    double letter_spacing;
+    int weight;
+    bool italic;
+} LayoutSlot;
+
+// One table for each thread, so that two threads that draw never share a
+// layout. A line with more than `LAYOUT_MAX_LEN` bytes is not kept, which
+// bounds what the tables hold for the life of the process.
+#define LAYOUT_MAX_LEN 2048
+static _Thread_local LayoutSlot layout_slots[LAYOUT_SLOTS];
+
+static uint64_t hash_bytes(uint64_t h, const void *data, size_t len) {
+    const unsigned char *p = data;
+    for (size_t i = 0; i < len; i++) h = (h ^ p[i]) * 0x100000001b3ULL;
+    return h;
+}
+
+// The layout for the line, from the table when it is there. The caller
+// does not own it.
+static PangoLayout *cached_layout(const char *text, size_t len, const char *family, size_t family_len, double size, int weight, bool italic, double letter_spacing) {
+    if (len > LAYOUT_MAX_LEN) return NULL;
+    if (family_len >= sizeof layout_slots[0].family) family_len = sizeof layout_slots[0].family - 1;
+    uint64_t h = 0xcbf29ce484222325ULL;
+    h = hash_bytes(h, text, len);
+    h = hash_bytes(h, family, family_len);
+    h = hash_bytes(h, &size, sizeof size);
+    h = hash_bytes(h, &letter_spacing, sizeof letter_spacing);
+    h = hash_bytes(h, &weight, sizeof weight);
+    h = hash_bytes(h, &italic, sizeof italic);
+    LayoutSlot *slot = &layout_slots[h % LAYOUT_SLOTS];
+    if (slot->layout && slot->hash == h && slot->len == len && slot->family_len == family_len && slot->size == size &&
+        slot->letter_spacing == letter_spacing && slot->weight == weight && slot->italic == italic &&
+        memcmp(slot->text, text, len) == 0 && memcmp(slot->family, family, family_len) == 0) {
+        return slot->layout;
+    }
+    char *copy = malloc(len ? len : 1);
+    if (!copy) return NULL;
+    memcpy(copy, text, len);
+    PangoLayout *layout = layout_for(measure_context(), copy, len, family, family_len, size, weight, italic, letter_spacing);
+    if (slot->layout) {
+        g_object_unref(slot->layout);
+        free(slot->text);
+    }
+    slot->hash = h;
+    slot->layout = layout;
+    slot->text = copy;
+    slot->len = len;
+    memcpy(slot->family, family, family_len);
+    slot->family_len = family_len;
+    slot->size = size;
+    slot->letter_spacing = letter_spacing;
+    slot->weight = weight;
+    slot->italic = italic;
+    return layout;
+}
+
 // Draws one line of `text` with its top left at (x, y).
 void fabrum_cairo_draw_text(cairo_t *cr, const char *text, size_t len, const char *family, size_t family_len, double size, int weight, bool italic, double letter_spacing,
                             double x, double y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    PangoLayout *layout = layout_for(measure_context(), text, len, family, family_len, size, weight, italic, letter_spacing);
+    PangoLayout *layout = cached_layout(text, len, family, family_len, size, weight, italic, letter_spacing);
+    bool owned = false;
+    if (!layout) {
+        layout = layout_for(measure_context(), text, len, family, family_len, size, weight, italic, letter_spacing);
+        owned = true;
+    }
     set_source(cr, r, g, b, a);
     cairo_move_to(cr, x, y);
     pango_cairo_show_layout(cr, layout);
-    g_object_unref(layout);
+    if (owned) g_object_unref(layout);
 }
 
 // Bitmaps, for tests and snapshots: an ARGB32 image surface and a context

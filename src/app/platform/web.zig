@@ -36,8 +36,9 @@
 //! ## What is different from other platforms
 //!
 //! - There is one thread. `Runtime.poster()` works from the thread that
-//!   runs frames. Tasks (`Update.spawn`) fail until the web has its own
-//!   task runner.
+//!   runs frames. `Update.run` and `Ui.task` fail with
+//!   `error.ConcurrencyUnavailable`. Async work goes through async imports
+//!   (`Update.runImport`): the page script runs a promise (`interop`).
 //! - The runtime gets its `std.Io` from `io`: a clock from `performance.now()`
 //!   and random bytes from `crypto.getRandomValues`, and nothing else.
 //! - Logs go to `console`.
@@ -59,6 +60,9 @@ const keys = @import("web/keys.zig");
 /// The services of the page (dialogs, menus, clipboard, file chooser) and
 /// the page URL: `location`, `push`, `replace`, `onPopState`.
 pub const services = @import("web/services.zig");
+/// Async imports (`Update.runImport`) and posts from the app's own JS code
+/// (`onPost`): see `interop.zig`.
+pub const interop = @import("web/interop.zig");
 const wire = @import("web/wire.zig");
 
 comptime {
@@ -158,7 +162,7 @@ const io_vtable: std.Io.VTable = blk: {
 /// fails as in `std.Io.failing`: no files, no network, no threads. A mutex
 /// that is not contended works, so the runtime's message queue does, from
 /// the one thread. Concurrent work (`Io.Group.concurrent`) reports
-/// `error.ConcurrencyUnavailable`.
+/// `error.ConcurrencyUnavailable`; use async imports instead.
 pub const io: std.Io = .{ .userdata = null, .vtable = &io_vtable };
 
 fn logToConsole(
@@ -386,9 +390,13 @@ pub const Flags = struct {
     /// The page makes DOM controls for `app.widgets`. Without it, they are
     /// drawn.
     pub const native_controls: u32 = 16;
+    /// The page edits drawn text in place with a hidden text input
+    /// (`web/input.js`). Without it, a touch device asks for the system
+    /// keyboard with `Update.systemText`.
+    pub const inline_text: u32 = 32;
     /// The page has an accessibility mirror (`web/a11y.js`), which takes
     /// the accessibility tree of drawn content.
-    pub const accessibility: u32 = 32;
+    pub const accessibility: u32 = 64;
 };
 
 /// The look of drawn widgets on the web, for the user's color scheme.
@@ -428,8 +436,27 @@ pub fn capabilities(flags: u32) app.Capabilities {
         .hover = !coarse,
         .animation = if (flags & Flags.reduced_motion != 0) .reduced else .full,
         .keyboard = if (coarse) .on_screen else .physical,
+        .inline_text = flags & Flags.inline_text != 0,
     };
 }
+
+/// The version of the record of `fabrum_text_client`. The record is little
+/// endian: `version`, `flags` (1 single line, 2 secure, 4 pre-edit showing),
+/// the element ID as two `u32` (low, high), the caret `x`, `y`, `width`,
+/// `height` as `f32` in CSS pixels from the top left of the viewport, the
+/// `anchor` and `head` of the selection and the `length` of the text as `u32`
+/// (UTF-8 bytes), then the text.
+pub const text_client_version: u32 = 1;
+const text_client_header: usize = 11 * 4;
+const no_offset: u32 = 0xffff_ffff;
+
+/// The kinds of `fabrum_text_edit(kind, a, b, ptr, len)`. `commit` inserts the
+/// text. `preedit` shows it as an input method's pre-edit, with its cursor
+/// `a`..`b` in the text (`0xffffffff` for none); an empty text cancels it.
+/// `replace` puts the text over the bytes `a`..`b` of the editor's text.
+/// `select` sets the selection to `a` (anchor) and `b` (head). `command` is
+/// 0 newline (a submission in a single-line field), 1 line break, 2 undo, 3 redo.
+pub const TextEdit = enum(u32) { commit = 0, preedit = 1, replace = 2, select = 3, command = 4 };
 
 /// The program's options for `exportApp`.
 pub const Options = struct {
@@ -501,6 +528,7 @@ pub fn App(comptime RootComponent: type) type {
                 .text_context = self.renderer.text_context,
                 .platform = .{ .ptr = self, .vtable = &platform_vtable },
                 .services = self.host.services(),
+                .imports = interop.backend(),
                 .capabilities = capabilities(flags),
                 .theme = look,
                 .keymap = if (flags & Flags.apple != 0) .macos else .linux,
@@ -509,9 +537,11 @@ pub fn App(comptime RootComponent: type) type {
                 .watchdog_ms = null,
             });
             self.runtime.setAccessibility(flags & Flags.accessibility != 0);
+            interop.attach(&self.runtime.core);
         }
 
         pub fn deinit(self: *Self) void {
+            interop.detach(&self.runtime.core);
             self.runtime.deinit();
             self.canvas_damage.deinit(self.gpa);
             self.controls.deinit();
@@ -532,7 +562,77 @@ pub fn App(comptime RootComponent: type) type {
         pub fn resize(self: *Self, size: Vec2) void {
             if (size.x == self.viewport.x and size.y == self.viewport.y) return;
             self.viewport = size;
+            // a smaller viewport (the on-screen keyboard) must not hide the focus
+            self.runtime.revealFocus();
             self.invalidate();
+        }
+
+        /// Sets the insets that something else covers, in CSS pixels.
+        pub fn setSafeArea(self: *Self, insets: fabrum.layout.Padding) void {
+            self.runtime.setSafeArea(insets);
+            imports.request_frame();
+        }
+
+        /// Writes the focused drawn text editor into `out` (see
+        /// `text_client_version`) and returns the length of the record, or
+        /// 0 when no drawn text editor has focus. Nothing is written when
+        /// `out` is too small.
+        pub fn textClient(self: *Self, out: []u8) usize {
+            const client = self.runtime.textClient() orelse return 0;
+            const need = text_client_header + client.text.len;
+            if (out.len < need) return need;
+            var flags: u32 = 0;
+            if (client.single_line) flags |= 1;
+            if (client.secure) flags |= 2;
+            if (client.composing) flags |= 4;
+            const words: [4]u32 = .{ text_client_version, flags, @truncate(client.id), @truncate(client.id >> 32) };
+            const floats: [4]f32 = .{ client.caret.x, client.caret.y, client.caret.w, client.caret.h };
+            const offsets: [3]u32 = .{ @intCast(client.anchor), @intCast(client.head), @intCast(client.text.len) };
+            var at: usize = 0;
+            for (words) |v| {
+                std.mem.writeInt(u32, out[at..][0..4], v, .little);
+                at += 4;
+            }
+            for (floats) |v| {
+                std.mem.writeInt(u32, out[at..][0..4], @bitCast(v), .little);
+                at += 4;
+            }
+            for (offsets) |v| {
+                std.mem.writeInt(u32, out[at..][0..4], v, .little);
+                at += 4;
+            }
+            @memcpy(out[at..][0..client.text.len], client.text);
+            return need;
+        }
+
+        /// Applies what the page's text input did to the focused drawn
+        /// editor (see `TextEdit`). Returns whether an editor took it.
+        pub fn textEdit(self: *Self, kind: u32, a: u32, b: u32, bytes: []const u8) bool {
+            // the editor clamps offsets to its text, which can have changed since the last frame
+            const edit: app.TextInput = switch (kind) {
+                @intFromEnum(TextEdit.commit) => .{ .commit = bytes },
+                @intFromEnum(TextEdit.preedit) => .{ .preedit = .{
+                    .text = bytes,
+                    .cursor = if (a == no_offset or b == no_offset or a > b or b > bytes.len) null else .{ .start = a, .end = b },
+                } },
+                @intFromEnum(TextEdit.replace) => blk: {
+                    if (a > b) return false;
+                    break :blk .{ .replace = .{ .range = .{ .start = a, .end = b }, .text = bytes } };
+                },
+                @intFromEnum(TextEdit.select) => .{ .select = .{ .anchor = a, .head = b } },
+                @intFromEnum(TextEdit.command) => .{ .command = switch (a) {
+                    0 => .insert_newline,
+                    1 => .insert_line_break,
+                    2 => .undo,
+                    3 => .redo,
+                    else => return false,
+                } },
+                else => return false,
+            };
+            return self.runtime.textInput(edit) catch |err| {
+                std.log.err("fabrum: text edit failed: {t}", .{err});
+                return false;
+            };
         }
 
         /// Draws the whole canvas in the next frame, and asks for one.
@@ -842,6 +942,23 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
             if (started) instance.focusMove(forward != 0);
         }
 
+        /// Writes the record of the focused drawn text editor to `ptr`
+        /// (`cap` bytes) and returns its length, or 0 without one. When
+        /// `cap` is too small, nothing is written and the length that
+        /// fits is returned.
+        fn textClient(ptr: [*]u8, cap: u32) callconv(.c) u32 {
+            return if (started) @intCast(instance.textClient(ptr[0..cap])) else 0;
+        }
+
+        fn textEdit(kind: u32, a: u32, b: u32, ptr: [*]const u8, len: u32) callconv(.c) u32 {
+            return if (started and instance.textEdit(kind, a, b, ptr[0..len])) 1 else 0;
+        }
+
+        /// The insets of the window that something else covers, in CSS pixels.
+        fn safeArea(top: f32, right: f32, bottom: f32, left: f32) callconv(.c) void {
+            if (started) instance.setSafeArea(.init(left, right, top, bottom));
+        }
+
         /// The page is about to unload: whether the app lets it (a close guard
         /// asks the app; see `Runtime.shouldClose`).
         fn shouldClose() callconv(.c) u32 {
@@ -927,8 +1044,12 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
         @export(&exports.key, .{ .name = "fabrum_key" });
         @export(&exports.text, .{ .name = "fabrum_text" });
         @export(&exports.focusMove, .{ .name = "fabrum_focus_move" });
+        @export(&exports.textClient, .{ .name = "fabrum_text_client" });
+        @export(&exports.textEdit, .{ .name = "fabrum_text_edit" });
+        @export(&exports.safeArea, .{ .name = "fabrum_safe_area" });
         @export(&exports.shouldClose, .{ .name = "fabrum_should_close" });
         services.exportServices();
+        interop.exportInterop();
         @export(&exports.nativeEvent, .{ .name = "fabrum_native_event" });
         @export(&exports.focusWraps, .{ .name = "fabrum_focus_wraps" });
         @export(&exports.layerHits, .{ .name = "fabrum_layer_hits" });
@@ -944,5 +1065,6 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
 test {
     _ = keys;
     _ = services;
+    _ = interop;
     _ = wire;
 }

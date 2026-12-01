@@ -27,6 +27,8 @@
 import { Controls, Reader } from "./controls.js";
 import { A11yMirror, ACTIONS, exitFocus, readBatch } from "./a11y.js";
 import { Services } from "./services.js";
+import { Tasks, mergeImports } from "./tasks.js";
+import { InlineText, watchViewport } from "./input.js";
 
 export { Controls, EVENTS } from "./controls.js";
 export { A11yMirror, ACTIONS, exitFocus, readBatch } from "./a11y.js";
@@ -41,7 +43,7 @@ const OP_CLIP_START = 4;
 const OP_CLIP_END = 5;
 
 /** Flags of `fabrum_start`: what the device is. */
-export const FLAGS = { coarsePointer: 1, reducedMotion: 2, dark: 4, apple: 8, nativeControls: 16, accessibility: 32 };
+export const FLAGS = { coarsePointer: 1, reducedMotion: 2, dark: 4, apple: 8, nativeControls: 16, inlineText: 32, accessibility: 64 };
 
 /** Bits of the modifier argument of input calls. */
 export const MODIFIERS = { shift: 1, control: 2, alt: 4, super: 8, capsLock: 16 };
@@ -87,11 +89,16 @@ export class Fabrum {
     this.a11y = null;
     /** Frames that the page ran: a page without work runs none. */
     this.framesRun = 0;
+    /** Async imports (`Update.runImport`): the functions are `env.tasks`. */
+    this.tasks = new Tasks(this, env.tasks);
+    /** The hidden text input of drawn text editors (an `InlineText`, see input.js), or null. */
+    this.input = null;
   }
 
   /** Instantiates the module from a URL, a Response, or bytes. */
   async load(source) {
-    const imports = { fabrum: this.imports() };
+    // the app's own imports come first: the framework's namespace can not be replaced
+    const imports = { ...mergeImports(this, this.env.imports), fabrum: this.imports() };
     let result;
     if (typeof source === "string" || source instanceof URL) source = fetch(source);
     source = await source;
@@ -133,6 +140,7 @@ export class Fabrum {
       draw: (layer, ptr, len, offsetX, offsetY) => this.draw(layer, new DataView(this.memory.buffer, ptr, len), offsetX, offsetY),
       ...this.nativeImports(),
       ...this.serviceImports(),
+      ...this.tasks.imports(),
     };
   }
 
@@ -444,6 +452,36 @@ export class Fabrum {
     }
   }
 
+  /**
+   * Copies `data` (a string or bytes) into the module's memory, calls
+   * `use(ptr, len)`, and frees the copy. Returns what `use` returns.
+   * For the app's own imports: never keep `ptr` after `use` returns.
+   */
+  withBytes(data, use) {
+    // copy first: a view into the module's memory is lost when `fabrum_alloc` grows it
+    const bytes = typeof data === "string" ? this.encoder.encode(data) : new Uint8Array(data.buffer ?? data, data.byteOffset ?? 0, data.byteLength).slice();
+    const size = bytes.length || 1;
+    const ptr = this.exports.fabrum_alloc(size);
+    if (!ptr) throw new Error("fabrum: the module is out of memory");
+    try {
+      // the memory can have grown in the call: look at the buffer again
+      new Uint8Array(this.memory.buffer, ptr, bytes.length).set(bytes);
+      return use(ptr, bytes.length);
+    } finally {
+      this.exports.fabrum_free(ptr, size);
+    }
+  }
+
+  /**
+   * Posts a string or bytes to a handler that the app registered with
+   * `interop.onPost`. Returns false for a number that is not live. A frame
+   * runs afterwards. Call it from a callback of the page, not from inside
+   * an import.
+   */
+  post(handle, data) {
+    return this.withBytes(data, (ptr, len) => this.enter((x) => x.fabrum_post(handle, ptr, len))) !== 0;
+  }
+
   /** Starts the app. Sizes are CSS pixels. Returns false if the module failed to start. */
   start(width, height, dpr, flags) {
     this.width = width;
@@ -506,6 +544,29 @@ export class Fabrum {
     } finally {
       this.exports.fabrum_free(ptr, bytes.length);
     }
+  }
+
+  /**
+   * What the user did to the hidden text input of the focused drawn editor
+   * (see input.js and `TextEdit` in web.zig): `kind` is 0 commit, 1 pre-edit,
+   * 2 replace, 3 select, 4 command.
+   */
+  textEdit(kind, a, b, string) {
+    const bytes = this.encoder.encode(string);
+    const ptr = this.exports.fabrum_alloc(bytes.length || 1);
+    if (!ptr) return false;
+    new Uint8Array(this.memory.buffer, ptr, bytes.length).set(bytes);
+    try {
+      return this.enter((e) => e.fabrum_text_edit(kind, a, b, ptr, bytes.length)) !== 0;
+    } finally {
+      this.exports.fabrum_free(ptr, bytes.length || 1);
+    }
+  }
+
+  /** The insets of the window that something else covers, in CSS pixels. */
+  setSafeArea(top, right, bottom, left) {
+    if (!this.exports?.fabrum_safe_area) return;
+    this.enter((e) => e.fabrum_safe_area(top, right, bottom, left));
   }
 
   focusMove(forward) {
@@ -615,17 +676,32 @@ export class Fabrum {
     if (due >= 0 && due <= this.env.now()) {
       this.framesRun += 1;
       this.enter((e) => e.fabrum_frame(this.env.now()));
+      // the hidden text input follows the focused editor of the frame
+      this.input?.sync();
     } else {
       this.schedule();
     }
   }
 
+  /** Runs the frame that is due now, without waiting for requestAnimationFrame. */
+  flush() {
+    if (!this.exports) return;
+    if (this.rafId !== null) {
+      this.env.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.tick();
+  }
+
   /** Stops the host: cancels what is scheduled, and takes the controls' listeners off the page. */
   dispose() {
     this.stop();
+    this.input?.dispose();
+    this.viewport?.dispose();
     this.controls?.dispose();
     this.env.services?.dispose();
     this.a11y?.dispose();
+    this.tasks.dispose();
   }
 
   /** Cancels what is scheduled. */
@@ -703,6 +779,9 @@ export async function start(source, options = {}) {
 
   const measureCanvas = doc.createElement("canvas");
   const env = {
+    // `tasks` and `imports`: the app's own JS (see tasks.js)
+    tasks: options.tasks,
+    imports: options.imports,
     now: () => performance.now(),
     random: (bytes) => crypto.getRandomValues(bytes),
     log: (level, text) => console[LOG_METHODS[level] ?? "log"](text),
@@ -862,12 +941,19 @@ export async function start(source, options = {}) {
     return [rect.width, rect.height, window.devicePixelRatio || 1];
   };
   const [width, height, dpr] = size();
-  if (!fabrum.start(width, height, dpr, deviceFlags())) throw new Error("fabrum: the app failed to start; see the console");
+  // drawn text editors are edited in place with a hidden text input (input.js): by default on
+  // a touch device, where the alternative is a modal text request
+  const coarse = window.matchMedia?.("(pointer: coarse)").matches ?? false;
+  const inline = (options.inlineText ?? coarse) && InlineText.supported(fabrum);
+  if (!fabrum.start(width, height, dpr, deviceFlags() | (inline ? FLAGS.inlineText : 0))) throw new Error("fabrum: the app failed to start; see the console");
   // for tests and scripts that drive the page
   host.fabrum = fabrum;
   services.attach(fabrum);
+  if (inline) fabrum.input = new InlineText({ fabrum, host, focusHost });
   attachInput(fabrum, host, size, () => focusingHost);
   watchSize(fabrum, host, size);
+  // the safe area, and the part of the page that the on-screen keyboard leaves
+  if (options.viewport !== false) fabrum.viewport = watchViewport({ fabrum, host });
   return fabrum;
 }
 
@@ -944,7 +1030,8 @@ function attachInput(fabrum, host, size, isFocusingHost) {
         event.stopPropagation();
         event.preventDefault();
       }
-      host.focus({ preventScroll: true });
+      // the hidden text input of a drawn editor keeps the keyboard through a tap
+      if (!fabrum.input?.focused()) host.focus({ preventScroll: true });
       try {
         host.setPointerCapture(event.pointerId);
       } catch {
@@ -1003,6 +1090,8 @@ function attachInput(fabrum, host, size, isFocusingHost) {
     if (!gesture) return;
     clearLongPress();
     if (send(event)) event.preventDefault();
+    // a tap on a drawn editor: its text input takes the keyboard in this gesture
+    if (event.buttons === 0) fabrum.input?.tap();
     if (event.buttons === 0) {
       // the click that follows is still the module's; the next press decides again
       setTimeout(() => (gesture = false), 0);

@@ -1080,6 +1080,8 @@ widgets instead (`controls: false`).
     zig-out/web/counter/fabrum.js
     zig-out/web/counter/controls.js
     zig-out/web/counter/text.js
+    zig-out/web/counter/services.js
+    zig-out/web/counter/input.js
     zig-out/web/counter/counter.wasm
 
 All URLs are relative, so the folder works under any path prefix. Serve it
@@ -1089,7 +1091,8 @@ you pass another `-Doptimize`. The counter is about 240 KB (85 KB with gzip).
 There are four examples: `counter`, `form` (one of every control, and a
 drawn dialog over them), `long_list` (a virtual list of 10,000 rows in a
 scrolling `<div>`) and `transcript` (a selectable chat transcript of rich
-text, see "Text on the web").
+text, see "Text on the web"). A fifth, `phone`, has drawn text editors, the
+safe area and the on-screen keyboard (see "Text entry on touch devices").
 
     zig build web
     cd zig-out/web && python3 -m http.server 8000
@@ -1159,8 +1162,9 @@ script gives it `position: relative` if it is not positioned, and it sets
   the accessibility work.
 - **Device.** `fabrum_start` takes flags: a coarse pointer (touch
   capabilities, no hover), reduced motion, a dark color scheme (the theme
-  of drawn widgets) and an Apple device (macOS editing keys). The script
-  reads them once at start.
+  of drawn widgets), an Apple device (macOS editing keys), DOM controls and
+  inline text entry (see "Text entry on touch devices"). The script reads
+  them once at start.
 
 Letter spacing needs the canvas `letterSpacing` property (not all browsers have it). Without it, the script places each character, which loses kerning and shaping.
 
@@ -1320,6 +1324,8 @@ text with `overflow` other than `.visible`.
   <div scroll view>     a native container
     <div content>       its content, with its own controls and layers (tiles)
   <div probes>          hidden: probes for measure and the theme
+  <textarea mirror>     hidden: the text input of a focused drawn text editor
+  <div safe area>       hidden: reads env(safe-area-inset-*)
 </div>
 ```
 
@@ -1358,12 +1364,14 @@ Imports, in the `fabrum` namespace:
 | `service` | `(kind, id, ptr, len) -> u32` | starts a service request (see "Services on the web"); 0 if the page can not do it |
 | `location_get` | `(ptr, cap) -> u32` | writes the page URL relative to the base; returns the length it needs |
 | `location_set` | `(mode, ptr, len) -> u32` | pushes (0) or replaces (1) the history entry; 1 if the URL is outside the base |
+| `task_start` | `(id_lo, id_hi, name_ptr, name_len, arg_ptr, arg_len) -> u32` | starts an async import (see "Async imports on the web"); 0 if the page can not run imports |
+| `task_cancel` | `(id_lo, id_hi)` | drops an async import; the page posts no answer for it |
 
 Exports:
 
 | Export | Signature | What it does |
 |---|---|---|
-| `fabrum_start` | `(width, height, flags) -> u32` | makes the runtime; 0 is success. Flags: coarse pointer, reduced motion, dark, Apple, DOM controls |
+| `fabrum_start` | `(width, height, flags) -> u32` | makes the runtime; 0 is success. Flags: coarse pointer (1), reduced motion (2), dark (4), Apple (8), DOM controls (16), inline text (32), accessibility mirror (64) |
 | `fabrum_resize` | `(width, height)` | a new viewport size, in CSS pixels |
 | `fabrum_invalidate` | `()` | draws everything in the next frame |
 | `fabrum_next_frame` | `() -> f64` | negative: idle. Zero: due now. Else the time it is due |
@@ -1374,6 +1382,9 @@ Exports:
 | `fabrum_wheel` | `(x, y, dx, dy, buttons, modifiers) -> u32` | a scroll by CSS pixels |
 | `fabrum_key` | `(phase, modifiers, key_len, code_len) -> u32` | a key; the names are in the scratch space |
 | `fabrum_text` | `(ptr, len) -> u32` | text committed without keys |
+| `fabrum_text_client` | `(ptr, cap) -> u32` | the record of the focused drawn text editor (see "Text entry on touch devices"); 0 for none |
+| `fabrum_text_edit` | `(kind, a, b, ptr, len) -> u32` | what the user did to the hidden text input: commit, pre-edit, replace, select, command |
+| `fabrum_safe_area` | `(top, right, bottom, left)` | the insets of the window, in CSS pixels (`ui.safeArea()`) |
 | `fabrum_focus_move` | `(forward)` | moves focus along the chain |
 | `fabrum_native_event` | `(id_lo, id_hi, kind, a, b, ptr, len) -> u32` | what the user did to a control (see `Controls` `EVENTS`; kind 9 is a link of rich text) |
 | `fabrum_layer_hits` | `(layer, x, y) -> u32` | whether drawn content of the layer is at the point |
@@ -1384,7 +1395,9 @@ Exports:
 | `fabrum_popstate` | `(ptr, len)` | the user moved in the history; the text is the new relative URL |
 | `fabrum_should_close` | `() -> u32` | the page is about to unload; 0 if a close guard of the app holds it |
 | `fabrum_scratch` | `() -> ptr` | 256 bytes for short strings |
-| `fabrum_alloc`, `fabrum_free` | `(len)`, `(ptr, len)` | memory for longer strings |
+| `fabrum_alloc`, `fabrum_free` | `(len)`, `(ptr, len)` | memory for longer strings. `free` needs the same length as `alloc` (use 1 for an empty string) |
+| `fabrum_task_done` | `(id_lo, id_hi, status, ptr, len)` | answers an async import: status 0 is a result, else a failure message |
+| `fabrum_post` | `(handle, ptr, len) -> u32` | posts bytes to a handler of `interop.onPost`; 0 if the number is not live |
 
 The `Fabrum` class in the script takes an `env` object (clock, canvas
 layers, timers) so a test can run a module without a DOM. `zig build
@@ -1394,9 +1407,10 @@ test-web-node` does this with a fake page (see Tests).
 
 - One thread. `Runtime.poster()` works from the thread that runs frames.
   Posts from another thread are not possible.
-- Tasks (`Update.run`) do not run: the runtime's `std.Io` has no
+- Tasks (`Update.run`, `Ui.task`) do not run: the runtime's `std.Io` has no
   concurrency, so a task cannot start and `run` returns an error
-  (`error.ConcurrencyUnavailable`). Web tasks are planned work (FW-015).
+  (`error.ConcurrencyUnavailable`). Use async imports instead: the page
+  runs a promise for the app (see "Async imports on the web").
 - The runtime gets its `std.Io` from `app.platform.web.io`: a clock from
   `performance.now()`, random bytes from `crypto.getRandomValues`, and
   nothing else (it copies `std.Io.failing`). It does not use `std.Io.Threaded`,
@@ -1416,7 +1430,7 @@ test-web-node` does this with a fake page (see Tests).
 The page keeps a DOM mirror of the accessibility tree of drawn content
 (`web/a11y.js`, see hybrid-design §23). `start` makes it unless
 `options.accessibility` is `false`. It needs the `fabrum_start` flag
-`accessibility` (32), which the script sets when it has a mirror.
+`accessibility` (64), which the script sets when it has a mirror.
 
 - The module calls the import `a11y_update(ptr, len)` after a frame that
   changed the tree. The record is the accessibility batch of `web/wire.zig`.
@@ -1453,6 +1467,241 @@ Exports added: `fabrum_a11y_action(id_lo, id_hi, action, argument)`,
 `test/web/a11y_test.mjs` (in `zig build test-web-node`) checks the batch
 format, the elements, order and removal, actions, focus and Tab on the fake
 DOM, with the form example's drawn widgets.
+
+### Async imports on the web
+
+An async import is work that the page does for the app, with a promise. The
+app names the work and gives it bytes. The answer comes back as a message,
+like a task result on a native platform. The same code runs on every
+platform: on the web the page does the work, and elsewhere a task thread
+runs the Zig function of the operation. See
+[concurrency](guides/concurrency.md#run-the-same-work-on-the-web-and-natively).
+
+An operation is a type with a name:
+
+```zig
+const Fetch = struct {
+    // The page's function for this name is `tasks.fetch`.
+    pub const name = "fetch";
+    // Optional: runs on a task thread when there is no page.
+    pub fn run(task: *app.Task, arg: []const u8) app.ImportReply {
+        _ = task;
+        _ = arg;
+        return .{ .failed = "no network here" };
+    }
+};
+```
+
+The app starts it with `ctx.runImport(Fetch, url, ctx.handler(.reply))`,
+`ctx.runImportKey(key, Fetch, url, handler)` or, from a view,
+`ui.taskImport(key, .{}, Fetch, url, handler)`. The handler takes an
+`app.ImportReply`: `.ok` with the bytes, or `.failed` with a message. Both
+slices are valid until `update` returns. Copy what the app keeps. The key,
+the restart value and `ctx.cancel(key)` work as for tasks.
+
+The page gives the function in the options of `start`:
+
+```js
+start("./app.wasm", {
+  tasks: {
+    fetch: async (arg, { signal, name }) => {
+      const response = await fetch(new TextDecoder().decode(arg), { signal });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return await response.text();
+    },
+  },
+});
+```
+
+- `arg` is a `Uint8Array`. It is a copy.
+- A string, a `Uint8Array`, an `ArrayBuffer` or another typed array is a result.
+  `undefined` is an empty result.
+- A throw or a rejection is a failure. Its message is the error's message.
+  A name without a function is also a failure.
+- The function never runs inside a call of the module. The page starts it in a
+  microtask. The answer comes from a microtask, too, so the module is never
+  called from inside one of its own calls.
+
+**Cancellation.** When the app cancels an import, replaces it by key, or
+removes its declaration, the page aborts `signal`. The page posts nothing for
+that import, even if the promise goes on and ends with a result. The runtime
+does not wait for the promise. A new import with the same key can start
+before the old promise ends. This is different from a native task, where the
+runtime waits for the old function to return. A function that has side effects
+must use `signal` to stop them.
+
+**Shutdown.** `Fabrum.dispose()` aborts every import that is out and stops
+all answers.
+
+### The app's own JS
+
+An app can add imports to the same module. Declare them in Zig with the
+module name of your choice (not `fabrum`):
+
+```zig
+extern "app" fn set_online_handle(handle: u32) void;
+```
+
+Give them in the options of `start`. A value is an object of functions, or a
+function that gets the `Fabrum` host and returns that object:
+
+```js
+start("./app.wasm", {
+  imports: {
+    app: (fabrum) => ({
+      set_online_handle: (handle) => {
+        window.addEventListener("online", (e) => fabrum.post(handle, e.type));
+        window.addEventListener("offline", (e) => fabrum.post(handle, e.type));
+      },
+    }),
+  },
+});
+```
+
+`start` fails if `imports` has a `fabrum` key. If the module needs an import
+that the page does not give, the browser refuses to load the module and names
+the import.
+
+To call into the module, use these helpers of the `Fabrum` host:
+
+- `fabrum.post(handle, data)` posts a string or bytes to a handler. It
+  returns false if the number is not live. A frame runs after it.
+- `fabrum.withBytes(data, (ptr, len) => ...)` copies bytes into the module
+  (with `fabrum_alloc`), calls the function and frees the copy. Use it to pass
+  a string to your own export. Never keep `ptr` after the function returns,
+  and never keep a view of `memory.buffer` across a call: the memory can grow.
+- `fabrum.enter(call)` runs a call into the module and schedules the next
+  frame. Use it for each call into the module that comes from a page
+  callback. Call it from callbacks of the page (an event, a timer, a promise),
+  not from inside an import.
+
+On the Zig side, `app.platform.web.interop.onPost(ctx.poster(), ctx.handler(.pushed))`
+stores a `Handler([]const u8)` and returns its number. Give the number to the
+page, as in the example above. `interop.offPost(number)` removes it. The
+number carries a generation, so a removed number stays dead when its slot is
+used again. The message borrows a copy of the bytes until `update` returns.
+Call `onPost` from `update`.
+
+The `fetch` example (`examples/fetch_web.zig`, page `examples/web/fetch.html`)
+shows both: a fetch of a JSON file with a cancel button and a 404 case, and
+an online and offline notice that the page posts.
+
+### Text entry on touch devices
+
+`web/input.js` edits drawn text in place. It is for the drawn text editors
+(`app.drawn.textEditor`, and the drawn text fields). DOM text controls
+already do this with the browser. On a phone, a drawn editor needs the same
+on-screen keyboard, input method, autocorrect and predictive bar.
+
+**The mirror.** While a drawn text editor has focus, the page keeps one hidden
+`<textarea>` in the host: the mirror. The mirror is at the drawn caret, nearly
+transparent (not `display:none`, which would not take the keyboard), with a
+16 pixel font (iOS does not zoom the page then) and `aria-hidden`. A tap on
+the editor gives it the keyboard in the `pointerup` handler, in the same
+gesture, because iOS shows the keyboard only then. The module's frame for the
+tap runs first (`Fabrum.flush`), so the editor is known.
+A textarea works on every browser that has a touch keyboard. `EditContext`
+(Chrome 121 and later) is not used: iOS Safari does not have it, and the
+mirror gives autocorrect the real text around the caret.
+
+**The module is the source of truth.** The mirror holds a copy of the editor's
+text and selection. The page writes the copy after each frame, only when it
+differs. Anything the user does to the mirror is a request, and the next
+frame writes back what the editor really has (so an app that refuses an edit
+wins). While the browser composes text, the page does not write to the mirror.
+
+**From the mirror to the editor.** The calls are in `Fabrum.textEdit`:
+
+| Browser event | Call |
+|---|---|
+| `compositionupdate` | `preedit` with the composed text |
+| `compositionend` | one `commit` with the final text |
+| `input` (typing, Backspace, autocorrect, a replacement, a paste) | the page compares the text before and after, and sends `commit` for text typed at the caret, or `replace` of the changed range |
+| selection change (`select`, `selectionchange`) | `select` with anchor and head (a backward selection stays backward) |
+| `beforeinput` for a line break, undo or redo | `command` (a single-line editor submits on newline) |
+
+Offsets that cross the boundary are UTF-8 bytes. The mirror's are UTF-16
+units, and the page converts them against the exact text of the last write.
+The mirror owns printable keys, Backspace and Delete: their `keydown`
+does not reach the module, so the browser edits and the page sends the
+result. Arrow keys, Enter, Tab, Escape and shortcuts (Control or Command
+with a key) go to the module through `Runtime.key`, as on the desktop.
+A key event that the module does not take goes on to the textarea.
+
+**When the keyboard goes.** When the editor loses focus (a press elsewhere
+that clears focus, or Escape), the page removes the mirror and gives the
+focus back to the host. When the user hides the keyboard (the mirror
+blurs), the page does not take it back until the next tap.
+
+**No inline path.** Without the exports (an older module) or with
+`start(..., { inlineText: false })`, a touch device uses the modal text
+request (`Update.systemText`). The page turns inline text on by default when
+the primary pointer is coarse. `{ inlineText: true }` turns it on for a
+desktop browser too, which gives drawn editors an input method there.
+`Capabilities.inline_text` tells the app.
+
+**Secure fields.** A `<textarea>` cannot hide its text, and the keyboard may
+offer predictions for it. For a drawn secure field the page sets
+`autocorrect`, `autocapitalize` and `spellcheck` off. The mirror's text is
+transparent and not exposed to assistive technology. A page that needs more
+(a one-time code, a password manager) should use a DOM `secure_field`.
+
+**Module boundary.** `fabrum_text_client(ptr, cap) -> u32` writes the record
+of the focused drawn editor and returns its length (0 for none; when `cap` is
+too small it writes nothing and returns the length that it needs). The record
+is little endian: `version` (1), `flags` (1 single line, 2 secure, 4
+pre-edit showing), the element ID as two `u32`, the caret `x`, `y`, `width`,
+`height` as `f32` in CSS pixels from the top left of the viewport, the
+`anchor`, `head` and `length` as `u32` (UTF-8 bytes), then the text.
+`fabrum_text_edit(kind, a, b, ptr, len) -> u32` applies an edit: kind 0
+commit (the text), 1 pre-edit (the text, cursor `a`..`b` or `0xffffffff`), 2
+replace (bytes `a`..`b` of the editor's text become the text), 3 select
+(anchor `a`, head `b`), 4 command (`a` is 0 newline, 1 line break, 2 undo, 3
+redo). It returns 1 when an editor took it. The editor clamps offsets to
+its text.
+
+### Safe area and the on-screen keyboard
+
+`ui.safeArea()` gives the insets of the window that something else covers,
+in points (`layout.Padding`: `left`, `right`, `top`, `bottom`). They are zero
+on the desktop. On the web the page reads `env(safe-area-inset-*)` through a
+hidden probe element, at start and on each `resize` and `orientationchange`,
+and calls `fabrum_safe_area(top, right, bottom, left)`. Views run again when
+the insets change. The page must have `viewport-fit=cover`, as the examples
+have. A page can add to the insets with the CSS custom properties
+`--fabrum-safe-top`, `--fabrum-safe-right`, `--fabrum-safe-bottom` and
+`--fabrum-safe-left` (the larger value wins). This serves tests and pages that
+have their own bars. The insets are not applied by fabrum: a view pads its
+content by them, as `examples/phone_web.zig` does.
+
+The page follows `visualViewport` (`resize` and `scroll`). When the keyboard
+covers more than 80 points of the layout viewport, the host element gets the
+height of the visible part, so the runtime lays out in the part that the
+keyboard leaves. This is for a host that fills the window down to its bottom
+edge and is positioned (`position: fixed` with `inset: 0`, as the examples
+have). A host inside a page keeps its size: the page can follow
+`visualViewport` itself. On iOS, where the visual viewport pans over the
+page, the host also moves by `offsetTop`. Pinch zoom is not a keyboard: the
+page ignores the visual viewport while its scale is not 1. The bottom inset
+is zero while the keyboard shows, because the keyboard covers the home
+indicator. The host's own `height` and `transform` styles come back when the
+keyboard goes.
+
+The page makes the viewport smaller, and does not report an inset, for these
+reasons:
+
+- A layout that has the visible size needs no new API in views. Fixed bars
+  and scroll views just work.
+- The runtime already scrolls scroll views to keep a caret visible. After a
+  smaller viewport, `Runtime.revealFocus` asks the next frame to scroll the
+  focused element into view (`Core.scrollIntoView`), after the layout.
+- Chrome on Android resizes the layout viewport itself with
+  `interactive-widget=resizes-content` in the viewport meta (the `phone`
+  example has it). Then the visual viewport equals the layout viewport,
+  nothing is taken off twice, and the host's own size does the work.
+
+Not done: selection handles for drawn editors. A long press selects the
+word (as a double click does). Dragging the handles is a follow-up.
 
 ### Services on the web
 
@@ -1596,12 +1845,32 @@ check any of this.
 5. Keyboard: tap a text field (the Form example). The on-screen keyboard
    opens, the field stays visible, and typing works. Close the keyboard, and
    the layout comes back.
+   - Drawn text editors: open the Phone example (installed, and in the
+     browser tab). Do each of these on iOS Safari and on Android Chrome:
+     - Tap the message field at the bottom. The keyboard opens in the same
+       tap. The field is above the keyboard, and the page does not zoom.
+     - Type with the default keyboard. Autocorrect and the predictive bar
+       work: accept a suggestion, and the text of the field changes.
+     - Type with an input method (Japanese or Chinese pinyin on iOS, Gboard
+       glide or voice typing on Android). The composition shows in the
+       field and one commit follows. Backspace on the committed text works.
+     - Press Backspace until the field is empty, and press Return: the
+       text goes to the log, and the keyboard stays.
+     - Tap the notes field above. The keyboard stays, and the caret moves
+       there. Return makes a new line.
+     - Tap in the middle of the text: the caret moves there. A long press
+       selects a word.
+     - Hide the keyboard (the button of the keyboard, or Back on Android).
+       It does not come back until you tap the field again.
+     - With the keyboard open, rotate the phone. The field stays visible.
+     - Record the device, the OS version, the keyboard and what you saw.
 6. Services: Copy then Paste. Message, Confirm and Menu. Open file (the
    chooser offers the files of the device). The Back button of the browser
    after "Push URL" moves in the history.
-7. Safe area: the pages use `viewport-fit=cover`. Check that no control is under
-   the notch or the home bar in portrait and landscape. (Safe-area insets
-   for the layout are planned work. Record what you see.)
+7. Safe area: the pages use `viewport-fit=cover`. In the Phone example, check
+   that no text or field is under the notch, the home bar or the rounded
+   corners, in portrait and in both landscape directions. The other examples
+   do not pad by `ui.safeArea()`: record what you see.
 8. Update: deploy a new build, open the app, close it and open it again.
    The new build runs.
 
@@ -1630,6 +1899,13 @@ fake DOM and checks rich text: the paragraph and its runs, links that call the
 module, a paragraph that grows and keeps its nodes, the order of the
 elements, the measure cache and the text of a copy.
 
+The fourth (`test/web/tasks_test.mjs`) loads the fetch example with a fake
+`tasks.fetch` that the test settles by hand. It checks async imports (a
+result as a string or as bytes, a rejection, a throw, a missing function and a
+result of a wrong type), cancel and replacement (the signal aborts and a late
+answer posts nothing), the app's own import, `fabrum.post` with a live and a
+dead number, the reserved `fabrum` module name, and `dispose`.
+
 `zig build test-web-text` runs `test/web/text_browser_test.mjs` in Chromium,
 Firefox and WebKit with Playwright (installed with the other browser tests, see "Browser tests" below). It checks the styles of the runs, a link click, a mouse
 selection across paragraphs and rows, copy (with the Markdown of a whole
@@ -1643,6 +1919,27 @@ through the DevTools protocol in Chromium), Tab order, the slider and the
 model, a drawn dialog over the controls, the wheel in a scroll view, a color
 scheme change and the long list. A real input method (macOS Japanese in
 Chrome and Safari) is not checked yet.
+
+`test/web/input_test.mjs` (in `zig build test-web-node`) tests `web/input.js`
+on the fake DOM: the conversions between UTF-16 and UTF-8, the change that
+an `input` event made, the keys that the mirror owns, typing, Backspace,
+autocorrect, a composition that ends before or after its last `input` event,
+a composition that the user cancels, both directions of the selection, a
+keyboard that the user hid, the safe area and the visual viewport.
+
+`zig build test-web-touch` runs `test/web/touch_test.mjs` with touch
+profiles: Chromium with the Pixel 7 profile, WebKit with the iPhone 15
+profile (Firefox has no touch emulation). It opens the Phone example,
+taps a drawn editor, and checks that the mirror takes the focus and stays
+at the field, that typing, Backspace and Enter reach the editor, that a
+composition (made of events in both engines, and by the DevTools protocol
+`Input.imeSetComposition` in Chromium) commits once, that the selection goes
+both ways with autocorrect, that another editor takes the mirror and Escape
+removes it, that the safe area (`--fabrum-safe-*`) reaches the view, and that a
+`visualViewport` resize lays the app out in the visible part. The tests
+replace `window.visualViewport` with an object that they control. An
+emulated browser shows no on-screen keyboard, so these tests prove the page
+side. The manual checklist covers a real keyboard. `test-web` runs them too.
 
 **Browser tests.** `zig build test-web` runs `test/web/web_test.mjs` in
 Chromium, Firefox and WebKit with Playwright. It needs `node` and `npm`. The

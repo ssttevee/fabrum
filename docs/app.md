@@ -175,6 +175,13 @@ selected for the drawing. Selection of text uses these. The view is valid
 until the next frame is built, so read what you need before you call
 `frame` again.
 
+The runtime keeps the laid out paragraphs between frames, so a paragraph that
+did not change is not measured and not laid out again. A change of the text,
+the runs, the styles or the width makes a new layout. A virtual list of
+10,000 paragraphs costs about the same as a list of a few paragraphs. See
+[layout.md](layout.md#the-paragraph-cache). `Runtime.richTextCache()` gives
+the cache, for its counters and for `clear()` after a font change.
+
 ### Grid
 
 `ui.grid(key, options, view)` appends a screen of cells, as a terminal
@@ -422,6 +429,7 @@ pub fn update(state: *State, msg: Msg, ctx: *app.Update(App)) !void
 | `ctx.handler(.tag)` | A `Handler` for one of this component's tags, to give to background work. |
 | `ctx.poster()` | A thread-safe `Poster`. |
 | `ctx.run(function, args, handler)`, `ctx.runKey(key, function, args, handler)`, `ctx.cancel(key)` | Start concurrent work, replace a keyed command, or cancel it. See Concurrency. |
+| `ctx.runImport(Op, arg, handler)`, `ctx.runImportKey(key, Op, arg, handler)` | Start an async import: work that the platform performs by name (a promise on the web). See Concurrency. |
 | `ctx.now()` | The time of the last frame. |
 | `ctx.element(key)` | The layout ID of this instance's element, as `ui.id(key)` gives it. |
 | `ctx.focus(key)`, `ctx.blur()` | Give keyboard focus to an element, now or once a frame shows it; take it away. |
@@ -551,6 +559,21 @@ from `Poster.post` and progress producers. An I/O backend
 without concurrency returns `error.ConcurrencyUnavailable`, never runs
 blocking work inline. An error spawning a cancellation worker is returned;
 messages remain suppressed and shutdown still joins the task.
+
+**Async imports** are the work kind that runs on every platform, the web
+included. A web page has one thread, so `run` and `Ui.task` fail there with
+`error.ConcurrencyUnavailable`. An import names an operation (a type with a
+`name` and an optional `run` function) and gives it bytes:
+
+```zig
+try ctx.runImportKey("page", Fetch, url, ctx.handler(.reply)); // reply: app.ImportReply
+```
+
+`ui.taskImport(key, .{ .restart = value }, Fetch, url, handler)` declares
+one from a view. On the web the page script performs the operation with a
+promise, and cancellation drops the answer. On other platforms `Fetch.run`
+runs on a task thread. See [platforms](platforms.md#async-imports-on-the-web)
+and the [concurrency guide](guides/concurrency.md#run-the-same-work-on-the-web-and-natively).
 
 The runtime cancels and joins all work on `deinit`. AppKit and GTK also do
 so before invoking `on_terminate`, keeping injected services alive while
@@ -999,7 +1022,37 @@ selection changed and whether Enter submitted a single-line field.
 Hosts with an input method or a system keyboard deliver text with
 `Runtime.textInput`. Where the platform's keyboard is on-screen
 (`Capabilities.keyboard == .on_screen`), pressing a drawn field asks for it
-with `ctx.systemText`, and the result replaces the text.
+with `ctx.systemText`, and the result replaces the text. A host that edits
+in place sets `Capabilities.inline_text`, and then a drawn field does not
+ask. The host reads the focused editor with `Runtime.textClient()` (its
+text, selection, a pre-edit flag and the caret in the viewport, as of the
+last frame), shows its own text input there, and sends what the user does
+with `Runtime.textInput` (`commit`, `preedit`, `replace`, `select`,
+`command`). The web does this on touch devices with a hidden `<textarea>`
+(see "Text entry on touch devices" in [the platforms page](platforms.md)).
+Keep `systemText` for hosts without an inline path. A long press on a drawn
+field selects the word under the finger.
+
+### Safe area
+
+`ui.safeArea()` gives the insets of the window that the system covers (a
+notch, rounded corners, the home indicator), in points, as a
+`layout.Padding`. It is zero where the platform has none, and on the
+desktop. On the web it comes from `env(safe-area-inset-*)`. A view pads its
+content with it, so that nothing sits under the notch:
+
+```zig
+const safe = ui.safeArea();
+try ui.open(null, .{ .layout = .{
+    .sizing = .grow(.{}),
+    .padding = .init(12 + safe.left, 12 + safe.right, 12 + safe.top, 12 + safe.bottom),
+} });
+```
+
+Views run again when the insets change (a rotation). A host sets them with
+`Runtime.setSafeArea`. On the web, the on-screen keyboard makes the viewport
+smaller, and the runtime scrolls the focused element into view
+(`Runtime.revealFocus`). The bottom inset is zero while the keyboard shows.
 
 ## Timers and animation
 

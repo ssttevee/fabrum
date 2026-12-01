@@ -256,6 +256,278 @@ fn apply(style: Style, run: RunStyle) Style {
     return out;
 }
 
+// The part of a layout that does not depend on the text context's type.
+
+const Span = struct { start: usize, end: usize, link: ?u32, style: Style, run: RunStyle, background: Color = .transparent, ascent: f32, height: f32 };
+const TokenKind = enum { word, space, newline };
+const PieceInfo = struct { start: usize, end: usize, span: usize, w: f32, h: f32 };
+const Token = struct { start: usize, end: usize, kind: TokenKind, first: usize, count: usize, w: f32 };
+
+const Prepared = struct {
+    spans: []Span,
+    pieces: []PieceInfo,
+    tokens: []Token,
+    /// The line of the base style, for empty lines.
+    base_ascent: f32,
+    base_height: f32,
+};
+
+fn eqlOptionalFamily(a: ?[:0]const u8, b: ?[:0]const u8) bool {
+    const x = a orelse return b == null;
+    const y = b orelse return false;
+    return std.mem.eql(u8, x, y);
+}
+
+fn eqlFloat(a: f32, b: f32) bool {
+    return @as(u32, @bitCast(a)) == @as(u32, @bitCast(b));
+}
+
+fn eqlRunStyle(a: RunStyle, b: RunStyle) bool {
+    return eqlOptionalFamily(a.font_family, b.font_family) and a.monospace == b.monospace and
+        a.font_weight == b.font_weight and a.italic == b.italic and
+        (a.font_size == null) == (b.font_size == null) and
+        (a.font_size == null or eqlFloat(a.font_size.?, b.font_size.?)) and
+        std.meta.eql(a.color, b.color) and std.meta.eql(a.background, b.background) and
+        a.underline == b.underline and a.strikethrough == b.strikethrough;
+}
+
+fn eqlStyle(a: Style, b: Style) bool {
+    inline for (@typeInfo(Style).@"struct".field_names) |name| {
+        const x = @field(a, name);
+        const y = @field(b, name);
+        const same = switch (@TypeOf(x)) {
+            f32 => eqlFloat(x, y),
+            ?[:0]const u8 => eqlOptionalFamily(x, y),
+            else => std.meta.eql(x, y),
+        };
+        if (!same) return false;
+    }
+    return true;
+}
+
+/// The hash that names a paragraph in a `Cache`: its pieces and styles.
+pub fn hashPieces(pieces: []const Piece, style: Style, link_style: RunStyle) u64 {
+    var hasher = std.hash.Wyhash.init(0x7ac4);
+    styles.hashStyle(&hasher, style);
+    hashRunStyle(&hasher, link_style);
+    std.hash.autoHash(&hasher, pieces.len);
+    for (pieces) |piece| {
+        std.hash.autoHash(&hasher, piece.text.len);
+        hasher.update(piece.text);
+        std.hash.autoHash(&hasher, piece.link);
+        hashRunStyle(&hasher, piece.style);
+    }
+    return hasher.final();
+}
+
+/// One width of a cached paragraph.
+const Variant = struct {
+    width_bits: u32,
+    arena: std.heap.ArenaAllocator,
+    laid: Laid,
+    run_backgrounds: usize,
+    /// The `Cache.frame` that used it last.
+    used: u64,
+    bytes: usize = 0,
+};
+
+/// The most widths that one paragraph keeps.
+pub const max_widths = 4;
+
+/// A paragraph that a `Cache` keeps between frames: its text, runs and
+/// styles, what the layout prepares from them, and the layout for the
+/// widths it had. The data does not change after it is made. A `Content`
+/// that uses an entry keeps its selection apart from it.
+pub const Entry = struct {
+    hash: u64,
+    /// Holds the text, the runs, the styles and the prepared data.
+    arena: std.heap.ArenaAllocator,
+    text: []const u8,
+    runs: []const Run,
+    style: Style,
+    link_style: RunStyle,
+    prepared: ?Prepared = null,
+    /// The hash of the text and the styles, without a selection.
+    fingerprint: u64,
+    variants: [max_widths]?*Variant = @splat(null),
+    /// The `Cache.frame` that used the entry last.
+    used: u64,
+    bytes: usize = 0,
+
+    fn capacity(entry: *Entry) usize {
+        var total = entry.arena.queryCapacity() + @sizeOf(Entry);
+        for (entry.variants) |maybe| {
+            if (maybe) |v| total += v.arena.queryCapacity() + @sizeOf(Variant);
+        }
+        return total;
+    }
+
+    fn matches(entry: *const Entry, pieces: []const Piece, style: Style, link_style: RunStyle) bool {
+        if (entry.runs.len != pieces.len) return false;
+        if (!eqlStyle(entry.style, style) or !eqlRunStyle(entry.link_style, link_style)) return false;
+        for (entry.runs, pieces) |run, piece| {
+            if (run.link != piece.link or !eqlRunStyle(run.style, piece.style)) return false;
+            if (!std.mem.eql(u8, entry.text[run.start..run.end], piece.text)) return false;
+        }
+        return true;
+    }
+};
+
+/// Laid out paragraphs that live between frames, so that a paragraph that
+/// did not change is not laid out again. The runtime owns one cache.
+///
+/// An entry is named by the hash of its pieces and styles, not by an
+/// element key: two paragraphs with the same content share an entry. A
+/// hit is checked against the entry's own copy of the content, so a hash
+/// collision costs a layout and never gives a wrong one.
+///
+/// Nothing leaves the cache during a frame. `beginFrame` evicts the entries
+/// that were used least recently when the cache holds more than its limits.
+/// Every pointer from the cache is valid until the next `beginFrame`.
+pub const Cache = struct {
+    gpa: Allocator,
+    entries: std.AutoHashMapUnmanaged(u64, *Entry) = .empty,
+    /// The number of the current frame. An entry that has `used == frame`
+    /// is in use.
+    frame: u64 = 1,
+    /// The memory of all entries, as the arenas report it.
+    bytes: usize = 0,
+    max_entries: usize = 2048,
+    max_bytes: usize = 32 * 1024 * 1024,
+    /// A paragraph with more text than this is not kept.
+    max_text: usize = 256 * 1024,
+    /// Counters, for tests and benchmarks.
+    hits: u64 = 0,
+    misses: u64 = 0,
+    layouts: u64 = 0,
+    evicted: u64 = 0,
+
+    pub fn init(gpa: Allocator) Cache {
+        return .{ .gpa = gpa };
+    }
+
+    pub fn deinit(cache: *Cache) void {
+        cache.clear();
+        cache.entries.deinit(cache.gpa);
+        cache.* = undefined;
+    }
+
+    /// Drops every entry. Call it when the text context measures in a
+    /// different way, for example after a font changed.
+    pub fn clear(cache: *Cache) void {
+        var it = cache.entries.valueIterator();
+        while (it.next()) |entry| cache.destroy(entry.*);
+        cache.entries.clearRetainingCapacity();
+        cache.bytes = 0;
+    }
+
+    pub fn count(cache: *const Cache) usize {
+        return cache.entries.count();
+    }
+
+    fn destroy(cache: *Cache, entry: *Entry) void {
+        for (entry.variants) |maybe| {
+            if (maybe) |v| {
+                v.arena.deinit();
+                cache.gpa.destroy(v);
+            }
+        }
+        entry.arena.deinit();
+        cache.gpa.destroy(entry);
+    }
+
+    /// Starts a frame: the entries that the last frame used are no longer
+    /// in use. Evicts the least recently used entries if the cache is over
+    /// its limits, down to three quarters of them.
+    pub fn beginFrame(cache: *Cache) void {
+        cache.frame += 1;
+        if (cache.entries.count() <= cache.max_entries and cache.bytes <= cache.max_bytes) return;
+        const gpa = cache.gpa;
+        const list = gpa.alloc(*Entry, cache.entries.count()) catch return;
+        defer gpa.free(list);
+        var it = cache.entries.valueIterator();
+        for (list) |*slot| slot.* = it.next().?.*;
+        std.mem.sort(*Entry, list, {}, struct {
+            fn older(_: void, a: *Entry, b: *Entry) bool {
+                return a.used < b.used;
+            }
+        }.older);
+        const keep_entries = cache.max_entries / 4 * 3;
+        const keep_bytes = cache.max_bytes / 4 * 3;
+        var left = list.len;
+        for (list) |entry| {
+            if (left <= keep_entries and cache.bytes <= keep_bytes) break;
+            _ = cache.entries.remove(entry.hash);
+            cache.bytes -= entry.bytes;
+            cache.destroy(entry);
+            cache.evicted += 1;
+            left -= 1;
+        }
+    }
+
+    /// The entry for `pieces` and the styles: the one the cache holds, or
+    /// a new one. Null if the paragraph is too long to keep. The entry
+    /// stays valid to the end of the frame.
+    pub fn acquire(cache: *Cache, pieces: []const Piece, style: Style, link_style: RunStyle) Allocator.Error!?*Entry {
+        var total: usize = 0;
+        for (pieces) |piece| total += piece.text.len;
+        if (total > cache.max_text) return null;
+        const hash = hashPieces(pieces, style, link_style);
+        if (cache.entries.get(hash)) |entry| {
+            // the same hash for other content: do not share it
+            if (!entry.matches(pieces, style, link_style)) return null;
+            entry.used = cache.frame;
+            cache.hits += 1;
+            return entry;
+        }
+        cache.misses += 1;
+        const entry = try cache.gpa.create(Entry);
+        errdefer cache.gpa.destroy(entry);
+        entry.* = .{
+            .hash = hash,
+            .arena = .init(cache.gpa),
+            .text = undefined,
+            .runs = undefined,
+            .style = style,
+            .link_style = link_style,
+            .fingerprint = 0,
+            .used = cache.frame,
+        };
+        errdefer entry.arena.deinit();
+        const a = entry.arena.allocator();
+        const joined = try join(a, pieces);
+        entry.text = joined.text;
+        entry.runs = joined.runs;
+        if (style.font_family) |family| entry.style.font_family = try a.dupeSentinel(u8, family, 0);
+        if (link_style.font_family) |family| entry.link_style.font_family = try a.dupeSentinel(u8, family, 0);
+        entry.fingerprint = baseFingerprintOf(entry.text, entry.runs, entry.style, entry.link_style);
+        try cache.entries.put(cache.gpa, hash, entry);
+        cache.account(entry);
+        return entry;
+    }
+
+    /// Updates the byte count after an entry grew.
+    fn account(cache: *Cache, entry: *Entry) void {
+        const now = entry.capacity();
+        cache.bytes = cache.bytes - entry.bytes + now;
+        entry.bytes = now;
+    }
+};
+
+fn baseFingerprintOf(text: []const u8, runs: []const Run, style: Style, link_style: RunStyle) u64 {
+    var hasher = std.hash.Wyhash.init(0);
+    hasher.update(text);
+    styles.hashStyle(&hasher, style);
+    hashRunStyle(&hasher, link_style);
+    for (runs) |run| {
+        std.hash.autoHash(&hasher, run.start);
+        std.hash.autoHash(&hasher, run.end);
+        std.hash.autoHash(&hasher, run.link);
+        hashRunStyle(&hasher, run.style);
+    }
+    return hasher.final();
+}
+
 /// Rich text content for a text context. The context measures a string in
 /// one style as `text.Content` needs (`measureText`). It can also give
 /// `fontAscent(style) !f32`, the distance from the top of a line to the
@@ -284,6 +556,12 @@ pub fn Content(comptime TextContext: type) type {
         selection: Selected = .{},
         /// How many of `laid.backgrounds` come from the runs.
         run_backgrounds: usize = 0,
+        /// The cache entry that holds the text, the runs, the prepared data
+        /// and the layouts, if any. `text`, `runs` and `style` are its own.
+        /// The content never changes it, except to add data it makes.
+        entry: ?*Entry = null,
+        /// The cache of `entry`, to count its memory.
+        cache: ?*Cache = null,
 
         const Selected = struct { start: usize = 0, end: usize = 0, color: Color = .transparent };
 
@@ -313,26 +591,28 @@ pub fn Content(comptime TextContext: type) type {
             return .{ .allocator = allocator, .text = string, .runs = runs, .style = style, .context = context };
         }
 
+        /// Content that shares `entry` of `cache`. The text, the runs and
+        /// the styles are the entry's own. `allocator` holds what is not
+        /// shared: the selection.
+        pub fn initEntry(allocator: Allocator, cache: *Cache, entry: *Entry, context: TextContext) Self {
+            return .{
+                .allocator = allocator,
+                .text = entry.text,
+                .runs = entry.runs,
+                .style = entry.style,
+                .link_style = entry.link_style,
+                .context = context,
+                .entry = entry,
+                .cache = cache,
+            };
+        }
+
         pub fn asRichText(content: *const LayoutContent) ?*Self {
             if (content.vtable != vtable) return null;
             return @constCast(@as(*const Self, @alignCast(@fieldParentPtr("content", content))));
         }
 
         // Preparation: the part of the layout that does not depend on width.
-
-        const Span = struct { start: usize, end: usize, link: ?u32, style: Style, run: RunStyle, background: Color = .transparent, ascent: f32, height: f32 };
-        const TokenKind = enum { word, space, newline };
-        const PieceInfo = struct { start: usize, end: usize, span: usize, w: f32, h: f32 };
-        const Token = struct { start: usize, end: usize, kind: TokenKind, first: usize, count: usize, w: f32 };
-
-        const Prepared = struct {
-            spans: []Span,
-            pieces: []PieceInfo,
-            tokens: []Token,
-            /// The line of the base style, for empty lines.
-            base_ascent: f32,
-            base_height: f32,
-        };
 
         fn measure1(self: *const Self, string: []const u8, style: Style) Error!Vec2 {
             return self.context.measureText(string, style) catch return error.MeasureFailed;
@@ -361,7 +641,13 @@ pub fn Content(comptime TextContext: type) type {
 
         fn prepare(self: *Self) Error!*const Prepared {
             if (self.prepared) |*prepared| return prepared;
-            const a = self.allocator;
+            if (self.entry) |entry| {
+                if (entry.prepared) |*shared| {
+                    self.prepared = shared.*;
+                    return &self.prepared.?;
+                }
+            }
+            const a = if (self.entry) |entry| entry.arena.allocator() else self.allocator;
 
             var spans: std.ArrayList(Span) = .empty;
             var pos: usize = 0;
@@ -436,6 +722,10 @@ pub fn Content(comptime TextContext: type) type {
                 .base_ascent = base_ascent,
                 .base_height = base_ascent_height.y,
             };
+            if (self.entry) |entry| {
+                entry.prepared = self.prepared;
+                self.cache.?.account(entry);
+            }
             return &self.prepared.?;
         }
 
@@ -443,6 +733,8 @@ pub fn Content(comptime TextContext: type) type {
 
         const Layouter = struct {
             self: *Self,
+            /// Holds the lines and the fragments.
+            alloc: Allocator,
             prepared: *const Prepared,
             width: f32,
             wrap: styles.Wrap,
@@ -477,7 +769,7 @@ pub fn Content(comptime TextContext: type) type {
                         return;
                     }
                 }
-                try l.fragments.append(l.self.allocator, .{
+                try l.fragments.append(l.alloc, .{
                     .text = string[piece.start..piece.end],
                     .start = piece.start,
                     .style = span.style,
@@ -522,7 +814,7 @@ pub fn Content(comptime TextContext: type) type {
                     frag.x += offset;
                     frag.y = baseline - frag.ascent;
                 }
-                try l.lines.append(l.self.allocator, .{
+                try l.lines.append(l.alloc, .{
                     .start = l.line_start,
                     .end = end,
                     .visible_end = if (has) l.visible_end else l.line_start,
@@ -563,13 +855,69 @@ pub fn Content(comptime TextContext: type) type {
 
         /// Lays the paragraph out for a box of `width`, and keeps it for
         /// reuse while the width stays the same.
+        ///
+        /// With a cache entry, the layout is also kept in the entry for the
+        /// next frames, for up to `max_widths` widths.
         pub fn layoutAt(self: *Self, width: f32) Error!*const Laid {
             const w = if (std.math.isNan(width)) std.math.inf(f32) else @max(width, 0);
+            const bits: u32 = @bitCast(w);
             if (self.laid) |*laid| {
-                if (@as(u32, @bitCast(laid.width)) == @as(u32, @bitCast(w))) return laid;
+                if (@as(u32, @bitCast(laid.width)) == bits) return laid;
             }
+            if (self.entry) |entry| {
+                const cache = self.cache.?;
+                for (entry.variants) |maybe| {
+                    const v = maybe orelse continue;
+                    if (v.width_bits != bits) continue;
+                    v.used = cache.frame;
+                    self.laid = v.laid;
+                    self.run_backgrounds = v.run_backgrounds;
+                    if (self.selection.start != self.selection.end) try self.applySelection();
+                    return &self.laid.?;
+                }
+                try self.layoutIntoEntry(entry, cache, w);
+            } else {
+                try self.build(w, self.allocator);
+            }
+            if (self.selection.start != self.selection.end) try self.applySelection();
+            return &self.laid.?;
+        }
+
+        /// Lays out for `w` and keeps the result as a variant of `entry`,
+        /// in place of the oldest one that this frame did not use. If all
+        /// the variants are in use, the layout stays with the content.
+        fn layoutIntoEntry(self: *Self, entry: *Entry, cache: *Cache, w: f32) Error!void {
+            var slot: ?usize = null;
+            for (entry.variants, 0..) |maybe, i| {
+                const v = maybe orelse {
+                    slot = i;
+                    break;
+                };
+                if (v.used >= cache.frame) continue;
+                if (slot == null or v.used < entry.variants[slot.?].?.used) slot = i;
+            }
+            const index = slot orelse return self.build(w, self.allocator);
+            const v = try cache.gpa.create(Variant);
+            errdefer cache.gpa.destroy(v);
+            v.* = .{ .width_bits = @bitCast(w), .arena = .init(cache.gpa), .laid = undefined, .run_backgrounds = 0, .used = cache.frame };
+            errdefer v.arena.deinit();
+            try self.build(w, v.arena.allocator());
+            v.laid = self.laid.?;
+            v.run_backgrounds = self.run_backgrounds;
+            if (entry.variants[index]) |old| {
+                old.arena.deinit();
+                cache.gpa.destroy(old);
+            }
+            entry.variants[index] = v;
+            cache.layouts += 1;
+            cache.account(entry);
+        }
+
+        /// Lays the paragraph out for `w` into `self.laid`, with its data in
+        /// `alloc`.
+        fn build(self: *Self, w: f32, alloc: Allocator) Error!void {
             const prepared = try self.prepare();
-            var l: Layouter = .{ .self = self, .prepared = prepared, .width = w, .wrap = self.style.wrap_mode };
+            var l: Layouter = .{ .self = self, .alloc = alloc, .prepared = prepared, .width = w, .wrap = self.style.wrap_mode };
             const wrapping = l.wrap != .none and std.math.isFinite(w);
 
             var pending: ?Token = null;
@@ -610,18 +958,18 @@ pub fn Content(comptime TextContext: type) type {
             for (l.fragments.items) |frag| {
                 const span = prepared.spans[spanIndexAt(prepared, frag.start)];
                 if (!span.background.isTransparent()) {
-                    try backgrounds.append(self.allocator, .{ .rect = .init(frag.x, frag.y, frag.w, frag.h), .color = span.background });
+                    try backgrounds.append(alloc, .{ .rect = .init(frag.x, frag.y, frag.w, frag.h), .color = span.background });
                 }
                 const link_decorated = span.link != null and self.link_style.underline;
                 if (span.run.underline or link_decorated) {
                     const thickness = @max(1, frag.style.font_size / 16);
                     const y = frag.y + frag.ascent + frag.style.font_size * 0.1;
-                    try decorations.append(self.allocator, .{ .rect = .init(frag.x, y, frag.w, thickness), .color = frag.style.color });
+                    try decorations.append(alloc, .{ .rect = .init(frag.x, y, frag.w, thickness), .color = frag.style.color });
                 }
                 if (span.run.strikethrough or (span.link != null and self.link_style.strikethrough)) {
                     const thickness = @max(1, frag.style.font_size / 16);
                     const y = frag.y + frag.ascent - frag.style.font_size * 0.3;
-                    try decorations.append(self.allocator, .{ .rect = .init(frag.x, y, frag.w, thickness), .color = frag.style.color });
+                    try decorations.append(alloc, .{ .rect = .init(frag.x, y, frag.w, thickness), .color = frag.style.color });
                 }
             }
 
@@ -632,11 +980,9 @@ pub fn Content(comptime TextContext: type) type {
                 .fragments = l.fragments.items,
                 .backgrounds = backgrounds.items,
                 .decorations = decorations.items,
-                .fingerprint = fingerprintOf(self),
+                .fingerprint = self.baseFingerprint(),
             };
             self.run_backgrounds = backgrounds.items.len;
-            if (self.selection.start != self.selection.end) try self.applySelection();
-            return &self.laid.?;
         }
 
         /// Adds the selection's boxes to the backgrounds of the layout.
@@ -679,22 +1025,19 @@ pub fn Content(comptime TextContext: type) type {
             return low;
         }
 
+        /// The hash of the text and the styles, without the selection.
+        fn baseFingerprint(self: *const Self) u64 {
+            if (self.entry) |entry| return entry.fingerprint;
+            return baseFingerprintOf(self.text, self.runs, self.style, self.link_style);
+        }
+
         fn fingerprintOf(self: *const Self) u64 {
-            var hasher = std.hash.Wyhash.init(0);
-            hasher.update(self.text);
-            styles.hashStyle(&hasher, self.style);
-            hashRunStyle(&hasher, self.link_style);
-            for (self.runs) |run| {
-                std.hash.autoHash(&hasher, run.start);
-                std.hash.autoHash(&hasher, run.end);
-                std.hash.autoHash(&hasher, run.link);
-                hashRunStyle(&hasher, run.style);
-            }
-            if (self.selection.start != self.selection.end) {
-                std.hash.autoHash(&hasher, self.selection.start);
-                std.hash.autoHash(&hasher, self.selection.end);
-                std.hash.autoHash(&hasher, self.selection.color);
-            }
+            const seed = self.baseFingerprint();
+            if (self.selection.start == self.selection.end) return seed;
+            var hasher = std.hash.Wyhash.init(seed);
+            std.hash.autoHash(&hasher, self.selection.start);
+            std.hash.autoHash(&hasher, self.selection.end);
+            std.hash.autoHash(&hasher, self.selection.color);
             return hasher.final();
         }
 
@@ -1254,4 +1597,269 @@ test "character wrapping breaks long runs of spaces, and links can have a backgr
     var rich = testRich(arena.allocator(), "ab", &.{.{ .start = 0, .end = 2, .link = 1 }}, base);
     rich.link_style.background = .rgb(1, 2, 3);
     try std.testing.expectEqual(1, (try rich.layoutAt(100)).backgrounds.len);
+}
+
+// Cache tests
+
+const cache_pieces = [_]Piece{
+    .{ .text = "alpha beta " },
+    .{ .text = "code", .style = .{ .monospace = true, .background = .rgb(200, 200, 200) } },
+    .{ .text = " gamma delta epsilon", .link = 3 },
+};
+
+fn cachedRich(arena: Allocator, cache: *Cache, pieces: []const Piece, style: Style, calls: ?*usize) !TestRich {
+    const entry = (try cache.acquire(pieces, style, default_link_style)).?;
+    return .initEntry(arena, cache, entry, .{ .calls = calls });
+}
+
+fn expectSameLaid(a: *const Laid, b: *const Laid) !void {
+    try std.testing.expectEqual(a.width, b.width);
+    try std.testing.expectEqual(a.size, b.size);
+    try std.testing.expectEqual(a.fingerprint, b.fingerprint);
+    try std.testing.expectEqual(a.lines.len, b.lines.len);
+    for (a.lines, b.lines) |x, y| try std.testing.expect(std.meta.eql(x, y));
+    try std.testing.expectEqual(a.fragments.len, b.fragments.len);
+    for (a.fragments, b.fragments) |x, y| {
+        try std.testing.expectEqualStrings(x.text, y.text);
+        try std.testing.expectEqual(x.start, y.start);
+        try std.testing.expectEqual(x.x, y.x);
+        try std.testing.expectEqual(x.y, y.y);
+        try std.testing.expectEqual(x.w, y.w);
+        try std.testing.expectEqual(x.link, y.link);
+        try std.testing.expect(eqlStyle(x.style, y.style));
+    }
+    try std.testing.expectEqual(a.backgrounds.len, b.backgrounds.len);
+    try std.testing.expectEqual(a.decorations.len, b.decorations.len);
+}
+
+test "a cached layout equals a fresh one" {
+    var cache: Cache = .init(std.testing.allocator);
+    defer cache.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const joined = try join(arena.allocator(), &cache_pieces);
+    var fresh = testRich(arena.allocator(), joined.text, joined.runs, base);
+    var cached = try cachedRich(arena.allocator(), &cache, &cache_pieces, base, null);
+    for ([_]f32{ 60, 120, 1000, 60 }) |width| {
+        try expectSameLaid(try fresh.layoutAt(width), try cached.layoutAt(width));
+    }
+    // a second frame with new content objects
+    cache.beginFrame();
+    var again = try cachedRich(arena.allocator(), &cache, &cache_pieces, base, null);
+    try expectSameLaid(try fresh.layoutAt(120), try again.layoutAt(120));
+}
+
+test "the second frame measures nothing and lays out nothing" {
+    var cache: Cache = .init(std.testing.allocator);
+    defer cache.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var calls: usize = 0;
+    var first = try cachedRich(arena.allocator(), &cache, &cache_pieces, base, &calls);
+    _ = try first.layoutAt(100);
+    try std.testing.expect(calls > 0);
+    try std.testing.expectEqual(1, cache.misses);
+    try std.testing.expectEqual(1, cache.layouts);
+    const measured = calls;
+    cache.beginFrame();
+    var second = try cachedRich(arena.allocator(), &cache, &cache_pieces, base, &calls);
+    _ = try second.layoutAt(100);
+    try std.testing.expectEqual(measured, calls);
+    try std.testing.expectEqual(1, cache.hits);
+    try std.testing.expectEqual(1, cache.layouts);
+    // a new width lays out again, without measuring: the pieces are prepared
+    // (every word fits in 80, so no word is split and measured again)
+    _ = try second.layoutAt(80);
+    try std.testing.expectEqual(measured, calls);
+    try std.testing.expectEqual(2, cache.layouts);
+}
+
+test "text, run, style, link and base style changes miss the cache" {
+    var cache: Cache = .init(std.testing.allocator);
+    defer cache.deinit();
+    _ = try cache.acquire(&cache_pieces, base, default_link_style);
+    var edited = cache_pieces;
+    edited[0].text = "alpha betb ";
+    var restyled = cache_pieces;
+    restyled[1].style.italic = true;
+    var relinked = cache_pieces;
+    relinked[2].link = 4;
+    var split = [_]Piece{ .{ .text = "alpha beta code" }, .{ .text = cache_pieces[2].text, .link = 3 } };
+    _ = &split;
+    const variants = [_][]const Piece{ &edited, &restyled, &relinked, &split };
+    for (variants) |pieces| {
+        const before = cache.misses;
+        _ = try cache.acquire(pieces, base, default_link_style);
+        try std.testing.expectEqual(before + 1, cache.misses);
+    }
+    const before = cache.misses;
+    _ = try cache.acquire(&cache_pieces, base.with(.{ .font_size = 11 }), default_link_style);
+    _ = try cache.acquire(&cache_pieces, base, .{ .underline = false });
+    try std.testing.expectEqual(before + 2, cache.misses);
+    // the first content is still a hit
+    _ = try cache.acquire(&cache_pieces, base, default_link_style);
+    try std.testing.expectEqual(before + 2, cache.misses);
+    try std.testing.expectEqual(1, cache.hits);
+}
+
+test "the entry owns its text and family names" {
+    var cache: Cache = .init(std.testing.allocator);
+    defer cache.deinit();
+    var buffer: [16]u8 = undefined;
+    var family: [7:0]u8 = undefined;
+    @memcpy(&family, "Georgia");
+    @memcpy(buffer[0..5], "hello");
+    const pieces = [_]Piece{.{ .text = buffer[0..5], .style = .{ .font_family = &family } }};
+    const entry = (try cache.acquire(&pieces, base, default_link_style)).?;
+    // the caller reuses its buffers
+    @memset(buffer[0..5], 'x');
+    @memcpy(&family, "Courier");
+    try std.testing.expectEqualStrings("hello", entry.text);
+    try std.testing.expectEqualStrings("Georgia", entry.runs[0].style.font_family.?);
+}
+
+test "a selection stays with the content and does not change the entry" {
+    var cache: Cache = .init(std.testing.allocator);
+    defer cache.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var first = try cachedRich(arena.allocator(), &cache, &cache_pieces, base, null);
+    const plain = try first.layoutAt(200);
+    const plain_backgrounds = plain.backgrounds.len;
+    const plain_fingerprint = plain.fingerprint;
+    first.setSelection(2, 12, .rgb(0, 0, 255));
+    try std.testing.expect(first.laid.?.backgrounds.len > plain_backgrounds);
+    try std.testing.expect(first.laid.?.fingerprint != plain_fingerprint);
+    // another content of the same entry sees no selection
+    cache.beginFrame();
+    var second = try cachedRich(arena.allocator(), &cache, &cache_pieces, base, null);
+    const other = try second.layoutAt(200);
+    try std.testing.expectEqual(plain_backgrounds, other.backgrounds.len);
+    try std.testing.expectEqual(plain_fingerprint, other.fingerprint);
+    // a selection that is set before the layout is drawn on a cached one
+    second.setSelection(2, 12, .rgb(0, 0, 255));
+    try std.testing.expect(second.laid.?.backgrounds.len > plain_backgrounds);
+    // and a cleared one goes back to the plain layout
+    second.setSelection(0, 0, .transparent);
+    try std.testing.expectEqual(plain_backgrounds, second.laid.?.backgrounds.len);
+    try std.testing.expectEqual(plain_fingerprint, second.laid.?.fingerprint);
+}
+
+test "an entry keeps at most max_widths widths and replaces the oldest" {
+    var cache: Cache = .init(std.testing.allocator);
+    defer cache.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var layouts: usize = 0;
+    for (0..8) |frame| {
+        cache.beginFrame();
+        var rich = try cachedRich(arena.allocator(), &cache, &cache_pieces, base, null);
+        _ = try rich.layoutAt(50 + @as(f32, @floatFromInt(frame)) * 10);
+        layouts = cache.layouts;
+    }
+    try std.testing.expectEqual(8, layouts);
+    var held: usize = 0;
+    const entry = (try cache.acquire(&cache_pieces, base, default_link_style)).?;
+    for (entry.variants) |v| {
+        if (v != null) held += 1;
+    }
+    try std.testing.expectEqual(max_widths, held);
+    // the width of the last frame is still cached
+    cache.beginFrame();
+    var rich = try cachedRich(arena.allocator(), &cache, &cache_pieces, base, null);
+    _ = try rich.layoutAt(50 + 7 * 10);
+    try std.testing.expectEqual(8, cache.layouts);
+}
+
+test "widths used in one frame are not replaced in it" {
+    var cache: Cache = .init(std.testing.allocator);
+    defer cache.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var contents: [max_widths + 2]TestRich = undefined;
+    var lasts: [max_widths + 2]*const Laid = undefined;
+    for (&contents, &lasts, 0..) |*rich, *laid, i| {
+        rich.* = try cachedRich(arena.allocator(), &cache, &cache_pieces, base, null);
+        laid.* = try rich.layoutAt(50 + @as(f32, @floatFromInt(i)) * 10);
+    }
+    // all of them are alive: the last two live in their content's arena
+    for (lasts, 0..) |laid, i| {
+        try std.testing.expectEqual(50 + @as(f32, @floatFromInt(i)) * 10, laid.width);
+        try std.testing.expect(laid.lines.len >= 1);
+        try std.testing.expectEqualStrings("alpha", laid.fragments[0].text[0..5]);
+    }
+}
+
+test "eviction removes the least recently used entries at the start of a frame" {
+    var cache: Cache = .init(std.testing.allocator);
+    defer cache.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var names: [20][8]u8 = undefined;
+    var pieces: [20]Piece = undefined;
+    for (&names, &pieces, 0..) |*name, *piece, i| {
+        name.* = std.fmt.bytesToHex(std.mem.asBytes(&@as(u32, @intCast(i))), .lower);
+        piece.* = .{ .text = name };
+    }
+    // ten frames of two entries, then a frame with the old ones in use
+    for (0..10) |i| {
+        cache.beginFrame();
+        var a = try cachedRich(arena.allocator(), &cache, pieces[i * 2 ..][0..1], base, null);
+        var b = try cachedRich(arena.allocator(), &cache, pieces[i * 2 + 1 ..][0..1], base, null);
+        _ = try a.layoutAt(100);
+        _ = try b.layoutAt(100);
+    }
+    try std.testing.expectEqual(20, cache.count());
+    // nothing was evicted inside the frames
+    try std.testing.expectEqual(0, cache.evicted);
+    cache.max_entries = 8;
+    cache.beginFrame();
+    try std.testing.expectEqual(6, cache.count());
+    try std.testing.expectEqual(14, cache.evicted);
+    // the newest are still there, the oldest are gone
+    const before = cache.misses;
+    _ = try cache.acquire(pieces[19..][0..1], base, default_link_style);
+    try std.testing.expectEqual(before, cache.misses);
+    _ = try cache.acquire(pieces[0..1], base, default_link_style);
+    try std.testing.expectEqual(before + 1, cache.misses);
+}
+
+test "the byte limit evicts too, and a long paragraph is not kept" {
+    var cache: Cache = .init(std.testing.allocator);
+    defer cache.deinit();
+    cache.max_text = 10;
+    try std.testing.expect(try cache.acquire(&.{.{ .text = "this is longer than ten" }}, base, default_link_style) == null);
+    try std.testing.expectEqual(0, cache.count());
+    cache.max_text = 1000;
+    cache.max_bytes = 1;
+    _ = try cache.acquire(&.{.{ .text = "one" }}, base, default_link_style);
+    _ = try cache.acquire(&.{.{ .text = "two" }}, base, default_link_style);
+    try std.testing.expectEqual(2, cache.count());
+    cache.beginFrame();
+    try std.testing.expectEqual(0, cache.count());
+    try std.testing.expectEqual(0, cache.bytes);
+}
+
+test "a hash collision is a miss for the other content" {
+    var cache: Cache = .init(std.testing.allocator);
+    defer cache.deinit();
+    const entry = (try cache.acquire(&cache_pieces, base, default_link_style)).?;
+    // put the entry of other content under the hash of another one
+    const other = [_]Piece{.{ .text = "other" }};
+    const hash = hashPieces(&other, base, default_link_style);
+    try cache.entries.put(std.testing.allocator, hash, entry);
+    defer _ = cache.entries.remove(hash);
+    try std.testing.expect(try cache.acquire(&other, base, default_link_style) == null);
+}
+
+test "clear drops every entry" {
+    var cache: Cache = .init(std.testing.allocator);
+    defer cache.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var rich = try cachedRich(arena.allocator(), &cache, &cache_pieces, base, null);
+    _ = try rich.layoutAt(100);
+    cache.clear();
+    try std.testing.expectEqual(0, cache.count());
+    try std.testing.expectEqual(0, cache.bytes);
 }

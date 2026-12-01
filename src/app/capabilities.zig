@@ -26,6 +26,11 @@ pub const Capabilities = struct {
     /// What types: a physical keyboard, an on-screen one the platform
     /// shows on request (`Update.systemText`), or none.
     keyboard: Keyboard = .physical,
+    /// Whether the host edits drawn text in place: it feeds the focused
+    /// drawn text editor with `Runtime.textInput` and shows the system
+    /// keyboard itself (the web's hidden text mirror). Without it, an
+    /// on-screen keyboard is asked for with `Update.systemText`.
+    inline_text: bool = false,
 
     pub const Pointer = enum { mouse, touch, none };
     pub const Animation = enum { full, reduced, none };

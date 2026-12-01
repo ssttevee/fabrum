@@ -54,6 +54,23 @@ const a11y_api = @import("a11y.zig");
 const FocusEntry = Reconciler.FocusEntry;
 const makeBorrowed = @import("message.zig").makeBorrowed;
 
+/// The focused drawn text editor, for a host that edits in place.
+pub const TextClient = struct {
+    /// The element's layout ID: it tells one editor from another.
+    id: u64,
+    /// The committed text, without an input method's pre-edit.
+    text: []const u8,
+    /// The selection, as byte offsets into `text`. The caret is `head`.
+    anchor: usize,
+    head: usize,
+    single_line: bool,
+    secure: bool,
+    /// A pre-edit is showing.
+    composing: bool,
+    /// The caret, in points from the top left of the viewport.
+    caret: Rect,
+};
+
 /// Hooks into the platform shell hosting the runtime.
 pub const Platform = struct {
     ptr: *anyopaque,
@@ -192,6 +209,9 @@ pub fn Runtime(comptime config: Config) type {
             text_context: ?Text.Context = null,
             /// Notified when messages are posted.
             platform: ?Platform = null,
+            /// Who performs async imports (`Update.runImport`). Without one,
+            /// the operation's own function runs on a task thread.
+            imports: ?@import("task.zig").ImportBackend = null,
             /// Values seen by every component, such as services, as in
             /// `.provide = &.{ .of(&services), .of(&icons) }`. The values
             /// must outlive the runtime; the slice is copied.
@@ -270,9 +290,11 @@ pub fn Runtime(comptime config: Config) type {
                     .watchdog_ms = options.watchdog_ms,
                     .timings = if (phase_timings_enabled) .{ .enabled = options.measure_phases } else {},
                     .platform = options.platform,
+                    .imports = options.imports,
                     .arena = .init(gpa),
                     .a11y = .init(gpa),
                     .context = try .init(gpa, options.context),
+                    .rich_cache = .init(gpa),
                     .make_text = makeText,
                     .make_rich_text = makeRichText,
                     .make_grid = makeGrid,
@@ -414,6 +436,31 @@ pub fn Runtime(comptime config: Config) type {
         /// Releases are taken when their press was.
         pub fn key(self: *Self, event: KeyEvent) anyerror!bool {
             return self.core.keyEvent(event);
+        }
+
+        /// Sets the insets of the window that something else covers, in
+        /// points (`Ui.safeArea`). Views run again when they change.
+        pub fn setSafeArea(self: *Self, insets: layout.Padding) void {
+            const old = self.core.safe_area;
+            if (old.left == insets.left and old.right == insets.right and old.top == insets.top and old.bottom == insets.bottom) return;
+            self.core.safe_area = insets;
+            self.core.dirty = true;
+        }
+
+        /// Asks the next frame to scroll the focused drawn element into
+        /// view: for a host that shrank the viewport (the on-screen
+        /// keyboard).
+        pub fn revealFocus(self: *Self) void {
+            self.core.reveal_focus = true;
+            self.core.dirty = true;
+        }
+
+        /// What the focused drawn text editor shows, for a host that edits
+        /// in place (`Capabilities.inline_text`), as of the last frame. Null
+        /// when no drawn text editor has focus. The text is valid until the
+        /// next frame.
+        pub fn textClient(self: *const Self) ?TextClient {
+            return self.core.textClient();
         }
 
         /// Delivers text, a command or a selection to the focused text
@@ -621,6 +668,13 @@ pub fn Runtime(comptime config: Config) type {
             return self.core.richText(id.id);
         }
 
+        /// The cache of laid out rich text paragraphs. Its counters show how
+        /// often a frame reused a paragraph. `clear` it after the text
+        /// context measures in a different way, as a font change does.
+        pub fn richTextCache(self: *Self) *layout.rich_text.Cache {
+            return &self.core.rich_cache;
+        }
+
         /// A thread-safe handle for posting messages from background work.
         pub fn poster(self: *Self) Poster {
             return .{ .core = &self.core };
@@ -660,11 +714,14 @@ pub fn Runtime(comptime config: Config) type {
             return &g.content;
         }
 
-        fn makeRichText(core: *Core, string: []const u8, runs: []const layout.rich_text.Run, style: layout.text.Style, link_style: layout.rich_text.RunStyle) Allocator.Error!*layout.Content {
+        fn makeRichText(core: *Core, string: []const u8, runs: []const layout.rich_text.Run, style: layout.text.Style, link_style: layout.rich_text.RunStyle, entry: ?*layout.rich_text.Entry) Allocator.Error!*layout.Content {
             const self: *Self = @fieldParentPtr("core", core);
             const arena = core.arena.allocator();
             const t = try arena.create(RichText);
-            t.* = .initContext(arena, string, runs, style, self.text_context);
+            t.* = if (entry) |e|
+                .initEntry(arena, &core.rich_cache, e, self.text_context)
+            else
+                .initContext(arena, string, runs, style, self.text_context);
             t.link_style = link_style;
             return &t.content;
         }
@@ -809,6 +866,8 @@ test "view watchdog excludes a slow child from every ancestor" {
 /// handlers don't either.
 pub const Core = struct {
     tasks: @import("task.zig").Manager = .{},
+    /// The back end of async imports; null runs them on task threads.
+    imports: ?@import("task.zig").ImportBackend = null,
     watchdog_ms: ?u32 = 16,
     timings: if (phase_timings_enabled) PhaseTimings else void = if (phase_timings_enabled) .{} else {},
     view_watch: ?*ViewWatch = null,
@@ -868,7 +927,7 @@ pub const Core = struct {
     keys_taken: std.ArrayList(KeyEvent.Key) = .empty,
     make_text: *const fn (core: *Core, string: []const u8, style: layout.text.Style) Allocator.Error!*layout.Content,
     make_grid: *const fn (core: *Core, view: layout.grid.View, options: layout.grid.Options, cache: *layout.grid.Cache) Allocator.Error!*layout.Content,
-    make_rich_text: *const fn (core: *Core, string: []const u8, runs: []const layout.rich_text.Run, style: layout.text.Style, link_style: layout.rich_text.RunStyle) Allocator.Error!*layout.Content,
+    make_rich_text: *const fn (core: *Core, string: []const u8, runs: []const layout.rich_text.Run, style: layout.text.Style, link_style: layout.rich_text.RunStyle, entry: ?*layout.rich_text.Entry) Allocator.Error!*layout.Content,
     /// The visual lines of a text wrapped at a width, for text fields.
     make_lines: *const fn (core: *Core, string: []const u8, style: layout.text.Style, width: f32) MakeLinesError![]const TextGeometry.Line,
     /// The width of a text, for caret positions.
@@ -914,6 +973,8 @@ pub const Core = struct {
     scrolls: std.AutoHashMapUnmanaged(u64, ScrollState) = .empty,
     /// Grid element ID to its row cache and the size last reported.
     grids: std.AutoHashMapUnmanaged(u64, *GridState) = .empty,
+    /// Laid out rich text paragraphs, kept between frames.
+    rich_cache: layout.rich_text.Cache,
     /// The grids of this frame, for the resize report after layout.
     grid_frames: std.ArrayList(GridFrame) = .empty,
     /// The scroll containers declared this frame, with their unit index.
@@ -952,6 +1013,12 @@ pub const Core = struct {
     /// The element the last text message was made for, for
     /// `Update.textEnv`.
     text_target: ?u64 = null,
+    /// The insets of the window that something else covers (a notch, a
+    /// home indicator), set by the host: `Ui.safeArea`.
+    safe_area: layout.Padding = .{},
+    /// The next frame scrolls the focused element into view, after it
+    /// laid out against a new viewport (the on-screen keyboard shrank it).
+    reveal_focus: bool = false,
     /// A clipboard private to the program, for hosts without one.
     local_clipboard: ?[]u8 = null,
     /// When the user last typed, pressed or focused, for the caret blink.
@@ -1054,6 +1121,7 @@ pub const Core = struct {
             self.gpa.destroy(state.*);
         }
         self.grids.deinit(self.gpa);
+        self.rich_cache.deinit();
         self.grid_frames.deinit(self.gpa);
         self.scroll_frames.deinit(self.gpa);
         self.scroll_open.deinit(self.gpa);
@@ -1124,6 +1192,7 @@ pub const Core = struct {
         defer self.in_frame = false;
 
         _ = self.arena.reset(.retain_capacity);
+        self.rich_cache.beginFrame();
         self.commands = &.{};
         self.viewport = viewport;
         self.wake = null;
@@ -1235,7 +1304,16 @@ pub const Core = struct {
         self.sweepGrids();
         try list_api.sweep(self);
         try self.sweepTimers();
-        self.dirty = refocus or clamped;
+        var revealed = false;
+        if (self.reveal_focus) {
+            self.reveal_focus = false;
+            if (self.focus) |focus| if (focus.native == null) {
+                self.dirty = false;
+                self.scrollIntoView(focus.unit);
+                revealed = self.dirty;
+            };
+        }
+        self.dirty = refocus or clamped or revealed;
         if (comptime phase_timings_enabled) self.timings.lap(self.io, .cleanup, &phase_started);
 
         return self.commands;
@@ -2110,6 +2188,29 @@ pub const Core = struct {
         try self.sendText(focus.unit, handler, input);
         try self.processMessages();
         return true;
+    }
+
+    /// The focused drawn text editor as the last frame showed it, with
+    /// its caret in the viewport (points from the top left).
+    pub fn textClient(self: *const Core) ?TextClient {
+        const focus = self.focus orelse return null;
+        if (focus.native != null) return null;
+        const geometry = self.text_geometries.get(focus.unit) orelse return null;
+        const client = geometry.input_client orelse return null;
+        const caret = geometry.input_caret orelse return null;
+        const unit = self.context.getUnitById(.fromInt(focus.unit)) orelse return null;
+        const pad = unit.data.container.layout.padding;
+        const scroll_offset = if (self.scrolls.get(focus.unit)) |v| v.offset else Vec2.zero;
+        return .{
+            .id = focus.unit,
+            .text = client.text,
+            .anchor = client.anchor,
+            .head = client.head,
+            .single_line = client.single_line,
+            .secure = client.secure,
+            .composing = client.composing,
+            .caret = .init(unit.bbox.x + pad.left - scroll_offset.x + caret.x, unit.bbox.y + pad.top - scroll_offset.y + caret.y, caret.w, caret.h),
+        };
     }
 
     /// The geometry a text element recorded this frame.

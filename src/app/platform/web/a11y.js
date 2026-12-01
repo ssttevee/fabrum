@@ -417,9 +417,11 @@ export class A11yMirror {
       this.focusedId = id;
       return;
     }
-    // focus that is elsewhere in the page (a dialog, a menu, a field of the page) stays
-    // there. The id is not recorded, so that the next batch tries again.
-    if (active && active !== this.doc.body && !this.host.contains(active)) return;
+    // The mirror takes focus only from the page body, the host and its own elements. Focus
+    // that is elsewhere stays there: a dialog, a menu, a field of the page, the hidden text
+    // input of a drawn editor (`input.js`) or a DOM control. The id is not recorded, so that
+    // the next batch tries again.
+    if (active && active !== this.doc.body && active !== this.host && !this.root.contains(active)) return;
     this.focusedId = id;
     this.syncing = true;
     try {
