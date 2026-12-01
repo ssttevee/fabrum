@@ -293,6 +293,99 @@ canceled or finished import does nothing. With the default
 The web side, with its options for the page script, is in
 [platforms](../platforms.md#async-imports-on-the-web).
 
+## Stream many results from one start
+
+An import gives one answer. A WebSocket, a server-sent event stream or a timer
+gives many. A stream is the form for this: one start, many items, then an end.
+
+```zig
+const Ticks = struct {
+    // The page's function for this name is `streams.ticks`.
+    pub const name = "ticks";
+    // Optional. The defaults are 256 items, 1 MiB and 64 KiB of input.
+    pub const budget: app.StreamBudget = .{ .items = 64 };
+    // Used when no page performs streams (a native build). It runs on a task thread.
+    pub fn run(stream: *app.Stream, arg: []const u8) anyerror!void {
+        _ = arg;
+        var i: u32 = 0;
+        while (true) : (i += 1) {
+            try stream.io.sleep(.fromSeconds(1), .awake);
+            var buf: [16]u8 = undefined;
+            try stream.emit(std.fmt.bufPrint(&buf, "tick {d}", .{i}) catch unreachable);
+        }
+    }
+};
+```
+
+Start it from `update` with
+`try ctx.runStreamKey("ticks", Ticks, arg, ctx.handler(.event))`. The handler
+takes an `app.StreamEvent`:
+
+- `.item`: one chunk of bytes. Items come in the order that the source gave
+  them.
+- `.end`: the stream ended. This is the last event.
+- `.failed`: the stream failed, with a message. This is the last event.
+
+Keys, `ctx.cancel(key)`, `ui.taskStream(key, .{ .restart = value }, ...)` and
+the harness work as for imports. Follow these rules:
+
+- The slices of an event are valid until `update` returns. Copy what you keep.
+- Nothing reaches `update` after `ctx.cancel(key)`, a replacement with the
+  same key, or the end. Items that were queued but not yet delivered are
+  dropped.
+- `run` returns when the source is done. A normal return is `.end`. An error
+  other than `error.Canceled` is `.failed` with the name of the error.
+- `run` must stop when `emit` returns `error.Canceled`. A source that does
+  other blocking work must check `stream.checkCancel()`.
+
+**Back pressure.** Each stream has a budget: a number of items and a number
+of bytes that wait for `update`. When it is full:
+
+- `stream.emit(bytes)` on a native platform waits. The source thread pauses
+  until `update` has taken items, or until the stream is canceled. This is
+  real back pressure: a socket reader that waits stops reading, and TCP
+  pushes back on the server.
+- `stream.tryEmit(bytes)` never waits. It returns `.full`, and the source
+  decides: drop the item and count, or wait in its own way.
+- On the web the page can not wait inside `emit`. `emit` returns `"full"`, and
+  `push` and `drained()` give the pause (see
+  [platforms](../platforms.md#streams-on-the-web)). A browser WebSocket can not
+  pause, so its adapter must drop and count, or fail the stream.
+- An item that is bigger than the byte budget gives `error.ItemTooLarge` (or
+  `"too_large"` on the web). Waiting would not help.
+
+**Send into a stream.** `ctx.streamSend(key, bytes)` sends bytes to the source
+of the open stream with this key. This is how a WebSocket sends. The call
+never blocks. It copies the bytes into a queue of at most `input_bytes` and
+returns. Success means that the stream took the bytes, not that they reached
+the network. The errors are:
+
+- `error.NotFound`: there is no stream with this key.
+- `error.Closed`: the stream ended.
+- `error.WouldBlock`: the input queue is full. Try again later.
+- `error.Unsupported`: the platform can not send into streams.
+
+A native source reads the input with `stream.takeInput()` (never waits) or
+`stream.waitInput()` (waits for input; null means the stream ended). It frees
+the bytes with `stream.gpa`. A web source gets the bytes in `onInput`.
+
+Test a stream with the fake page of the harness (`Options.imports = .fake`).
+The test plays the page:
+
+```text
+try h.runTasks(); // the fake page records the start
+const id = h.importsStarted()[0].id;
+while (h.streamItem(id, "tick") == .full) try h.frame(); // .accepted, .full, .closed, .too_large
+h.streamEnd(id, null); // or h.streamEnd(id, "connection lost") for a failure
+try h.frame();
+```
+
+`h.streamsSent()` lists what the app sent with `streamSend`, and
+`h.streamsReady()` lists the streams that the page was told have room again.
+`src/app/stream_test.zig` has complete tests, and also tests with a real
+thread: set `h.runtime.core.tasks.queued = false` and run frames until the
+stream ends.
+
 ## Recognize blocked UI work
 
 In Debug builds, the watchdog times updates and each view's own work,

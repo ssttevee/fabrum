@@ -329,6 +329,7 @@ UI. The list says where each part should come from.
 | WebSocket client | No std client. A third-party package or a small own client on `std.http`. | Browser `WebSocket` through JS | Same package as HTTP. |
 | JSON | `std.json` | `std.json` (in wasm) | No work. A code generator from a JSON schema to Zig types is app work. |
 | Async work, cancel | `app.Task` on threads | No threads. JS promises. | Done with FW-015: async imports (`Update.runImport`). A native thread runs the operation's Zig function, and the page runs a promise on the web. |
+| Many results from one start (WebSocket, event stream) | A task thread that posts items | JS callbacks | Done with FW-022: streams (`Update.runStream`, `Update.streamSend`), with a budget for back pressure. |
 | Timers | `ui.every`, `ui.after` | Same, through the web loop | Done with FW-003. |
 | Persistent storage | Files, or SQLite (C, links with Zig) | `localStorage`, IndexedDB, OPFS | A key-value interface with per-platform back ends. SQLite on wasm is possible but large (about 1 MB). |
 | Secrets (tokens) | Keychain, libsecret, Windows Credential Manager | No secure store; cookies or storage | Separate package. |
