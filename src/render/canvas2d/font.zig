@@ -43,7 +43,7 @@ fn isGeneric(family: []const u8) bool {
 
 /// The CSS `font` value for `style`, such as `700 16px "Helvetica Neue", sans-serif`,
 /// written into `buffer` (which holds `max_len` bytes). Keeps one line: the
-/// weight, the size in CSS pixels and the family.
+/// style (italic), the weight, the size in CSS pixels and the family.
 pub fn css(buffer: *[max_len]u8, style: Style) []const u8 {
     if (cssIn(buffer, style, style.font_family)) |s| return s;
     return cssIn(buffer, style, null).?;
@@ -53,6 +53,7 @@ fn cssIn(buffer: *[max_len]u8, style: Style, family: ?[]const u8) ?[]const u8 {
     var w: std.Io.Writer = .fixed(buffer);
     // a size of zero or less would make the browser ignore the whole value
     const size = if (std.math.isFinite(style.font_size) and style.font_size > 0) style.font_size else 16;
+    if (style.italic) w.writeAll("italic ") catch return null;
     w.print("{d} {d}px ", .{ cssWeight(style.font_weight), size }) catch return null;
     if (family) |name| {
         if (name.len == 0) return null;
@@ -80,6 +81,7 @@ test "the system font is system-ui" {
     var buffer: [max_len]u8 = undefined;
     try std.testing.expectEqualStrings("400 16px system-ui, sans-serif", css(&buffer, .{}));
     try std.testing.expectEqualStrings("700 13.5px system-ui, sans-serif", css(&buffer, .{ .font_size = 13.5, .font_weight = .bold }));
+    try std.testing.expectEqualStrings("italic 400 16px system-ui, sans-serif", css(&buffer, .{ .italic = true }));
 }
 
 test "named families are quoted, and keywords are not" {

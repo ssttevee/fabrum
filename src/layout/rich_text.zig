@@ -299,7 +299,7 @@ pub fn Content(comptime TextContext: type) type {
 
         pub fn asRichText(content: *const LayoutContent) ?*Self {
             if (content.vtable != vtable) return null;
-            return @constCast(@as(*const Self, @fieldParentPtr("content", content)));
+            return @constCast(@as(*const Self, @alignCast(@fieldParentPtr("content", content))));
         }
 
         // Preparation: the part of the layout that does not depend on width.
@@ -772,7 +772,7 @@ pub fn Content(comptime TextContext: type) type {
         // The content interface
 
         fn measureFn(content: *LayoutContent, constraints: layout.Constraints) LayoutContent.MeasureError!Vec2 {
-            const self: *Self = @fieldParentPtr("content", content);
+            const self: *Self = @alignCast(@fieldParentPtr("content", content));
             const laid = self.layoutAt(constraints.max_width orelse std.math.inf(f32)) catch return error.MeasureFailed;
             return laid.size;
         }
@@ -780,7 +780,7 @@ pub fn Content(comptime TextContext: type) type {
         /// Wrapping text can be squeezed down to its widest word, or to
         /// its widest grapheme when it breaks anywhere.
         fn measureMinFn(content: *LayoutContent, constraints: layout.Constraints) LayoutContent.MeasureError!Vec2 {
-            const self: *Self = @fieldParentPtr("content", content);
+            const self: *Self = @alignCast(@fieldParentPtr("content", content));
             const size = try measureFn(content, constraints);
             if (self.style.wrap_mode == .none) return size;
             const prepared = self.prepare() catch return error.MeasureFailed;
@@ -799,41 +799,41 @@ pub fn Content(comptime TextContext: type) type {
         }
 
         fn fingerprintFn(content: *const LayoutContent) u64 {
-            return fingerprintOf(@fieldParentPtr("content", content));
+            return fingerprintOf(@alignCast(@fieldParentPtr("content", content)));
         }
 
         fn laidOutFn(content: *LayoutContent, width: f32) ?*const Laid {
-            const self: *Self = @fieldParentPtr("content", content);
+            const self: *Self = @alignCast(@fieldParentPtr("content", content));
             return self.layoutAt(width) catch null;
         }
 
         fn currentFn(content: *const LayoutContent) ?*const Laid {
-            const self: *const Self = @fieldParentPtr("content", content);
+            const self: *const Self = @alignCast(@fieldParentPtr("content", content));
             return if (self.laid) |*laid| laid else null;
         }
 
         fn textFn(content: *const LayoutContent) []const u8 {
-            const self: *const Self = @fieldParentPtr("content", content);
+            const self: *const Self = @alignCast(@fieldParentPtr("content", content));
             return self.text;
         }
 
         fn hitTestFn(content: *LayoutContent, point: Vec2) ?usize {
-            const self: *Self = @fieldParentPtr("content", content);
+            const self: *Self = @alignCast(@fieldParentPtr("content", content));
             return self.hitTest(point);
         }
 
         fn caretRectFn(content: *LayoutContent, offset: usize) ?Rect {
-            const self: *Self = @fieldParentPtr("content", content);
+            const self: *Self = @alignCast(@fieldParentPtr("content", content));
             return self.caretRect(offset);
         }
 
         fn selectionRectsFn(content: *LayoutContent, allocator: Allocator, start: usize, end: usize) Allocator.Error![]const Rect {
-            const self: *Self = @fieldParentPtr("content", content);
+            const self: *Self = @alignCast(@fieldParentPtr("content", content));
             return self.selectionRects(allocator, start, end);
         }
 
         fn linkAtFn(content: *LayoutContent, point: Vec2) ?u32 {
-            const self: *Self = @fieldParentPtr("content", content);
+            const self: *Self = @alignCast(@fieldParentPtr("content", content));
             return self.linkAt(point);
         }
     };

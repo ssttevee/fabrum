@@ -115,6 +115,10 @@ pub fn Encoder(comptime Text: type) type {
                         try self.u32_(gpa, @as(u32, @intFromBool(clip.horizontal)) | @as(u32, @intFromBool(clip.vertical)) << 1);
                     },
                     .scissor_end => try self.op(gpa, .clip_end),
+                    .rich_text => |laid| {
+                        self.stats.written += try self.richText(gpa, command.bbox, laid);
+                        continue;
+                    },
                     .content => |c| {
                         const lines = if (Text.asTextContent(c)) |text| try self.textLines(gpa, command.bbox, text) else 0;
                         if (lines == 0) self.stats.skipped += 1;
@@ -151,6 +155,39 @@ pub fn Encoder(comptime Text: type) type {
                 y += line.size.y;
             }
             return count;
+        }
+
+        /// Writes the backgrounds, the fragments and the decorations of a
+        /// laid out paragraph, and returns how many operations.
+        fn richText(self: *Self, gpa: Allocator, bbox: Rect, laid: *const fabrum.layout.rich_text.Laid) !u32 {
+            var count: u32 = 0;
+            for (laid.backgrounds) |fill| {
+                try self.fill_(gpa, bbox, fill);
+                count += 1;
+            }
+            var font_buffer: [font.max_len]u8 = undefined;
+            for (laid.fragments) |frag| {
+                try self.op(gpa, .text);
+                try self.f32_(gpa, bbox.x + frag.x);
+                try self.f32_(gpa, bbox.y + frag.y);
+                try self.color_(gpa, frag.style.color);
+                try self.f32_(gpa, frag.style.letter_spacing);
+                try self.string(gpa, font.css(&font_buffer, frag.style));
+                try self.string(gpa, frag.text);
+                count += 1;
+            }
+            for (laid.decorations) |fill| {
+                try self.fill_(gpa, bbox, fill);
+                count += 1;
+            }
+            return count;
+        }
+
+        fn fill_(self: *Self, gpa: Allocator, bbox: Rect, fill: fabrum.layout.rich_text.Fill) !void {
+            try self.op(gpa, .rect);
+            try self.rect_(gpa, .init(bbox.x + fill.rect.x, bbox.y + fill.rect.y, fill.rect.w, fill.rect.h));
+            try self.color_(gpa, fill.color);
+            try self.radii(gpa, .{});
         }
 
         fn touches(regions: []const Rect, box: Rect) bool {
