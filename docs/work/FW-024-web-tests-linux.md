@@ -1,6 +1,6 @@
 # FW-024: Web tests green on Linux CI
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** FW-006, FW-012, FW-013, FW-023
 - **Branch:** `fw/024-web-tests-linux`
 
@@ -68,6 +68,7 @@ Make `zig build test-web` pass on the Linux CI runner in Chromium, Firefox and W
   - The selection test did not prove its claim. It uses `containsNode` on the
     removed paragraphs now.
 - Not done: no run on x86_64 Ubuntu 24.04. CI must confirm.
+- 2026-12-01: Merged into `trunk`. CI run 46713716446 on the branch passed all required jobs, with the Web job in Chromium, Firefox and WebKit on x86_64 Linux. All local checks pass after the merge.
 
 ## Follow-ups
 

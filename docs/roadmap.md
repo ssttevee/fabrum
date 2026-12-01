@@ -2,7 +2,8 @@
 
 Status: the work stream is done (2026-12-01). The user decided to leave fabrum
 untagged for now. The version in `build.zig.zon` is 0.1.0, and the change log
-says "Unreleased". FW-024 (web tests on Linux CI) is still open.
+says "Unreleased". All work items except the tag (FW-017) are merged, and CI
+is green.
 The work items are in [work/README.md](work/README.md). The decisions in this
 document are the design record. Each section says what is done and what is
 left. Section 13 collects the open follow-ups.
