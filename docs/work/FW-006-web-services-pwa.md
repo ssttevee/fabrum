@@ -26,7 +26,8 @@ Give the web platform its services, make the example an installable PWA under a 
 ## Log
 
 - 2026-12-01: Planned.
+- 2026-12-01: The orchestrator enabled GitHub Pages for the repository, with GitHub Actions as the source. The site URL is `https://ssttevee.github.io/fabrum/`.
 
 ## Follow-ups
 
-- GitHub Pages deploy after question Q3.
+- None yet.

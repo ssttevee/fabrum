@@ -490,6 +490,7 @@ try widgets.button(ui, "send", .{ .label = "Send", .on_click = on.bind(.send), .
 | `label` | `text`, `wrap`, `selectable` (native only), `font_size`, `secondary` | | `NSTextField` as a label / `GtkLabel` |
 | `progressBar` | `value` (0 to 1, or null for indeterminate) | | `NSProgressIndicator` / `GtkProgressBar` |
 | `spinner` | `size` (`small`, `regular`) | | `NSProgressIndicator` spinning / `GtkSpinner` |
+| `list` | `count`, `context`, `key`, `row`, `estimate`, `overscan`, `stick_to_bottom`, `revision`, `sizing`; see [Long lists](#long-lists) | none | `NSScrollView` / `GtkScrolledWindow` |
 | `scrollView` | `horizontal`, `vertical`, `on_scroll`, `content` (the inner `layout.Config`), `sizing`; closed with `ui.close()` | `Handler(ScrollInfo)` (drawn) | `NSScrollView` / `GtkScrolledWindow` |
 
 Every widget also takes `sizing`. It fits by default, except sliders, text
@@ -674,6 +675,61 @@ content as of the last frame.
 Content that wraps is measured under a scroll view's size only along the
 axis that doesn't scroll (`layout.ContainerDeclaration.ClipConfig`'s
 `scrolls_*`); along the one that does, it takes the room it needs.
+
+### Long lists
+
+`app.widgets.list` is a scroll view for lists of thousands of rows. The
+frame declares only the rows near the view. The guide
+[Show a long list](guides/virtual-lists.md) has an example.
+
+```zig
+try widgets.list(ui, "transcript", .{
+    .count = state.messages.items.len,
+    .context = state,           // the first argument of key and row
+    .key = rowKey,              // fn (context, index) K
+    .row = row,                 // fn (context, *Ui, index) !void
+    .estimate = 48,             // points, for a row that was not measured
+    .overscan = 400,            // points of rows above and below the view
+    .stick_to_bottom = true,
+    .revision = state.revision, // change it when rows move and count stays
+});
+```
+
+- The runtime keeps a state for each list (`Core.lists`), by the element ID
+  of its scroll view: the key of each row, the height of each row, and the
+  sums of the heights. The height of a row is the one measured when the row
+  was last laid out, else `estimate`.
+- A frame declares a spacer for the rows above the view, the rows from
+  the view minus `overscan` to the view plus `overscan`, and a spacer for
+  the rows below. The content has the size of all rows. The scroll bar,
+  drawn or native, shows the whole list.
+- The list keeps an anchor: a row key and an offset in that row. After the
+  layout the runtime measures the rows, finds the anchor and moves the
+  offset so that the anchor row stays where it was. It moves the laid-out
+  units (`Context.shiftChildren`) and does not lay out again. This holds
+  when rows above the anchor change height, and when rows are added above
+  it or moved.
+- With `stick_to_bottom` the anchor is the end of the list. A scroll by
+  the user (an offset that is not the one the list set) releases it. A
+  scroll to the end sticks it again.
+- `ctx.scrollToIndex(key, index, .start | .center | .end)` scrolls to a
+  row. The list measures the row first, so the result is exact.
+- `ui.listInfo(key)` and `rt.listInfo(id)` give an `app.ListInfo`: the
+  count, the declared rows, the rows in view, the offset, the total height
+  and whether the list is stuck. A platform can use them for accessibility.
+- A drawn scroll view keeps the offset in `Core.scrolls`. A native scroll
+  view keeps the offset the platform reports. For a native view the runtime
+  moves the offset with the optional backend function `scrollTo`, after
+  `setContentSize`. AppKit, GTK, Win32 and the fake tree have it.
+- A row that is a component (`ui.child` in `row`) keeps its state only
+  while the list declares the row. A row far from the view loses its
+  instance. Keep long-lived state in the model.
+- Cost: a frame costs what the declared rows cost. A frame in which `count`
+  or `revision` changed calls `key` once for each row (about 0.35 ms for
+  10,000 rows). A change of height of a row costs one pass over the sums.
+  `docs/performance.md` has the numbers.
+- The keys of the rows must be unique in the component scope, also across
+  lists, as all element keys are. A list can be in the row of another list.
 
 ## Text editing
 

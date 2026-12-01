@@ -365,6 +365,26 @@ test "DirectWrite measures and draws Unicode text" {
     try std.testing.expect(nontransparent > 10);
 }
 
+test "DirectWrite draws rich text: a background, italic glyphs and a decoration" {
+    var canvas = try ImageTestCanvas.init(1, .zero);
+    defer canvas.deinit();
+    const rich = fabrum.layout.rich_text;
+    const style: fabrum.layout.text.Style = .{ .font_size = 14, .color = .white, .italic = true };
+    const fragments = [_]rich.Fragment{.{ .text = "Hi", .start = 0, .style = style, .link = null, .x = 2, .y = 2, .w = 14, .h = 18, .ascent = 14, .line = 0 }};
+    const backgrounds = [_]rich.Fill{.{ .rect = .init(0, 24, 8, 4), .color = .white }};
+    const decorations = [_]rich.Fill{.{ .rect = .init(0, 29, 8, 2), .color = .white }};
+    const laid: rich.Laid = .{ .width = 32, .size = .init(32, 32), .lines = &.{}, .fragments = &fragments, .backgrounds = &backgrounds, .decorations = &decorations, .fingerprint = 0 };
+    try canvas.draw(&.{.{ .bbox = .init(0, 0, 32, 32), .data = .{ .rich_text = &laid } }}, null);
+    try std.testing.expectEqual([4]u8{ 255, 255, 255, 255 }, canvas.pixel(3, 25));
+    try std.testing.expectEqual([4]u8{ 255, 255, 255, 255 }, canvas.pixel(3, 30));
+    try std.testing.expectEqual([4]u8{ 0, 0, 0, 0 }, canvas.pixel(20, 25));
+    var ink: usize = 0;
+    for (0..22) |y| for (0..32) |x| {
+        if (canvas.pixel(@intCast(x), @intCast(y))[3] != 0) ink += 1;
+    };
+    try std.testing.expect(ink > 10);
+}
+
 extern fn fabrum_d2d_status(target: *Context) callconv(.c) bool;
 
 const TextBackend = opaque {};

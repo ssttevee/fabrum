@@ -25,6 +25,7 @@ const Focus = input_api.Focus;
 const Shortcut = input_api.Shortcut;
 const Cursor = input_api.Cursor;
 const runtime_api = @import("runtime.zig");
+const list_api = @import("list.zig");
 const Core = runtime_api.Core;
 const Scroll = runtime_api.Scroll;
 const ScrollInfo = runtime_api.ScrollInfo;
@@ -405,6 +406,14 @@ pub const Ui = struct {
     /// null before its first.
     pub fn scrollInfo(self: *const Ui, key: anytype) ?ScrollInfo {
         const state = self.core.scrolls.get(self.id(key).id) orelse return null;
+        return state.info();
+    }
+
+    /// What the last frame showed of the virtual list with `key`: its
+    /// row count, the rows declared and the rows in view, or null before
+    /// its first frame.
+    pub fn listInfo(self: *const Ui, key: anytype) ?list_api.Info {
+        const state = self.core.lists.getPtr(self.id(key).id) orelse return null;
         return state.info();
     }
 

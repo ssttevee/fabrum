@@ -531,6 +531,7 @@ pub const NativeTree = struct {
         .present = vtPresent,
         .theme = vtTheme,
         .reparent = vtReparent,
+        .scrollTo = vtScrollTo,
     };
 
     fn cast(ptr: *anyopaque) *NativeTree {
@@ -579,6 +580,11 @@ pub const NativeTree = struct {
         const widget = cast(ptr).get(handle);
         widget.frame = frame;
         widget.frames += 1;
+    }
+
+    fn vtScrollTo(ptr: *anyopaque, handle: native.Handle, offset: fabrum.Vec2) void {
+        // the toolkit reports the scroll back; the runtime has it already
+        _ = cast(ptr).scroll(cast(ptr).get(handle), offset);
     }
 
     fn vtSetContentSize(ptr: *anyopaque, handle: native.Handle, size: fabrum.Vec2) void {

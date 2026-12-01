@@ -82,6 +82,9 @@ pub const Reconciler = struct {
         /// and the one this frame's layout used.
         scroll: Vec2 = .zero,
         laid_scroll: Vec2 = .zero,
+        /// The runtime moved `scroll`: the platform is told when the frame
+        /// is presented.
+        push_scroll: bool = false,
         /// For containers: the content size last set.
         content: ?Vec2 = null,
 
@@ -229,6 +232,23 @@ pub const Reconciler = struct {
         };
     }
 
+    /// The scroll offset of the container `id`, or null if it has no
+    /// record yet.
+    pub fn scrollOf(self: *const Reconciler, id: Id) ?Vec2 {
+        const record = self.records.getPtr(id) orelse return null;
+        return record.scroll;
+    }
+
+    /// Moves the container `id` to `offset`: the layout of this frame
+    /// takes it, and the platform scrolls when the frame is presented.
+    pub fn setScroll(self: *Reconciler, id: Id, offset: Vec2) void {
+        const record = self.records.getPtr(id) orelse return;
+        if (record.scroll.eql(offset) and record.laid_scroll.eql(offset)) return;
+        record.scroll = offset;
+        record.laid_scroll = offset;
+        record.push_scroll = true;
+    }
+
     /// The scroll offset to lay the container `id`'s content out with
     /// this frame: the one the platform last reported. Call after
     /// declaring it.
@@ -310,6 +330,10 @@ pub const Reconciler = struct {
                 backend.setContentSize(record.handle, content);
                 self.stats.frames += 1;
                 record.content = content;
+            }
+            if (record.push_scroll) {
+                record.push_scroll = false;
+                backend.scrollTo(record.handle, record.scroll);
             }
         }
 

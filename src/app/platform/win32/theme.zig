@@ -37,10 +37,16 @@ pub fn controlColor(dc: c.HDC, background: u32, text: u32) c.LRESULT {
     _ = c.SetBkColor(dc, background);
     return @bitCast(@intFromPtr(brush(dc, background)));
 }
+/// Test seam: a nonzero value replaces the window DPI for every query that
+/// follows. A real DPI cannot change without a second monitor.
+pub var test_dpi: c.UINT = 0;
+pub fn dpiOf(hwnd: c.HWND) c.UINT {
+    return if (test_dpi != 0) test_dpi else c.GetDpiForWindow(hwnd);
+}
 pub fn font(hwnd: c.HWND, points: f64) c.HFONT {
     var metrics = std.mem.zeroes(c.NONCLIENTMETRICSW);
     metrics.cbSize = @sizeOf(c.NONCLIENTMETRICSW);
-    const dpi = c.GetDpiForWindow(hwnd);
+    const dpi = dpiOf(hwnd);
     if (c.SystemParametersInfoForDpi(c.SPI_GETNONCLIENTMETRICS, metrics.cbSize, &metrics, 0, dpi) == 0) return null;
     if (points > 0) metrics.lfMessageFont.lfHeight = -@as(c_long, @intFromFloat(std.math.clamp(@round(points * @as(f64, @floatFromInt(dpi)) / 72), 1, 2147483647)));
     return c.CreateFontIndirectW(&metrics.lfMessageFont);

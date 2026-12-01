@@ -25,7 +25,7 @@ extern "user32" fn GetWindowRect(Hwnd, *Rect) callconv(.winapi) c_int;
 extern "user32" fn ClientToScreen(Hwnd, *Point) callconv(.winapi) c_int;
 extern "user32" fn GetDpiForWindow(Hwnd) callconv(.winapi) u32;
 extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
-extern "kernel32" fn GetFullPathNameW([*:0]const u16, u32, [*]u16, ?*?[*]u16) callconv(.winapi) u32;
+extern "kernel32" fn GetTempPathW(u32, [*]u16) callconv(.winapi) u32;
 extern "kernel32" fn CreateDirectoryW([*:0]const u16, ?*anyopaque) callconv(.winapi) c_int;
 extern "kernel32" fn RemoveDirectoryW([*:0]const u16) callconv(.winapi) c_int;
 extern "kernel32" fn CreateFileW([*:0]const u16, u32, u32, ?*anyopaque, u32, u32, ?Hwnd) callconv(.winapi) Hwnd;
@@ -259,14 +259,17 @@ const Assets = struct {
 
     fn init() !Assets {
         const gpa = std.heap.page_allocator;
-        const relative = try std.fmt.allocPrint(gpa, ".zig-cache\\native-services-{d}-資料", .{GetCurrentProcessId()});
-        defer gpa.free(relative);
-        const wide = try std.unicode.utf8ToUtf16LeAllocZ(gpa, relative);
-        defer gpa.free(wide);
-        var absolute: [32768]u16 = undefined;
-        const n = GetFullPathNameW(wide, absolute.len, &absolute, null);
-        if (n == 0 or n >= absolute.len) return error.PathFailed;
-        const directory = try gpa.dupeSentinel(u16, absolute[0..n], 0);
+        // The temporary directory always exists. A relative cache path may not.
+        var temp: [32768]u16 = undefined;
+        const n = GetTempPathW(temp.len, &temp);
+        if (n == 0 or n >= temp.len) return error.PathFailed;
+        const base = try std.unicode.utf16LeToUtf8Alloc(gpa, temp[0..n]);
+        defer gpa.free(base);
+        const name = try std.fmt.allocPrint(gpa, "{s}native-services-{d}-資料", .{ base, GetCurrentProcessId() });
+        defer gpa.free(name);
+        const absolute = try std.unicode.utf8ToUtf16LeAlloc(gpa, name);
+        defer gpa.free(absolute);
+        const directory = try gpa.dupeSentinel(u16, absolute, 0);
         if (CreateDirectoryW(directory, null) == 0) return error.CreateDirectoryFailed;
         const directory_utf8 = try std.unicode.utf16LeToUtf8Alloc(gpa, directory);
         const file_utf8 = try std.fmt.allocPrint(gpa, "{s}\\résumé-日本語.png", .{directory_utf8});
@@ -548,6 +551,7 @@ pub fn main(init: std.process.Init) !void {
         } else return error.InvalidMode;
     }
     probe = try init.gpa.create(Probe);
+    errdefer init.gpa.destroy(probe);
     probe.* = .{ .gui = undefined, .io = init.io, .assets = try Assets.init() };
     try probe.gui.init(init.gpa, init.io, .{ .quit_on_last_window_closed = false });
     try probe.workers.concurrent(init.io, Probe.timer, .{probe});
