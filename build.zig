@@ -76,6 +76,8 @@ pub fn build(b: *std.Build) void {
         b.step("test-win32-fonts", "Verify GDI font lifetime independently of the host, without windows").dependOn(&run_fonts.step);
     }
 
+    addBench(b, features, target);
+
     // Explicit opt-in: this executable opens native windows and exercises
     // their event loop, input routing, close guards and teardown.
     const window_tests = b.step("test-windows", "Run native multi-window integration tests (requires a desktop)");
@@ -607,4 +609,30 @@ fn objectWithFabrum(b: *std.Build, name: []const u8, source: []const u8, platfor
     // A static archive still checks compilation without needing an entry point.
     if (features.win32) return b.addLibrary(.{ .name = name, .linkage = .static, .root_module = root });
     return b.addObject(.{ .name = name, .root_module = root });
+}
+
+/// `zig build bench`: the frame cost of long lists, in `ReleaseFast` whatever
+/// `-Doptimize` says, with its own copy of the fabrum module.
+fn addBench(b: *std.Build, features: Features, target: std.Build.ResolvedTarget) void {
+    const optimize: std.builtin.OptimizeMode = .ReleaseFast;
+    const mod = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    mod.addOptions("fabrum_options", features.options(b));
+    features.addSources(b, mod);
+    addSegmentation(b, mod, target, optimize);
+    const exe = b.addExecutable(.{
+        .name = "bench-long-list",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/long_list.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "fabrum", .module = mod }},
+        }),
+    });
+    const run = b.addRunArtifact(exe);
+    run.has_side_effects = true;
+    b.step("bench", "Measure the frame cost of long lists (ReleaseFast; add -Dphase_timings=true for phases)").dependOn(&run.step);
 }
