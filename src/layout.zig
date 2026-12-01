@@ -517,33 +517,50 @@ fn alignmentOffset(gravity: Gravity, leftover: f32) f32 {
 
 /// Context for layout operations.
 ///
-/// All allocations are made on initialization based on a target number of total
-/// units. Heuristics are used to estimate the amount of memory needed.
+/// `Config` sizes the storage for the first layout. The storage grows on
+/// demand, so a layout can have more units than `Config.units`, and a
+/// container can have more children than `Config.breadth`. Growth
+/// allocates on the first frame that needs it. The context keeps the
+/// storage, so later frames of the same size allocate nothing. An
+/// allocation that fails gives `error.LayoutCapacity`.
 ///
-/// `begin` and `openContainer` have `breadth` variants that can be used to
-/// specify the maximum number of children an unit can have. If these
-/// functions are used for a large number of children, it's advisable to balance
-/// it out with some smaller breadth units, either manually or by setting the
-/// `breadth` field.
+/// `begin` and `openContainer` have `breadth` variants. The breadth is a
+/// hint for the number of children of the unit: a unit that gets more
+/// children grows its storage. The depth of the tree is fixed by
+/// `Config.depth`.
+///
+/// Growth moves units in memory. A `*Unit` from `get` is valid only until
+/// the next call that declares a unit, and until the next `begin`.
 pub const Context = struct {
+    allocator: std.mem.Allocator,
     units: std.ArrayList(Unit),
     ids: IdMap,
     stack: std.ArrayList(usize),
+    /// Packed children of the closed units. As long as `units.capacity`:
+    /// each unit is the child of one unit.
     ci_buf: []usize,
-    open_children: []usize,
+    /// The children of the open units, one buffer for each depth of the
+    /// stack. A buffer grows when its unit has more children than it holds.
+    open_bufs: [][]usize,
     ci_buf_pos: usize = 0,
     breadth: usize,
-    /// scratch buffer for `distributeMainAxis`: a size and a minimum per child
-    dist_size_scratch_buf: []f32,
+    max_breadth: ?usize,
+    /// scratch for `distributeMainAxis`: a size and a minimum per child.
+    /// It grows during `computeLayout`, which has the context as const, so
+    /// it is behind a pointer.
+    dist_scratch: *DistScratch,
     rci_scratch_buf: []RenderCommand.Iterator.UnitTraversalState,
+
+    const DistScratch = struct { buf: []f32 };
 
     const Self = @This();
 
     pub const root_id = 0;
 
-    /// The layout outgrew a `Config` limit: see the log line for which,
-    /// and which field raises it. The layout under way is unusable; the
-    /// next `begin` starts over.
+    /// The layout needs more memory than the allocator gives, or it is
+    /// deeper than `Config.depth`, or a container has more children than
+    /// `Config.max_breadth`. The log line says which. The layout under way
+    /// is unusable; the next `begin` starts over.
     pub const Error = error{LayoutCapacity};
 
     const IdMap = std.ArrayHashMapUnmanaged(
@@ -566,23 +583,26 @@ pub const Context = struct {
     );
 
     pub const Config = struct {
-        /// Target number of total units
+        /// Number of units to make room for at first. The storage grows
+        /// when a layout has more.
         units: usize = 1024,
 
-        /// Level of the deepest nested child
+        /// Level of the deepest nested child. A fixed limit: a deeper
+        /// declaration gives `error.LayoutCapacity`.
         ///
         /// Estimated based on heuristics if null.
         depth: ?usize = null,
 
-        /// Default number of direct children an unit can have
+        /// Number of direct children to make room for in each open
+        /// container at first. The storage grows when a container has more.
         ///
         /// Estimated based on heuristics if null.
         breadth: ?usize = null,
 
-        /// Maximum breadth supported by the layout scratch buffers. Every
-        /// explicit or default breadth must fit this limit; exceeding it
-        /// asserts rather than returning `error.LayoutCapacity`.
-        max_breadth: usize = 256,
+        /// An explicit limit for the number of children of one container.
+        /// A container with more gives `error.LayoutCapacity`. Null means
+        /// no limit other than memory.
+        max_breadth: ?usize = null,
 
         pub fn getDepth(self: Context.Config) usize {
             return self.depth orelse std.math.sqrt(self.units) * 2;
@@ -594,57 +614,67 @@ pub const Context = struct {
     };
 
     pub fn init(allocator: std.mem.Allocator, config: Context.Config) !Self {
-        const breadth = config.getBreadth();
+        const unit_count = @max(config.units, 1);
+        const depth = @max(config.getDepth(), 1);
+        const breadth = @max(config.getBreadth(), 1);
+        const first_breadth = if (config.max_breadth) |cap| @max(@min(breadth, cap), 1) else breadth;
 
         var units: std.ArrayList(Unit) = .empty;
         errdefer units.deinit(allocator);
-        try units.ensureTotalCapacityPrecise(allocator, config.units);
+        try units.ensureTotalCapacityPrecise(allocator, unit_count);
 
         var ids: IdMap = .empty;
         errdefer ids.deinit(allocator);
-        try ids.ensureTotalCapacity(allocator, config.units);
+        try ids.ensureTotalCapacity(allocator, unit_count);
 
         var stack: std.ArrayList(usize) = .empty;
         errdefer stack.deinit(allocator);
-        try stack.ensureTotalCapacityPrecise(allocator, config.getDepth());
+        try stack.ensureTotalCapacityPrecise(allocator, depth);
 
-        const ci_buf = try allocator.alloc(usize, config.units);
+        const ci_buf = try allocator.alloc(usize, unit_count);
         errdefer allocator.free(ci_buf);
 
-        const open_children = try allocator.alloc(usize, config.getDepth() * config.max_breadth);
-        errdefer allocator.free(open_children);
+        const open_bufs = try allocator.alloc([]usize, depth);
+        errdefer allocator.free(open_bufs);
+        var made: usize = 0;
+        errdefer for (open_bufs[0..made]) |buf| allocator.free(buf);
+        while (made < depth) : (made += 1) open_bufs[made] = try allocator.alloc(usize, first_breadth);
 
-        const dist_size_scratch_buf = try allocator.alloc(f32, config.max_breadth * 2);
-        errdefer allocator.free(dist_size_scratch_buf);
+        const dist_scratch = try allocator.create(DistScratch);
+        errdefer allocator.destroy(dist_scratch);
+        dist_scratch.* = .{ .buf = try allocator.alloc(f32, first_breadth * 2) };
+        errdefer allocator.free(dist_scratch.buf);
 
-        const rci_scratch_buf = try allocator.alloc(RenderCommand.Iterator.UnitTraversalState, config.getDepth());
+        const rci_scratch_buf = try allocator.alloc(RenderCommand.Iterator.UnitTraversalState, depth);
         errdefer allocator.free(rci_scratch_buf);
 
         return .{
+            .allocator = allocator,
             .units = units,
             .ids = ids,
             .stack = stack,
             .ci_buf = ci_buf,
-            .open_children = open_children,
+            .open_bufs = open_bufs,
             .breadth = breadth,
-            .dist_size_scratch_buf = dist_size_scratch_buf,
+            .max_breadth = config.max_breadth,
+            .dist_scratch = dist_scratch,
             .rci_scratch_buf = rci_scratch_buf,
         };
     }
 
+    /// Frees the context. `allocator` must be the one given to `init`.
     pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
+        std.debug.assert(allocator.ptr == self.allocator.ptr);
         self.units.deinit(allocator);
         self.stack.deinit(allocator);
         self.ids.deinit(allocator);
         allocator.free(self.ci_buf);
-        allocator.free(self.open_children);
-        allocator.free(self.dist_size_scratch_buf);
+        for (self.open_bufs) |buf| allocator.free(buf);
+        allocator.free(self.open_bufs);
+        allocator.free(self.dist_scratch.buf);
+        allocator.destroy(self.dist_scratch);
         allocator.free(self.rci_scratch_buf);
         self.* = undefined;
-    }
-
-    fn maxBreadth(self: *const Self) usize {
-        return self.dist_size_scratch_buf.len / 2;
     }
 
     pub fn hoveredUnits(self: *Self, point: Vec2) HoveredUnitsIterator {
@@ -659,16 +689,13 @@ pub const Context = struct {
 
     /// Assume available memory, check space before calling
     fn pushUnit(self: *Self, unit_id: u64, data: Unit.Data, breadth: usize) void {
-        std.debug.assert(breadth <= self.maxBreadth());
-
         if (unit_id != 0) {
             self.ids.putAssumeCapacityNoClobber(unit_id, self.units.items.len);
         }
 
-        // Only open ancestors reserve breadth. Closed adjacency is packed
+        // Only open ancestors hold a buffer. Closed adjacency is packed
         // into one index per tree edge.
-        const start = self.stack.items.len * self.maxBreadth();
-        const children = if (breadth == 0) self.ci_buf[0..0] else self.open_children[start..][0..breadth];
+        const children = if (breadth == 0) self.ci_buf[0..0] else self.open_bufs[self.stack.items.len];
 
         const parent = if (self.stack.items.len > 0) self.stack.getLast() else 0;
         self.units.appendAssumeCapacity(.{
@@ -691,19 +718,21 @@ pub const Context = struct {
         self.beginBreadth(cfg, self.breadth);
     }
 
-    /// Starts a new layout with a specific breadth. Must be finished with a
-    /// call to `end`.
+    /// Starts a new layout. `breadth` is a hint for the number of children
+    /// of the root: the root grows its storage when it has more. Must be
+    /// finished with a call to `end`.
     ///
     /// After calling, previously built layout is destroyed. Create another
     /// context if you need keep it.
     pub fn beginBreadth(self: *Self, cfg: layout.Config, breadth: usize) void {
+        _ = breadth; // a hint; the root grows on demand
         std.debug.assert(self.stack.items.len == 0);
 
         self.units.items.len = 0;
         self.ids.clearRetainingCapacity();
         self.ci_buf_pos = 0;
 
-        self.pushUnit(0, .{ .container = .{ .layout = cfg } }, breadth);
+        self.pushUnit(0, .{ .container = .{ .layout = cfg } }, 1);
         self.stack.appendAssumeCapacity(0);
     }
 
@@ -756,22 +785,101 @@ pub const Context = struct {
         return index;
     }
 
-    /// Checks there is room for one more unit with `breadth` children in
-    /// the open container, and on the stack if it `opens`; else fails with
-    /// `error.LayoutCapacity`, logging which limit was reached and which
-    /// `Config` field raises it.
-    fn reserve(self: *const Self, breadth: usize, opens: bool) Error!void {
-        if (self.units.items.len >= self.units.capacity) {
-            return capacityError("unit", self.units.capacity, "units");
-        }
+    /// Makes room for one more unit with `breadth` children in the open
+    /// container, and on the stack if it `opens`, growing the storage when
+    /// it is full. Fails with `error.LayoutCapacity` when the allocator
+    /// fails, or at a fixed limit (`Config.depth`, `Config.max_breadth`),
+    /// logging which. A failure leaves the layout as it was.
+    fn reserve(self: *Self, breadth: usize, opens: bool) Error!void {
+        // fixed limits first, then the growth that keeps units in place, and
+        // last the growth that moves them: a failure moves no unit
         if (opens and self.stack.items.len >= self.stack.capacity) {
             return capacityError("depth", self.stack.capacity, "depth");
         }
-        std.debug.assert(breadth <= self.maxBreadth());
-        const siblings = &self.get(self.stack.getLast()).children;
-        if (siblings.items.len >= siblings.capacity) {
-            return capacityError("child breadth", siblings.capacity, "breadth, or open the parent with openContainerBreadth");
+        const parent_depth = self.stack.items.len - 1;
+        const siblings = &self.get(self.stack.items[parent_depth]).children;
+        if (self.max_breadth) |cap| {
+            if (siblings.items.len >= cap) return capacityError("child breadth", cap, "max_breadth");
         }
+        if (siblings.items.len >= siblings.capacity) try self.growChildren(parent_depth);
+        if (opens and breadth > self.open_bufs[self.stack.items.len].len) {
+            const want = if (self.max_breadth) |cap| @min(breadth, cap) else breadth;
+            try self.growOpenBuf(self.stack.items.len, want);
+        }
+        if (self.units.items.len >= self.units.capacity) try self.growUnits();
+    }
+
+    /// Doubles the room for units, ids and packed children. All the new
+    /// storage is allocated before the old one is replaced.
+    fn growUnits(self: *Self) Error!void {
+        @branchHint(.cold);
+        const allocator = self.allocator;
+        const wanted = @max(self.units.capacity * 2, 64);
+        // spare room in the ids or in the units does no harm if a later step fails
+        self.ids.ensureTotalCapacity(allocator, wanted) catch return allocatorError("unit ids");
+        const new = allocator.alloc(usize, wanted) catch return allocatorError("packed children");
+        errdefer allocator.free(new);
+        self.units.ensureTotalCapacityPrecise(allocator, wanted) catch return allocatorError("units");
+        std.debug.assert(self.units.capacity <= new.len);
+
+        // Packed children keep their order. Closed units point into the old
+        // buffer, so they are pointed at the new one.
+        const old = self.ci_buf;
+        @memcpy(new[0..self.ci_buf_pos], old[0..self.ci_buf_pos]);
+        const old_start = @intFromPtr(old.ptr);
+        const old_end = old_start + old.len * @sizeOf(usize);
+        for (self.units.items) |*unit| {
+            const items = unit.children.items;
+            const at = @intFromPtr(items.ptr);
+            if (items.len == 0 or at < old_start or at >= old_end) continue;
+            const offset = (at - old_start) / @sizeOf(usize);
+            unit.children = .initBuffer(new[offset..][0..items.len]);
+            unit.children.items.len = items.len;
+        }
+        allocator.free(old);
+        self.ci_buf = new;
+    }
+
+    /// Doubles the buffer of the open unit at stack `depth`, and points the
+    /// unit at it.
+    fn growChildren(self: *Self, depth: usize) Error!void {
+        @branchHint(.cold);
+        const cap = self.open_bufs[depth].len;
+        try self.growOpenBuf(depth, cap * 2);
+    }
+
+    /// Makes the buffer of stack `depth` hold at least `wanted` children,
+    /// keeping the children of the unit that is open there.
+    fn growOpenBuf(self: *Self, depth: usize, wanted: usize) Error!void {
+        const old = self.open_bufs[depth];
+        const new = self.allocator.alloc(usize, @max(wanted, old.len * 2, 8)) catch return allocatorError("children");
+        if (depth < self.stack.items.len) {
+            const unit = self.get(self.stack.items[depth]);
+            const len = unit.children.items.len;
+            @memcpy(new[0..len], unit.children.items);
+            unit.children = .initBuffer(new);
+            unit.children.items.len = len;
+        }
+        self.allocator.free(old);
+        self.open_bufs[depth] = new;
+    }
+
+    /// Makes `dist_scratch` hold a size and a minimum for `count` children.
+    fn distScratch(self: *const Self, count: usize) Error![]f32 {
+        const scratch = self.dist_scratch;
+        if (scratch.buf.len < count * 2) {
+            @branchHint(.cold);
+            const wanted = @max(count * 2, scratch.buf.len * 2);
+            self.allocator.free(scratch.buf);
+            scratch.buf = &.{};
+            scratch.buf = self.allocator.alloc(f32, wanted) catch return allocatorError("distribution scratch");
+        }
+        return scratch.buf[0 .. count * 2];
+    }
+
+    fn allocatorError(what: []const u8) Error {
+        if (!builtin.is_test) std.log.err("fabrum: the layout could not allocate more room for {s}", .{what});
+        return error.LayoutCapacity;
     }
 
     fn capacityError(limit: []const u8, size: usize, raise: []const u8) Error {
@@ -1172,7 +1280,7 @@ pub const Context = struct {
         const inner = @max(unit.size.axis(axis) - cfg.padding.sumAxis(axis), 0);
 
         if (axis == cfg.axis) {
-            const scratch = self.dist_size_scratch_buf[0 .. children.len * 2];
+            const scratch = try self.distScratch(children.len);
             const sizes = scratch[0..children.len];
             const mins = scratch[children.len .. children.len * 2];
 
@@ -2525,8 +2633,8 @@ test "Context.computeLayout still squeezes children along an axis that isn't cli
     try std.testing.expectApproxEqAbs(200, total, 1e-3);
 }
 
-test "Context.openContainer and appendContent fail with LayoutCapacity at a Config limit, leaving the layout usable" {
-    var ctx = try Context.init(std.testing.allocator, .{ .units = 6, .breadth = 2, .depth = 3 });
+test "Context.openContainer and appendContent fail with LayoutCapacity at a fixed limit, leaving the layout usable" {
+    var ctx = try Context.init(std.testing.allocator, .{ .units = 6, .breadth = 2, .max_breadth = 2, .depth = 3 });
     defer ctx.deinit(std.testing.allocator);
     const Text = text.HeuristicContent;
     var content = Text.init("x", .{});
@@ -2551,7 +2659,7 @@ test "Context.openContainer and appendContent fail with LayoutCapacity at a Conf
     ctx.closeContainer(a);
     ctx.end();
 
-    // units: six in all
+    // units: more than `units` grow the storage, and keep the units made so far
     ctx.begin(.{ .sizing = .fixedXY(100, 100) });
     const c = try ctx.openContainer(.{});
     const d = try ctx.openContainer(.{});
@@ -2559,12 +2667,14 @@ test "Context.openContainer and appendContent fail with LayoutCapacity at a Conf
     try ctx.appendContent(&content.content);
     ctx.closeContainer(d);
     const e = try ctx.openContainer(.{});
-    try std.testing.expectError(error.LayoutCapacity, ctx.appendContent(&content.content));
+    try ctx.appendContent(&content.content);
     ctx.closeContainer(e);
     ctx.closeContainer(c);
     ctx.end();
     try ctx.computeLayout();
-    try std.testing.expectEqual(6, ctx.units.items.len);
+    try std.testing.expectEqual(7, ctx.units.items.len);
+    try std.testing.expectEqual(2, ctx.get(d).children.items.len);
+    try std.testing.expectEqual(1, ctx.get(e).children.items.len);
 }
 
 test "closed adjacency uses one index per edge and reuses open breadth" {
@@ -2584,5 +2694,157 @@ test "closed adjacency uses one index per edge and reuses open breadth" {
     try std.testing.expectEqual(20, ctx.get(0).children.items.len);
     for (ctx.get(0).children.items) |parent| {
         try std.testing.expectEqual(parent + 1, ctx.get(parent).children.items[0]);
+    }
+}
+
+test "Context lays out 10,000 children of one container with the default Config" {
+    var ctx = try Context.init(std.testing.allocator, .{});
+    defer ctx.deinit(std.testing.allocator);
+    const count = 10_000;
+
+    // twice: the second layout reuses the storage the first one grew
+    for (0..2) |_| {
+        ctx.begin(.{ .sizing = .fixedXY(200, 400), .axis = .y });
+        for (0..count) |i| {
+            const row = try ctx.openContainerId(.fromInt(i + 1), .{ .layout = .{ .sizing = .{ .width = .grow(.{}), .height = .fixed(10) } } });
+            ctx.closeContainer(row);
+        }
+        ctx.end();
+        try ctx.computeLayout();
+
+        try std.testing.expectEqual(count + 1, ctx.units.items.len);
+        const children = ctx.get(0).children.items;
+        try std.testing.expectEqual(count, children.len);
+        for (children, 0..) |child, i| {
+            try std.testing.expectEqual(i + 1, child);
+            try std.testing.expectEqual(child, ctx.ids.get(i + 1).?);
+        }
+        try std.testing.expectEqual(10, ctx.get(children[0]).bbox.h);
+        try std.testing.expectEqual(99_990, ctx.get(children[count - 1]).bbox.y);
+    }
+}
+
+test "Context lays out 10,000 rows of two texts, and keeps packed children across growth" {
+    var ctx = try Context.init(std.testing.allocator, .{ .units = 16 });
+    defer ctx.deinit(std.testing.allocator);
+    const Text = text.HeuristicContent;
+    var first = Text.init("first", .{});
+    var second = Text.init("second", .{});
+    const count = 10_000;
+
+    ctx.begin(.{ .sizing = .fixedXY(300, 600), .axis = .y });
+    for (0..count) |_| {
+        const row = try ctx.openContainer(.{ .layout = .{ .sizing = .{ .width = .grow(.{}), .height = .fit(.{}) }, .axis = .y } });
+        try ctx.appendContent(&first.content);
+        try ctx.appendContent(&second.content);
+        ctx.closeContainer(row);
+    }
+    ctx.end();
+    try ctx.computeLayout();
+
+    try std.testing.expectEqual(count * 3 + 1, ctx.units.items.len);
+    try std.testing.expectEqual(count * 3, ctx.ci_buf_pos);
+    for (ctx.get(0).children.items, 0..) |row, i| {
+        try std.testing.expectEqual(1 + i * 3, row);
+        const children = ctx.get(row).children.items;
+        try std.testing.expectEqualSlices(usize, &.{ row + 1, row + 2 }, children);
+        try std.testing.expectEqual(row, ctx.get(row + 1).parent);
+        try std.testing.expect(ctx.get(row + 2).bbox.y > ctx.get(row + 1).bbox.y);
+    }
+}
+
+test "Context grows the children of nested wide containers independently" {
+    var ctx = try Context.init(std.testing.allocator, .{ .units = 8, .breadth = 2 });
+    defer ctx.deinit(std.testing.allocator);
+
+    ctx.begin(.{ .sizing = .fixedXY(100, 100) });
+    const outer = try ctx.openContainer(.{});
+    for (0..50) |i| {
+        // the inner container grows too, while `outer` is open and has grown
+        const inner = try ctx.openContainerBreadth(.{}, 3);
+        for (0..i % 7 + 1) |_| ctx.closeContainer(try ctx.openContainerBreadth(.{}, 0));
+        ctx.closeContainer(inner);
+    }
+    ctx.closeContainer(outer);
+    ctx.end();
+
+    try std.testing.expectEqual(50, ctx.get(outer).children.items.len);
+    for (ctx.get(outer).children.items, 0..) |inner, i| {
+        try std.testing.expectEqual(i % 7 + 1, ctx.get(inner).children.items.len);
+    }
+}
+
+test "Context.Config.max_breadth is an explicit limit, and a hint above it is held to it" {
+    var ctx = try Context.init(std.testing.allocator, .{ .units = 8, .max_breadth = 3 });
+    defer ctx.deinit(std.testing.allocator);
+    ctx.begin(.{ .sizing = .fixedXY(100, 100) });
+    for (0..3) |_| ctx.closeContainer(try ctx.openContainer(.{}));
+    try std.testing.expectError(error.LayoutCapacity, ctx.openContainer(.{}));
+    ctx.end();
+
+    // a breadth hint above the limit does not lift it
+    ctx.begin(.{ .sizing = .fixedXY(100, 100) });
+    const wide = try ctx.openContainerBreadth(.{}, 100);
+    for (0..3) |_| ctx.closeContainer(try ctx.openContainerBreadth(.{}, 0));
+    try std.testing.expectError(error.LayoutCapacity, ctx.openContainer(.{}));
+    ctx.closeContainer(wide);
+    ctx.end();
+}
+
+test "Context fails with LayoutCapacity when the allocator fails, and recovers" {
+    var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
+    var ctx = try Context.init(failing.allocator(), .{ .units = 4, .breadth = 2 });
+    defer ctx.deinit(failing.allocator());
+
+    failing.fail_index = failing.alloc_index;
+    ctx.begin(.{ .sizing = .fixedXY(100, 100) });
+    var made: usize = 0;
+    const result = while (true) {
+        const unit = ctx.openContainer(.{}) catch |err| break err;
+        ctx.closeContainer(unit);
+        made += 1;
+        if (made > 100) break error.TestUnexpectedResult;
+    };
+    try std.testing.expectEqual(error.LayoutCapacity, result);
+    try std.testing.expect(made >= 2);
+
+    // the next layout starts over; with memory it grows past the failure
+    failing.fail_index = std.math.maxInt(usize);
+    ctx.stack.clearRetainingCapacity(); // abandon the failed layout, as the runtime does
+    ctx.begin(.{ .sizing = .fixedXY(100, 100) });
+    for (0..40) |_| ctx.closeContainer(try ctx.openContainer(.{}));
+    ctx.end();
+    try ctx.computeLayout();
+    try std.testing.expectEqual(41, ctx.units.items.len);
+}
+
+test "Context keeps its capacity invariants when any allocation of a growth fails" {
+    for (0..6) |fail_after| {
+        var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
+        var ctx = try Context.init(failing.allocator(), .{ .units = 4, .breadth = 2 });
+        defer ctx.deinit(failing.allocator());
+
+        ctx.begin(.{ .sizing = .fixedXY(100, 100) });
+        const first = try ctx.openContainer(.{});
+        ctx.closeContainer(first);
+        failing.fail_index = failing.alloc_index + fail_after;
+        var failed = false;
+        for (0..20) |_| {
+            const unit = ctx.openContainer(.{}) catch {
+                failed = true;
+                break;
+            };
+            ctx.closeContainer(unit);
+        }
+        try std.testing.expect(ctx.ci_buf.len >= ctx.units.capacity);
+        try std.testing.expect(ctx.ids.capacity() >= ctx.units.capacity);
+        if (failed) try std.testing.expectEqual(first, ctx.get(0).children.items[0]);
+
+        failing.fail_index = std.math.maxInt(usize);
+        ctx.stack.clearRetainingCapacity();
+        ctx.begin(.{ .sizing = .fixedXY(100, 100) });
+        for (0..40) |i| ctx.closeContainer(try ctx.openContainerId(.fromInt(i + 1), .{}));
+        ctx.end();
+        try std.testing.expectEqual(41, ctx.units.items.len);
     }
 }

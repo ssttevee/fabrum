@@ -761,7 +761,7 @@ after `init`.
 | `text_context` | Measures `Text`; optional when `Text.Context` has a `default`. |
 | `platform` | An `app.Platform` the runtime asks for a frame when a message is posted from another thread. |
 | `provide` | Root values. |
-| `context` | The layout's capacity (`layout.Context.Config`: `units`, `depth`, `breadth`, `max_breadth`); exhausted storage gives `error.LayoutCapacity`. Breadths must fit `max_breadth` (an assertion); see [layout.md](layout.md#a-frame). |
+| `context` | The layout's storage (`layout.Context.Config`: `units`, `depth`, `breadth`, `max_breadth`). `units` and `breadth` are the room made at first; the storage grows on demand. `depth` and an explicit `max_breadth` are limits, and the layout gives `error.LayoutCapacity` when it reaches one or when memory runs out; see [layout.md](layout.md#a-frame). |
 | `root` | The root container's `layout.Config`; its sizing is the viewport each frame. |
 | `native` | The platform's `native.Backend`; without one, widgets are drawn. |
 | `theme` | Look of drawn widgets without a backend, made high-contrast on a gray display; the backend supplies it otherwise. |

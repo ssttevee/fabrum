@@ -140,8 +140,12 @@ on toolkit builds; the [settings form](widgets-and-input.md#build-a-controlled-s
 shows its `content` layout and matching `ui.close()`. Native controls inside
 it belong to that native container. The drawn version uses the runtime
 scroll machinery. Neither version virtualizes a long list: every declared
-row consumes layout capacity and work. Increase `context.units`, `depth`
-and `breadth` as needed; `max_breadth` is a hard bound of 256.
+row costs layout time. The layout storage grows on demand, so a column of
+10,000 rows works with the default `context`. Set `context.units` and
+`context.breadth` only to make room for the first frame. Set
+`context.depth` when the tree is deeper than the default. Set
+`context.max_breadth` only if you want an error for a container with too
+many children. See [performance](../performance.md) for the cost of long lists.
 
 ## Attach an overlay and preserve an aspect ratio
 
@@ -245,8 +249,10 @@ its actual fonts; `HeuristicContent` is for tests and rough measurements.
 
 Read units by ID after layout. Consume `renderCommands()` before starting
 another iterator, because it borrows one scratch stack; do not call its
-`deinit`. On `error.LayoutCapacity`, the current declaration is unusable;
-start the next attempt with `begin` and larger capacity. The complete
+`deinit`. The context grows its storage on demand. On
+`error.LayoutCapacity` (no memory, or `depth` or `max_breadth` reached), the
+current declaration is unusable; start the next attempt with `begin`. A
+`*Unit` from `get` is valid only until the next declaration. The complete
 [layout-only example](../../examples/layout_only.zig) also prints boxes.
 Continue with [custom content](custom-content.md) when measurement needs a
 callback, or [hosting](hosting.md) when this layout is interactive.
