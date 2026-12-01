@@ -476,6 +476,33 @@ test "content without a fingerprint is redrawn every frame; text only when it ch
     try expectRegions(&.{ .init(0, 0, 10, 10), .init(20, 0, 30, 10) }, try damage.update(testing.allocator, &.{ picture, text(&bye) }, .init(100, 100)));
 }
 
+test "rich text is redrawn only when its text, runs or styles change" {
+    const rich_text = @import("rich_text.zig");
+    const Rich = rich_text.Content(@import("text.zig").HeuristicContent.Context);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var damage: Damage = .{};
+    defer damage.deinit(testing.allocator);
+    damage.margin = 0;
+
+    const plain = [_]rich_text.Run{.{ .start = 0, .end = 2 }};
+    const italic = [_]rich_text.Run{.{ .start = 0, .end = 2, .style = .{ .italic = true } }};
+    const frame = struct {
+        fn command(a: std.mem.Allocator, string: []const u8, runs: []const rich_text.Run) !RenderCommand {
+            const rich = try a.create(Rich);
+            rich.* = .initContext(a, string, runs, .{ .font_size = 10 }, .default);
+            return .{ .bbox = .init(0, 0, 100, 10), .data = .{ .rich_text = try rich.layoutAt(100) } };
+        }
+    }.command;
+    const a = arena.allocator();
+    _ = try damage.update(testing.allocator, &.{try frame(a, "hello", &plain)}, .init(100, 100));
+    // the same paragraph built again is unchanged
+    try expectRegions(&.{}, try damage.update(testing.allocator, &.{try frame(a, "hello", &plain)}, .init(100, 100)));
+    // a style change on a run damages it, and so does a change of the text
+    try expectRegions(&.{.init(0, 0, 100, 10)}, try damage.update(testing.allocator, &.{try frame(a, "hello", &italic)}, .init(100, 100)));
+    try expectRegions(&.{.init(0, 0, 100, 10)}, try damage.update(testing.allocator, &.{try frame(a, "hellp", &italic)}, .init(100, 100)));
+}
+
 test "many changes merge into at most max_regions regions" {
     var damage: Damage = .{};
     defer damage.deinit(testing.allocator);

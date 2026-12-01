@@ -643,6 +643,37 @@ test "rich text draws bold, italic, code and a link in one wrapped paragraph" {
     if (getenv("FABRUM_RICH_TEXT_SNAPSHOT")) |path| try writePpm(path, pixels, width, height);
 }
 
+test "a 2000 word paragraph lays out from the measurement cache" {
+    const gpa = std.testing.allocator;
+    var renderer: Renderer = try .init(gpa);
+    defer renderer.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var words: std.ArrayList(u8) = .empty;
+    for (0..2000) |i| try words.print(arena.allocator(), "word{d} ", .{i % 300});
+    const runs = [_]fabrum.layout.rich_text.Run{.{ .start = 0, .end = 1000, .style = .{ .font_weight = .bold } }};
+    const clock = struct {
+        fn lap(since: *std.Io.Timestamp) i96 {
+            const now = std.Io.Clock.awake.now(std.testing.io);
+            defer since.* = now;
+            return since.durationTo(now).toNanoseconds();
+        }
+    }.lap;
+    var started = std.Io.Clock.awake.now(std.testing.io);
+    var cold: RichText = .initContext(arena.allocator(), words.items, &runs, .{ .font_size = 14 }, renderer.text_context);
+    const first = try cold.layoutAt(400);
+    const cold_ns = clock(&started);
+    // another paragraph with the same words: every piece is a cache hit
+    var warm: RichText = .initContext(arena.allocator(), words.items, &runs, .{ .font_size = 14 }, renderer.text_context);
+    _ = try warm.layoutAt(400);
+    const warm_ns = clock(&started);
+    // a new width reuses the prepared pieces
+    _ = try warm.layoutAt(300);
+    const rewrap_ns = clock(&started);
+    std.debug.print("rich text, 2000 words: cold {d} us, cached {d} us, re-wrap {d} us, {d} lines\n", .{ @divTrunc(cold_ns, 1000), @divTrunc(warm_ns, 1000), @divTrunc(rewrap_ns, 1000), first.lines.len });
+    try std.testing.expect(first.lines.len > 100);
+}
+
 test "an italic run is drawn in an italic face" {
     const gpa = std.testing.allocator;
     var renderer: Renderer = try .init(gpa);
