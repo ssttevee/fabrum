@@ -53,6 +53,7 @@ The container lets you run the GTK platform on Linux from macOS. The image
   real input
 - `ibus`, `at-spi2-core` and `python3-pyatspi` for input method and
   accessibility checks
+- Node.js 22 and the system libraries of Playwright, for the web tests
 - Zig 0.17.0, with the SHA-256 of the tarball checked
 
 The image builds on `aarch64` and `x86_64`. It downloads the Zig tarball for
@@ -88,6 +89,21 @@ The container keeps its Zig caches in `.tools/linux-cache/`. They stay apart
 from the `.zig-cache` of the macOS build. For `zig build`, the script adds
 `--prefix /work/.tools/linux-cache/out`, so the Linux install does not
 replace `zig-out`. The `.tools/` directory is ignored by git.
+
+### Run the web tests on Linux
+
+The container has Node and the libraries of the three browsers. It does not
+have the browsers. `tools/linux/run.sh` mounts `.tools/web-test-linux` over
+`.tools/web-test` in the container, so the Linux browsers stay apart from the
+ones of the host. Install them once, then run the tests:
+
+```sh
+tools/linux/run.sh node test/web/setup.mjs
+tools/linux/run.sh zig build test-web
+```
+
+The container has the CPU of your host (arm64 on Apple silicon). The CI job
+uses x86_64. The browsers differ a little between the two.
 
 ### Check the GTK platform on Linux
 

@@ -484,8 +484,8 @@ for (const engine of engines) {
       const field = await control(page, "draft");
       await page.mouse.click(field.x, field.y);
       await page.keyboard.type("x");
-      await page.waitForTimeout(100);
-      assert.equal(await unload(), false, "the guard stops the unload");
+      // the frame that follows the typing tells the guard: slow engines need more than a moment
+      await until(async () => (await unload()) === false);
       await logged(logs, /^closing$/);
       await context.close();
     });

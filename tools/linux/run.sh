@@ -67,7 +67,9 @@ fi
 tty=()
 if [ -t 0 ] && [ -t 1 ]; then tty=(-t); fi
 
+# a large /dev/shm: the browsers of the web tests crash with the default 64 MB
 docker run --rm -i "${tty[@]}" \
+    --shm-size=1g \
     --user "$uid:$gid" \
     -v "$passwd":/etc/passwd:ro \
     -v "$root":/work \

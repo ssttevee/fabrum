@@ -2073,6 +2073,15 @@ installability errors, and the `beforeinstallprompt` event fired, so Chrome
 offers to install the app. A private window (the contexts of Playwright with
 Google Chrome) reports only `in-incognito`.
 
+Differences of the Linux engines. WebKit 27 on Linux logs a console error for
+the viewport key `interactive-widget`, which it does not know. The touch and
+desktop text tests ignore this one message and no other. In a selection that
+loses its end nodes (a virtual list scrolls them out), WebKit on Linux moves
+the ends of the range to rows that stay, so the selection can grow. The
+long list sticks to the bottom, so the wheel test scrolls up from the end.
+The tests also run on Linux in the container (see
+[development](development.md#run-the-web-tests-on-linux)).
+
 ## Writing an external platform package
 
 An external platform (an e-reader's toolkit, a game engine's UI layer) is a
