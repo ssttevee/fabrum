@@ -1444,6 +1444,21 @@ pub const Context = struct {
         unit.content_size = far.add(padding_vec);
     }
 
+    /// Moves every unit under `index` (not the unit itself) by `delta`, as
+    /// a changed `clip.child_offset` would have placed them. The sizes and
+    /// the `content_size` stay. Call after `computeLayout`, and not for
+    /// floating units under it.
+    pub fn shiftChildren(self: *const Self, index: usize, delta: Vec2) void {
+        const unit = self.get(index);
+        if (unit.data != .container) return;
+        for (unit.children.items) |child_index| {
+            const child = self.get(child_index);
+            child.bbox.x += delta.x;
+            child.bbox.y += delta.y;
+            self.shiftChildren(child_index, delta);
+        }
+    }
+
     /// Sizes and places the units under `index`, whose own box is offered
     /// `available` by what holds it, from the sizes `computeIntrinsicSizes`
     /// found: widths first, top down, measuring content again where its

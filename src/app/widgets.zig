@@ -23,7 +23,7 @@
 //!
 //! The set: `button`, `checkbox`, `toggle`, `slider`, `textField`,
 //! `textArea`, `searchField`, `secureField`, `dropdown`, `radioGroup`,
-//! `stepper`, `label`, `progressBar`, `spinner` and `scrollView`.
+//! `stepper`, `label`, `progressBar`, `spinner`, `scrollView` and `list`.
 //!
 //! What only some platforms have is in their catalogue, as
 //! `fabrum.app.platform.appkit.widgets`; see `app.platform`.
@@ -34,6 +34,7 @@ const layout = fabrum.layout;
 
 const Ui = @import("ui.zig").Ui;
 const drawn = @import("drawn.zig");
+const list_impl = @import("list.zig");
 const native = @import("native.zig");
 const message = @import("message.zig");
 const Action = message.Action;
@@ -345,4 +346,42 @@ pub fn scrollView(ui: *Ui, key: anytype, options: ScrollViewOptions) !void {
         .spec = .{ .scroll_view = .{ .horizontal = options.horizontal, .vertical = options.vertical } },
         .sizing = options.sizing,
     }, options.content);
+}
+
+/// A list of many rows, of which the frame declares only those near the
+/// view (a virtual list). It is a scroll view: the platform's own
+/// (`NSScrollView`) or a drawn one, as `scrollView`.
+///
+/// Options:
+/// - `count: usize`: the number of rows.
+/// - `context`: a value (usually a pointer to the data) that is the first
+///   argument of `key` and `row`. Zig has no closures.
+/// - `key: fn (context, index) K`: the key of a row, any value that is a
+///   valid element key. A row keeps its measured height by its key, so
+///   keys must be stable and unique. A key must not depend on the index
+///   if rows are added or moved.
+/// - `row: fn (context, *Ui, index) anyerror!void`: declares the content
+///   of a row. The list opens the row's box (full width, as high as its
+///   content). Use `ui.child` for a row that is a component, with a key
+///   that is unique in the scope. The state of a component is lost when
+///   its row leaves the declared rows: keep state that must last in the
+///   model.
+/// - `estimate: f32 = 48`: the height of a row that was not measured.
+/// - `overscan: f32 = 400`: points of rows to declare above and below the
+///   view.
+/// - `stick_to_bottom: bool = false`: the view stays at the end when rows
+///   grow or are added, until the user scrolls up. It starts at the end.
+///   It sticks again when the user scrolls to the end.
+/// - `revision: u64 = 0`: change it when rows are inserted, removed or
+///   moved without a change of `count`. The list checks the keys of the
+///   rows it declares in every frame and all of them when `count` or
+///   `revision` changes.
+/// - `sizing: layout.Sizing = .grow(.{})`.
+///
+/// The cost of a frame follows the rows declared, not `count`, except in
+/// a frame where `count` or `revision` changed (one call of `key` for each
+/// row). `Update.scrollToIndex` scrolls to a row, `Ui.listInfo` tells
+/// which rows show.
+pub fn list(ui: *Ui, key: anytype, options: anytype) !void {
+    return list_impl.list(ui, key, options);
 }
