@@ -210,12 +210,10 @@ name, and `ctx.openFileData` replies with the name and all bytes (an
 `ctx.openDirectory` returns `error.Unsupported`. An app that runs on the
 desktop and on the web asks for data first:
 
-```zig
-.file => ctx.openFileData(.{ .extensions = &.{"png"} }, ctx.handler(.chosen)) catch |err| switch (err) {
-    error.Unsupported => try ctx.openFile(.{ .extensions = &.{"png"} }, ctx.handler(.path)),
-    else => return err,
-},
-```
+    .file => ctx.openFileData(.{ .extensions = &.{"png"} }, ctx.handler(.chosen)) catch |err| switch (err) {
+        error.Unsupported => try ctx.openFile(.{ .extensions = &.{"png"} }, ctx.handler(.path)),
+        else => return err,
+    },
 
 The [web platform](../platforms.md#services-on-the-web) lists what each
 service does in a page, and the limits of the clipboard.
