@@ -7,8 +7,13 @@
 //!
 //!     zig build run-long-list
 //!
+//! The text of the rows can be selected with the pointer, across rows, and
+//! copied (Command or Control and C). A row that scrolled out of view
+//! copies as `copy_text` gives it.
+//!
 //! Set `FABRUM_LONG_LIST_SNAPSHOT=/path/shot.png` on AppKit to write a
-//! picture of the window after about three seconds and quit.
+//! picture of the window after about three seconds and quit. The picture
+//! shows the text selected (select all).
 const std = @import("std");
 const fabrum = @import("fabrum");
 const app = fabrum.app;
@@ -52,6 +57,7 @@ pub const Transcript = struct {
                     state.finished += 1;
                     state.streamed = 1;
                 }
+                if (ctx.props.snapshot != null and state.ticks == 80) _ = ctx.selectAllText();
                 if (ctx.props.snapshot) |path| if (state.ticks == 90 and app.platform.kind == .appkit) {
                     app.platform.appkit.automation.snapshot(path, null) catch |err| std.log.err("snapshot: {t}", .{err});
                     app.platform.appkit.automation.quit();
@@ -79,6 +85,23 @@ pub const Transcript = struct {
         return buffer.items;
     }
 
+    /// What a copy gives for a row that is not on screen: its text. The
+    /// buffer is used at once, so one is enough.
+    var copy_buffer: [512]u8 = undefined;
+
+    fn copyText(state: *const State, index: usize) []const u8 {
+        const n = if (index == state.finished) state.streamed else index % 40 + 1;
+        var out: std.Io.Writer = .fixed(&copy_buffer);
+        out.print("{d}: ", .{index}) catch return "";
+        var word_start: usize = 0;
+        for (0..n) |_| {
+            const end = std.mem.indexOfScalarPos(u8, words, word_start, ' ').? + 1;
+            out.writeAll(words[word_start..end]) catch break;
+            word_start = if (end >= words.len) 0 else end;
+        }
+        return out.buffered();
+    }
+
     fn row(state: *const State, ui: *app.Ui, index: usize) !void {
         const theme = ui.use(app.native.Theme);
         try ui.open(null, .{ .layout = .{ .sizing = .{ .width = .grow(.{}), .height = .fit(.{}) }, .axis = .y, .padding = .all(10) } });
@@ -94,6 +117,8 @@ pub const Transcript = struct {
             .context = state,
             .key = key,
             .row = row,
+            .copy_text = copyText,
+            .selectable = true,
             .estimate = 48,
             .stick_to_bottom = true,
         });
@@ -147,4 +172,18 @@ test "the view stays at the end while the last row streams" {
         try h.frame();
     }
     try std.testing.expectApproxEqAbs(stays, view.scroll.y, 0.5);
+}
+
+test "select all copies the rows that are not on screen" {
+    var h: H = try .init(.{}, .{ .widgets = .native, .viewport = .init(480, 640) });
+    defer h.deinit();
+    try h.frame();
+    try h.frame();
+    const keymap = app.Keymap.default;
+    _ = try h.pressKey(.{ .char = 'a' }, if (keymap.superIsShortcut()) .{ .super = true } else .{ .control = true });
+    _ = try h.pressKey(.{ .char = 'c' }, if (keymap.superIsShortcut()) .{ .super = true } else .{ .control = true });
+    const text = h.clipboard() orelse return error.NothingCopied;
+    try std.testing.expect(std.mem.startsWith(u8, text, "0: streamed \n1: streamed text \n2: "));
+    try std.testing.expect(std.mem.indexOf(u8, text, "\n5000: ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\n9999: ") != null);
 }

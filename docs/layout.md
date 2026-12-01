@@ -326,6 +326,7 @@ after a frame. Points are relative to the box:
 | `caretRect(offset)` | A rectangle one point wide and one line tall. At a soft wrap the offset belongs to the start of the next line. |
 | `selectionRects(allocator, start, end)` | One rectangle for each line that the range touches. |
 | `linkAt(point)` | The link ID under the point, or null. |
+| `setSelection(start, end, color)` | Marks bytes as selected: the layout draws a box for each line, after the run backgrounds. An empty range clears it. It works before or after the layout. |
 
 `rich_text.View` wraps a laid out content with the position of its box, so
 the same queries take window points. The runtime gives one:

@@ -27,6 +27,7 @@ const Vec2 = @import("../vec2.zig");
 const runtime = @import("runtime.zig");
 const Core = runtime.Core;
 const Ui = @import("ui.zig").Ui;
+const selection_api = @import("selection.zig");
 
 /// Where `Update.scrollToIndex` puts the row in the view.
 pub const Align = enum { start, center, end };
@@ -385,6 +386,26 @@ fn place(ui: *Ui, key: anytype, options: anytype, native: bool) !void {
         });
     }
     const frame_unit = core.context.stack.getLast();
+    const selectable: bool = if (@hasField(O, "selectable")) options.selectable else false;
+    if (selectable) try selection_api.openScope(core, id, frame_unit);
+    const taking_part = blk: {
+        if (@hasField(O, "copy_text")) {
+            const C = @TypeOf(context);
+            const Copy = struct {
+                context: C,
+                f: *const fn (C, usize) []const u8,
+
+                fn call(ptr: *const anyopaque, index: usize) []const u8 {
+                    const self: *const @This() = @ptrCast(@alignCast(ptr));
+                    return self.f(self.context, index);
+                }
+            };
+            const copy = try ui.arena().create(Copy);
+            copy.* = .{ .context = context, .f = options.copy_text };
+            break :blk try selection_api.beginList(core, id, copy, Copy.call);
+        }
+        break :blk try selection_api.beginList(core, id, null, null);
+    };
     const rows_start = core.list_rows.items.len;
     {
         const above: f32 = @floatCast(if (n == 0) 0 else state.tops.items[first]);
@@ -393,7 +414,9 @@ fn place(ui: *Ui, key: anytype, options: anytype, native: bool) !void {
             const row_key = options.key(context, i);
             try ui.open(row_key, .{ .layout = .{ .sizing = .{ .width = .grow(.{}), .height = .fit(.{}) }, .axis = .y } });
             try core.list_rows.append(gpa, .{ .owner = id, .index = i, .unit = core.context.stack.getLast() });
+            if (taking_part) selection_api.beginRow(core, i, ui.id(row_key).id);
             try options.row(context, ui, i);
+            if (taking_part) selection_api.endRow(core);
             ui.close();
         }
         // a list in a row can have grown the map the state is in

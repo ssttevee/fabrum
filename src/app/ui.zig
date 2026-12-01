@@ -26,6 +26,7 @@ const Shortcut = input_api.Shortcut;
 const Cursor = input_api.Cursor;
 const runtime_api = @import("runtime.zig");
 const list_api = @import("list.zig");
+const selection_api = @import("selection.zig");
 const Core = runtime_api.Core;
 const Scroll = runtime_api.Scroll;
 const ScrollInfo = runtime_api.ScrollInfo;
@@ -72,6 +73,11 @@ pub const Ui = struct {
     ///   offset by the element's key, and clips the content.
     /// - `cursor: ?app.Cursor = null`: the cursor to show over the
     ///   element, instead of the pointing hand over clickables.
+    /// - `selectable: bool = false`: makes the element a selection scope:
+    ///   the text in it (`text`, `print`, `richText`) can be selected with
+    ///   the pointer across blocks and across the rows of a virtual list,
+    ///   and copied. Needs a key. Text in an element that takes clicks,
+    ///   pointer drags or focus is not selectable.
     /// - `modal: bool = false`: whether the element is a modal scope, such
     ///   as a drawn dialog's backdrop. While one is shown, the Tab order is
     ///   only what is inside the last one declared, native elements
@@ -146,7 +152,7 @@ pub const Ui = struct {
                     return error.KeyRequired;
                 }
             }
-            inline for (.{ "focusable", "focus_on_press" }) |option| {
+            inline for (.{ "focusable", "focus_on_press", "selectable" }) |option| {
                 if (@field(container, option)) {
                     std.log.warn("ui.open: {s} requires a non-null container key", .{option});
                     return error.KeyRequired;
@@ -189,6 +195,7 @@ pub const Ui = struct {
             core.scroll_open.appendAssumeCapacity(.{ .id = unit_id.id, .index = index });
         }
         if (container.modal) core.modal = index;
+        if (container.selectable) try selection_api.openScope(core, unit_id.id, index);
         self.depth += 1;
     }
 
@@ -211,6 +218,7 @@ pub const Ui = struct {
             }
         }
         self.depth -= 1;
+        selection_api.closeScope(core, index);
         core.provided = core.provider_marks.pop().?;
         core.context.closeContainer(index);
         // the end of a native container's content
@@ -235,6 +243,11 @@ pub const Ui = struct {
         /// Queued with the link's ID when a link is clicked. The pointer is
         /// a hand over links. Needs a key.
         on_link: ?Handler(u32) = null,
+        /// The text a copy gives for the whole paragraph, in place of its
+        /// own, such as the Markdown it came from. A copy of a part of the
+        /// paragraph gives that part of the shown text. Copied into the
+        /// frame arena.
+        copy_text: ?[]const u8 = null,
     };
 
     /// Appends one paragraph of text with runs in different styles, wrapped
@@ -249,18 +262,21 @@ pub const Ui = struct {
         const core = self.core;
         const joined = try layout.rich_text.join(self.arena(), runs);
         const rich = try core.make_rich_text(core, joined.text, joined.runs, options.style, options.link_style);
+        const copy: ?[]const u8 = if (options.copy_text) |override| try self.arena().dupe(u8, override) else null;
         if (@TypeOf(key) == @TypeOf(null)) {
             if (options.on_link != null) {
                 std.log.warn("ui.richText: on_link requires a non-null key", .{});
                 return error.KeyRequired;
             }
             try core.context.appendContent(rich);
+            if (selection_api.selectableHere(core)) try selection_api.addUnit(core, 0, rich, joined.text, copy);
             return;
         }
         const unit_id = self.id(key);
         if (core.context.getUnitById(unit_id) != null) return error.DuplicateKey;
         if (options.on_link) |handler| try core.links.put(core.gpa, unit_id.id, handler);
         try core.context.appendContentId(unit_id, rich);
+        if (selection_api.selectableHere(core)) try selection_api.addUnit(core, unit_id.id, rich, joined.text, copy);
     }
 
     /// Appends text formatted into the frame arena, as with `std.fmt`.
@@ -274,7 +290,15 @@ pub const Ui = struct {
     pub const ContentError = Allocator.Error || layout.Context.Error;
 
     fn appendText(self: *Ui, owned: []const u8, style: layout.text.Style) ContentError!void {
-        try self.core.context.appendContent(try self.core.make_text(self.core, owned, style));
+        const core = self.core;
+        // in a selection scope, text is a paragraph, which can be hit-tested
+        if (style.overflow == .visible and selection_api.selectableHere(core)) {
+            const rich = try core.make_rich_text(core, owned, &.{}, style, layout.rich_text.default_link_style);
+            try core.context.appendContent(rich);
+            try selection_api.addUnit(core, 0, rich, owned, null);
+            return;
+        }
+        try core.context.appendContent(try core.make_text(core, owned, style));
     }
 
     /// Appends any layout content. `content` must live until the frame's
@@ -614,6 +638,7 @@ const Extra = struct {
     scroll: ?Scroll = null,
     cursor: ?Cursor = null,
     modal: bool = false,
+    selectable: bool = false,
 };
 
 /// Builds `Ui.Container`: the fields of `layout.ContainerDeclaration`

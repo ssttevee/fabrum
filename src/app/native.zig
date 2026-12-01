@@ -449,6 +449,9 @@ pub const Theme = struct {
     control_background: Color = .rgb(255, 255, 255),
     separator: Color = .rgba(0, 0, 0, 26),
     focus_ring: Color = .rgba(0, 103, 244, 64),
+    /// The fill behind selected text that fabrum draws. Null means the
+    /// accent, translucent: see `selectionColor`.
+    selection: ?Color = null,
     /// The system font's size for controls, in points.
     font_size: f32 = 13,
     /// The height of a regular control, such as a push button.
@@ -458,6 +461,11 @@ pub const Theme = struct {
     /// follow it to join the Tab order as native buttons do.
     full_keyboard_access: bool = false,
     dark: bool = false,
+
+    /// The color behind selected text.
+    pub fn selectionColor(self: Theme) Color {
+        return self.selection orelse self.accent.withAlpha(80);
+    }
 
     /// The theme for a grayscale display, such as e-ink: black on white,
     /// nothing translucent, the accent black, so that every state reads
@@ -471,6 +479,7 @@ pub const Theme = struct {
         t.control_background = .white;
         t.separator = .black;
         t.focus_ring = .black;
+        t.selection = .gray(190);
         t.dark = false;
         return t;
     }

@@ -124,6 +124,29 @@ last row.
 - **Width.** When the list gets wider or narrower, wrapped rows change
   height. The list measures them again when they come into view.
 
+## Let the user select and copy text
+
+Add `.selectable = true` to the list. The user can then drag over the text
+of the rows, double click a word, triple click a paragraph and press
+Command or Control and C. The text units are the `ui.text`, `ui.print` and
+`ui.richText` calls in a row. Text in a button or another element that
+takes clicks is not selectable.
+
+A selection can reach rows that the list does not declare. Give the list a
+`copy_text` function so that a copy has the text of those rows:
+
+```zig
+fn rowText(state: *const ChatList.State, index: usize) []const u8 {
+    return state.messages.items[index];
+}
+```
+
+Pass it as `.copy_text = rowText`. It must return the text of the whole
+row: the text of each unit, with a newline between units. A row with one
+text unit is the simple case. Without `copy_text`, a copy has only the rows
+that the list declares. See [Selecting text](../app.md#selecting-text) and
+`examples/long_list.zig`.
+
 ## Test it
 
 Use `Harness` as for any view. Post the messages, run a frame, and read

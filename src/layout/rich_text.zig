@@ -159,6 +159,10 @@ pub const VTable = struct {
     caret_rect: *const fn (content: *LayoutContent, offset: usize) ?Rect,
     selection_rects: *const fn (content: *LayoutContent, allocator: Allocator, start: usize, end: usize) Allocator.Error![]const Rect,
     link_at: *const fn (content: *LayoutContent, point: Vec2) ?u32,
+    /// Marks the bytes from `start` to `end` as selected, drawn in
+    /// `color` over the run backgrounds and under the glyphs. An empty
+    /// range clears it. Works before or after the layout.
+    set_selection: *const fn (content: *LayoutContent, start: usize, end: usize, color: Color) void,
 };
 
 /// Rich text that was laid out in a frame, with the position of its box.
@@ -212,6 +216,11 @@ pub const View = struct {
     /// The link under `point`, if any.
     pub fn linkAt(self: View, point: Vec2) ?u32 {
         return self.table().link_at(self.content, point.sub(self.origin));
+    }
+
+    /// Marks the bytes from `start` to `end` as selected, in `color`.
+    pub fn setSelection(self: View, start: usize, end: usize, color: Color) void {
+        self.table().set_selection(self.content, start, end, color);
     }
 };
 
@@ -271,6 +280,12 @@ pub fn Content(comptime TextContext: type) type {
 
         prepared: ?Prepared = null,
         laid: ?Laid = null,
+        /// The selected bytes, drawn as backgrounds after the run backgrounds.
+        selection: Selected = .{},
+        /// How many of `laid.backgrounds` come from the runs.
+        run_backgrounds: usize = 0,
+
+        const Selected = struct { start: usize = 0, end: usize = 0, color: Color = .transparent };
 
         const Self = @This();
         pub const Context = TextContext;
@@ -288,6 +303,7 @@ pub fn Content(comptime TextContext: type) type {
                 .caret_rect = caretRectFn,
                 .selection_rects = selectionRectsFn,
                 .link_at = linkAtFn,
+                .set_selection = setSelectionFn,
             },
         };
 
@@ -618,7 +634,39 @@ pub fn Content(comptime TextContext: type) type {
                 .decorations = decorations.items,
                 .fingerprint = fingerprintOf(self),
             };
+            self.run_backgrounds = backgrounds.items.len;
+            if (self.selection.start != self.selection.end) try self.applySelection();
             return &self.laid.?;
+        }
+
+        /// Adds the selection's boxes to the backgrounds of the layout.
+        fn applySelection(self: *Self) Allocator.Error!void {
+            const laid = &(self.laid orelse return);
+            const kept = laid.backgrounds[0..self.run_backgrounds];
+            const selection = self.selection;
+            const rects = try self.selectionRects(self.allocator, selection.start, selection.end);
+            const fills = try self.allocator.alloc(Fill, kept.len + rects.len);
+            @memcpy(fills[0..kept.len], kept);
+            for (rects, 0..) |rect, i| fills[kept.len + i] = .{ .rect = rect, .color = selection.color };
+            laid.backgrounds = fills;
+            laid.fingerprint = fingerprintOf(self);
+        }
+
+        pub fn setSelection(self: *Self, start: usize, end: usize, color: Color) void {
+            const from = @min(@min(start, end), self.text.len);
+            const to = @min(@max(start, end), self.text.len);
+            const next: Selected = if (from == to) .{} else .{ .start = from, .end = to, .color = color };
+            if (std.meta.eql(next, self.selection)) return;
+            self.selection = next;
+            if (self.laid == null) return;
+            if (from == to) {
+                const laid = &self.laid.?;
+                laid.backgrounds = laid.backgrounds[0..self.run_backgrounds];
+                laid.fingerprint = fingerprintOf(self);
+            } else {
+                // an allocation failure leaves the paragraph without the box
+                self.applySelection() catch {};
+            }
         }
 
         fn spanIndexAt(prepared: *const Prepared, offset: usize) usize {
@@ -641,6 +689,11 @@ pub fn Content(comptime TextContext: type) type {
                 std.hash.autoHash(&hasher, run.end);
                 std.hash.autoHash(&hasher, run.link);
                 hashRunStyle(&hasher, run.style);
+            }
+            if (self.selection.start != self.selection.end) {
+                std.hash.autoHash(&hasher, self.selection.start);
+                std.hash.autoHash(&hasher, self.selection.end);
+                std.hash.autoHash(&hasher, self.selection.color);
             }
             return hasher.final();
         }
@@ -832,6 +885,11 @@ pub fn Content(comptime TextContext: type) type {
             return self.selectionRects(allocator, start, end);
         }
 
+        fn setSelectionFn(content: *LayoutContent, start: usize, end: usize, color: Color) void {
+            const self: *Self = @alignCast(@fieldParentPtr("content", content));
+            self.setSelection(start, end, color);
+        }
+
         fn linkAtFn(content: *LayoutContent, point: Vec2) ?u32 {
             const self: *Self = @alignCast(@fieldParentPtr("content", content));
             return self.linkAt(point);
@@ -990,6 +1048,37 @@ test "backgrounds and decorations are laid with the fragments" {
     try std.testing.expectEqual(1, laid.decorations.len);
     try std.testing.expectEqual(140, laid.decorations[0].rect.x);
     try std.testing.expectEqual(30, laid.decorations[0].rect.w);
+}
+
+test "a selection adds boxes after the run backgrounds, before and after the layout" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const string = "run zig build now";
+    const runs = [_]Run{.{ .start = 4, .end = 13, .style = .{ .background = .rgb(200, 200, 200) } }};
+    const blue: Color = .rgb(0, 0, 255);
+
+    // set after the layout
+    var rich = testRich(arena.allocator(), string, &runs, base);
+    const plain = (try rich.layoutAt(1000)).fingerprint;
+    rich.setSelection(2, 6, blue);
+    var laid = rich.laid.?;
+    try std.testing.expectEqual(2, laid.backgrounds.len);
+    try std.testing.expectEqual(Rect.init(40, 0, 90, 10), laid.backgrounds[0].rect);
+    try std.testing.expectEqual(Rect.init(20, 0, 40, 10), laid.backgrounds[1].rect);
+    try std.testing.expectEqual(blue, laid.backgrounds[1].color);
+    try std.testing.expect(laid.fingerprint != plain);
+    // clearing it gives the first layout back
+    rich.setSelection(3, 3, blue);
+    laid = rich.laid.?;
+    try std.testing.expectEqual(1, laid.backgrounds.len);
+    try std.testing.expectEqual(plain, laid.fingerprint);
+
+    // set before the layout
+    var early = testRich(arena.allocator(), string, &runs, base);
+    early.setSelection(6, 2, blue);
+    const later = try early.layoutAt(1000);
+    try std.testing.expectEqual(2, later.backgrounds.len);
+    try std.testing.expectEqual(Rect.init(20, 0, 40, 10), later.backgrounds[1].rect);
 }
 
 test "links are underlined and colored, and found by linkAt" {
