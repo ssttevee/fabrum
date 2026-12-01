@@ -445,6 +445,7 @@ fn addExamples(b: *std.Build, test_step: *std.Build.Step, mod: *std.Build.Module
         .{ .name = "long-list", .source = "examples/long_list.zig", .needs_window = true },
         .{ .name = "grid", .source = "examples/grid.zig", .needs_window = true },
         .{ .name = "tasks", .source = "examples/tasks.zig" },
+        .{ .name = "stream", .source = "examples/stream.zig", .needs_window = true },
         .{ .name = "headless", .source = "examples/headless.zig" },
         .{ .name = "layout-only", .source = "examples/layout_only.zig" },
     };
@@ -497,6 +498,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
         .{ .name = "services", .title = "Services", .source = "examples/services_web.zig", .page = "examples/web/services.html" },
         .{ .name = "grid", .title = "Grid", .source = "examples/grid_web.zig", .page = "examples/web/grid.html" },
         .{ .name = "fetch", .title = "Fetch", .source = "examples/fetch_web.zig", .page = "examples/web/fetch.html", .data = &.{"examples/web/fetch/data.json"} },
+        .{ .name = "stream", .title = "Stream", .source = "examples/stream_web.zig", .page = "examples/web/stream.html" },
         .{ .name = "phone", .title = "Phone", .source = "examples/phone_web.zig", .page = "examples/web/phone.html" },
     };
     // the PWA files are made from templates by a tool that runs on the build machine
@@ -519,6 +521,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     var transcript_wasm: ?std.Build.LazyPath = null;
     var grid_wasm: ?std.Build.LazyPath = null;
     var fetch_wasm: ?std.Build.LazyPath = null;
+    var stream_wasm: ?std.Build.LazyPath = null;
     for (examples) |example| {
         const exe = b.addExecutable(.{
             .name = example.name,
@@ -562,6 +565,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
         if (std.mem.eql(u8, example.name, "transcript")) transcript_wasm = exe.getEmittedBin();
         if (std.mem.eql(u8, example.name, "grid")) grid_wasm = exe.getEmittedBin();
         if (std.mem.eql(u8, example.name, "fetch")) fetch_wasm = exe.getEmittedBin();
+        if (std.mem.eql(u8, example.name, "stream")) stream_wasm = exe.getEmittedBin();
     }
     web_step.dependOn(&b.addInstallDirectory(.{ .source_dir = site.getDirectory(), .install_dir = .{ .custom = "web" }, .install_subdir = "" }).step);
 
@@ -598,6 +602,11 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     tasks_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
     tasks_node.addFileArg(fetch_wasm.?);
     node_step.dependOn(&tasks_node.step);
+    const streams_node = b.addSystemCommand(&.{"node"});
+    streams_node.addFileArg(b.path("test/web/streams_test.mjs"));
+    streams_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
+    streams_node.addFileArg(stream_wasm.?);
+    node_step.dependOn(&streams_node.step);
     const text_node = b.addSystemCommand(&.{"node"});
     text_node.addFileArg(b.path("test/web/text_test.mjs"));
     text_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));

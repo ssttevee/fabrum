@@ -86,7 +86,7 @@ export class Fabrum {
     /** Frames that the page ran: a page without work runs none. */
     this.framesRun = 0;
     /** Async imports (`Update.runImport`): the functions are `env.tasks`. */
-    this.tasks = new Tasks(this, env.tasks);
+    this.tasks = new Tasks(this, env.tasks, env.streams);
     /** The hidden text input of drawn text editors (an `InlineText`, see input.js), or null. */
     this.input = null;
   }
@@ -756,6 +756,7 @@ export async function start(source, options = {}) {
   const env = {
     // `tasks` and `imports`: the app's own JS (see tasks.js)
     tasks: options.tasks,
+    streams: options.streams,
     imports: options.imports,
     now: () => performance.now(),
     random: (bytes) => crypto.getRandomValues(bytes),
