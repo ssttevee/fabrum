@@ -137,6 +137,8 @@ const Probe = struct {
     a: app.WindowId = @fromBackingInt(0),
     b: app.WindowId = @fromBackingInt(0),
     before: usize = 0,
+    a_before: usize = 0,
+    b_before: usize = 0,
     owner_hwnd: ?Hwnd = null,
     placement_checked: bool = false,
     far_scroll: bool = false,
@@ -168,6 +170,8 @@ const Probe = struct {
                     };
                     _ = window.runtime.rootState(Root) orelse return;
                     self.before = replies;
+                    self.a_before = window.runtime.rootState(Root).?.replies;
+                    self.b_before = b.runtime.rootState(Root).?.replies;
                     self.owner_hwnd = window.hwnd();
                     self.step = 1;
                     window.runtime.post(app.testing.rootInstance(Root).handler(Root, .request), which) catch @panic("request");
@@ -265,7 +269,8 @@ const Probe = struct {
                     const expected = self.before + @as(usize, if (which == .close_active) 1 else 2);
                     if (replies < expected) return;
                     check(replies == expected and std.mem.eql(u8, b.runtime.rootState(Root).?.result.?, "queued"), "queue resumes once with isolated reply");
-                    if (which == .queue) check(a != null and a.?.runtime.rootState(Root).?.result == null, "cancelled first request replies null to its own owner");
+                    if (which == .queue) check(a != null and a.?.runtime.rootState(Root).?.replies == self.a_before + 1 and b.runtime.rootState(Root).?.replies == self.b_before + 1 and
+                        a.?.runtime.rootState(Root).?.result == null, "each owner receives exactly its own reply, and the first reply is null");
                     self.before = replies;
                     self.step = 4;
                 },

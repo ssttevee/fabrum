@@ -2360,15 +2360,18 @@ pub fn injectCanvasDeviceLoss(p: *anyopaque, index: usize) void {
     const self = w(p);
     if (index >= self.layers.items.len) return;
     const l = self.layers.items[index];
+    const target = l.target orelse return;
     l.injected_failure = true;
-    fabrum_d2d_test_fail_end(l.target orelse return, true);
+    fabrum_d2d_test_fail_end(target, true);
     schedulePaint(l);
 }
 pub fn failCanvasCreates(p: *anyopaque, index: usize, count: u32) void {
     const self = w(p);
     if (index >= self.layers.items.len) return;
-    if (count > 0) self.layers.items[index].injected_failure = true;
-    fabrum_d2d_test_fail_creates(self.layers.items[index].target orelse return, count);
+    const l = self.layers.items[index];
+    const target = l.target orelse return;
+    if (count > 0) l.injected_failure = true;
+    fabrum_d2d_test_fail_creates(target, count);
 }
 fn replaceString(target: *[]const u8, value: []const u8) void {
     const owned = a.dupe(u8, value) catch @panic("out of memory");
