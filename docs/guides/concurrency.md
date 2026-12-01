@@ -233,6 +233,65 @@ A plain `void` task can use a null result handler; a task returning
 Use a void command for work whose completion needs no model change, not to
 hide failures that should be shown.
 
+## Run the same work on the web and natively
+
+A web page has one thread. `ctx.run` and `ui.task` fail there with
+`error.ConcurrencyUnavailable`, because a task function cannot wait for a
+promise. An async import is the portable form. It names work, gives it
+bytes, and gets bytes or a failure message back.
+
+```zig
+const Fetch = struct {
+    // The page's function for this name is `tasks.fetch`.
+    pub const name = "fetch";
+    // Used when no page performs imports (a native build).
+    pub fn run(task: *app.Task, url: []const u8) app.ImportReply {
+        const body = download(task, url) catch |err| return .{ .failed = @errorName(err) };
+        return .{ .ok = body };
+    }
+};
+
+// in update
+try ctx.runImportKey("page", Fetch, url, ctx.handler(.reply)); // reply: app.ImportReply
+```
+
+The caller is the same on every platform. Keys, `ctx.cancel(key)`,
+`ui.taskImport(key, .{ .restart = value }, ...)` and the harness work as for
+tasks. Follow these rules:
+
+- Encode the argument and decode the reply yourself. A package can wrap this in
+  typed calls.
+- On a native platform, `run` is a normal task function. It gets `*app.Task`
+  and must check cancellation. Allocate the reply in `task.gpa`. If `run` does not
+  exist, the import fails with a message.
+- On the web, the page script runs the promise. The page aborts an
+  `AbortSignal` when the app cancels. The page posts no answer for a canceled
+  import. The promise may go on, so a function with side effects must use the
+  signal.
+- A replacement with the same key can start on the web before the old promise
+  ends. A native replacement waits for the old function to return.
+- The reply slices are valid until `update` returns. Copy what you keep.
+
+Test an import with the fake page of the harness. `Options.imports = .fake`
+records starts and cancels. The test answers when it wants:
+
+```zig
+var h: Harness = try .init(.{}, .{ .imports = .fake });
+defer h.deinit();
+try h.frame();
+try h.post(h.root().handler(Page, .load), {});
+try h.runTasks(); // the fake page records the start
+const id = h.importsStarted()[0].id; // .name and .arg are there too
+try h.completeImport(id, .{ .ok = "{}" });
+```
+
+`importsCanceled()` lists the IDs that the runtime dropped. An answer for a
+canceled or finished import does nothing. With the default
+(`.threads`), `runTasks` runs `Op.run`, like any queued task.
+
+The web side, with its options for the page script, is in
+[platforms](../platforms.md#async-imports-on-the-web).
+
 ## Recognize blocked UI work
 
 In Debug builds, the watchdog times updates and each view's own work,

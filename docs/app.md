@@ -422,6 +422,7 @@ pub fn update(state: *State, msg: Msg, ctx: *app.Update(App)) !void
 | `ctx.handler(.tag)` | A `Handler` for one of this component's tags, to give to background work. |
 | `ctx.poster()` | A thread-safe `Poster`. |
 | `ctx.run(function, args, handler)`, `ctx.runKey(key, function, args, handler)`, `ctx.cancel(key)` | Start concurrent work, replace a keyed command, or cancel it. See Concurrency. |
+| `ctx.runImport(Op, arg, handler)`, `ctx.runImportKey(key, Op, arg, handler)` | Start an async import: work that the platform performs by name (a promise on the web). See Concurrency. |
 | `ctx.now()` | The time of the last frame. |
 | `ctx.element(key)` | The layout ID of this instance's element, as `ui.id(key)` gives it. |
 | `ctx.focus(key)`, `ctx.blur()` | Give keyboard focus to an element, now or once a frame shows it; take it away. |
@@ -551,6 +552,21 @@ from `Poster.post` and progress producers. An I/O backend
 without concurrency returns `error.ConcurrencyUnavailable`, never runs
 blocking work inline. An error spawning a cancellation worker is returned;
 messages remain suppressed and shutdown still joins the task.
+
+**Async imports** are the work kind that runs on every platform, the web
+included. A web page has one thread, so `run` and `Ui.task` fail there with
+`error.ConcurrencyUnavailable`. An import names an operation (a type with a
+`name` and an optional `run` function) and gives it bytes:
+
+```zig
+try ctx.runImportKey("page", Fetch, url, ctx.handler(.reply)); // reply: app.ImportReply
+```
+
+`ui.taskImport(key, .{ .restart = value }, Fetch, url, handler)` declares
+one from a view. On the web the page script performs the operation with a
+promise, and cancellation drops the answer. On other platforms `Fetch.run`
+runs on a task thread. See [platforms](platforms.md#async-imports-on-the-web)
+and the [concurrency guide](guides/concurrency.md#run-the-same-work-on-the-web-and-natively).
 
 The runtime cancels and joins all work on `deinit`. AppKit and GTK also do
 so before invoking `on_terminate`, keeping injected services alive while
