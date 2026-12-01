@@ -43,6 +43,9 @@ pub const text = @import("layout/text.zig");
 /// Rich text: one paragraph of runs in different styles.
 pub const rich_text = @import("layout/rich_text.zig");
 
+/// Grid content: a screen of cells, as a terminal draws.
+pub const grid = @import("layout/grid.zig");
+
 /// Borrowed bitmap content shared by renderers that support images.
 pub const Image = @import("layout/image.zig");
 
@@ -282,6 +285,10 @@ pub const Content = struct {
         /// Set by rich text content: its layout and queries. The render
         /// commands of such content are `rich_text` commands.
         rich_text: ?*const rich_text.VTable = null,
+
+        /// Set by grid content: its commands are one `rich_text` command
+        /// per row.
+        grid: ?*const grid.VTable = null,
 
         debug_name: []const u8 = "Content",
     };

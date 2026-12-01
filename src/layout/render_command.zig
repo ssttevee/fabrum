@@ -67,6 +67,8 @@ pub const Iterator = struct {
         clip_active: bool = false,
         between_index: usize = 0,
         emitted_border: bool = false,
+        /// The next row of grid content to emit.
+        grid_row: u32 = 0,
     };
 
     /// Frees an independently allocated stack. Do not call on iterators from
@@ -131,6 +133,27 @@ pub const Iterator = struct {
                 .content => {
                     switch (el.data) {
                         .content => |content| {
+                            if (content.vtable.grid) |grid| {
+                                // one command per row, each its own box for `Damage`
+                                const rows = grid.row_count(content);
+                                const metrics = grid.metrics(content);
+                                if (metrics) |m| {
+                                    while (frame.grid_row < rows) {
+                                        const row = frame.grid_row;
+                                        frame.grid_row += 1;
+                                        const y = el.bbox.y + @as(f32, @floatFromInt(row)) * m.height;
+                                        if (y >= el.bbox.y + el.bbox.h) break;
+                                        const laid = grid.row_laid(content, row, el.bbox.w) orelse continue;
+                                        return .{
+                                            .bbox = .init(el.bbox.x, y, el.bbox.w, m.height),
+                                            .unit_id = el.id,
+                                            .data = .{ .rich_text = laid },
+                                        };
+                                    }
+                                }
+                                frame.phase = .descend_children;
+                                continue :sw .descend_children;
+                            }
                             frame.phase = .descend_children;
                             if (content.vtable.rich_text) |rich| {
                                 if (rich.laid_out(content, el.bbox.w)) |laid| return .{

@@ -21,6 +21,8 @@ const Handler = message.Handler;
 const Messages = message.Messages;
 const input_api = @import("input.zig");
 const Pointer = input_api.Pointer;
+const KeyEvent = input_api.KeyEvent;
+const TextInput = @import("text_editor.zig").TextInput;
 const Focus = input_api.Focus;
 const Shortcut = input_api.Shortcut;
 const Cursor = input_api.Cursor;
@@ -284,6 +286,63 @@ pub const Ui = struct {
         if (options.on_link) |handler| try core.links.put(core.gpa, unit_id.id, handler);
         try core.context.appendContentId(unit_id, rich);
         if (selection_api.selectableHere(core)) try selection_api.addUnit(core, unit_id.id, rich, joined.text, copy);
+    }
+
+    /// Options for `grid`.
+    pub const GridOptions = struct {
+        /// The look: font, colors, cursor color. `focused` is set by the
+        /// runtime.
+        style: layout.grid.Options = .{},
+        /// Every key the focused grid gets, with releases: raw key mode.
+        /// Without it the grid takes focus but keeps no keys.
+        on_key: ?Handler(KeyEvent) = null,
+        /// Text from an input method (and a paste, if the host gives one).
+        on_text: ?Handler(TextInput) = null,
+        /// Told how many columns and rows fit the box, on the first frame
+        /// and whenever that changes, so the app can resize its terminal.
+        on_resize: ?Handler(layout.grid.Size) = null,
+        on_focus: ?Handler(bool) = null,
+        on_pointer: ?Handler(Pointer) = null,
+        sizing: layout.Sizing = .growXY(.{}, .{}),
+        cursor: ?Cursor = null,
+    };
+
+    /// Appends a grid of cells, as a terminal draws: `view` is the app's
+    /// own cell memory, read through its `fill_row`. The grid draws one
+    /// render command per row, so that a changed row redraws alone. A
+    /// `View.row_fingerprint` makes an unchanged row free: it is not read.
+    ///
+    /// The element has focus on a press and takes every key through
+    /// `on_key` in raw key mode (`Focus.raw`). `view` is read during the
+    /// frame, and its cells until the commands are drawn.
+    pub fn grid(self: *Ui, key: anytype, options: GridOptions, view: layout.grid.View) !void {
+        const core = self.core;
+        if (@TypeOf(key) == @TypeOf(null)) {
+            std.log.warn("ui.grid: needs a non-null key", .{});
+            return error.KeyRequired;
+        }
+        const unit_id = self.id(key);
+        const state = try core.openGrid(unit_id.id);
+        var style = options.style;
+        style.focused = self.focused(key);
+        try self.open(key, .{
+            .layout = .{ .sizing = options.sizing },
+            .background_color = style.default_bg,
+            .clip = .{ .horizontal = true, .vertical = true },
+            .focus = .{
+                .on_key = options.on_key,
+                .on_text = options.on_text,
+                .on_focus = options.on_focus,
+                .raw = true,
+            },
+            .focus_on_press = true,
+            .on_pointer = options.on_pointer,
+            .cursor = options.cursor,
+        });
+        defer self.close();
+        const grid_content = try core.make_grid(core, view, style, &state.cache);
+        try core.context.appendContent(grid_content);
+        try core.grid_frames.append(core.gpa, .{ .id = unit_id.id, .content = grid_content, .on_resize = options.on_resize });
     }
 
     /// Appends text formatted into the frame arena, as with `std.fmt`.

@@ -218,6 +218,77 @@ does not remove candidates clipped by their ancestors. If the app needs
 runtime focus, capture, bubbling and clipping behavior, use the runtime
 rather than rebuilding that behavior from raw hover candidates.
 
+## Draw a terminal screen
+
+Use `layout.grid` for a screen of cells, such as the output of a terminal
+emulator, and not one box for each cell. The app keeps its cells. It gives
+the grid a `fill_row` function and, if it can, a fingerprint for each row:
+
+```zig
+const GridScreen = struct {
+    state: *const GridTerminal.State,
+
+    pub fn fillRow(self: *const GridScreen, row: u32, out: []layout.grid.Cell) void {
+        // write the row of the app's cells into `out`, one Cell for each column
+        @memcpy(out, self.state.cells[row * GridTerminal.cols ..][0..GridTerminal.cols]);
+    }
+
+    pub fn rowFingerprint(self: *const GridScreen, row: u32) u64 {
+        // the app's own count of the changes of the row
+        return self.state.versions[row];
+    }
+};
+
+const GridTerminal = struct {
+    const cols = 80;
+    const rows = 24;
+    pub const State = struct {
+        cells: [cols * rows]layout.grid.Cell = @splat(.{}),
+        versions: [rows]u64 = @splat(0),
+        size: layout.grid.Size = .{ .cols = cols, .rows = rows },
+    };
+    pub const Msg = union(enum) { key: app.KeyEvent, text: app.TextInput, resize: layout.grid.Size };
+    pub const Props = struct {};
+
+    pub fn update(state: *State, msg: Msg, _: *app.Update(GridTerminal)) void {
+        switch (msg) {
+            .resize => |size| state.size = size, // resize the terminal here
+            .key, .text => {}, // send the key to the program
+        }
+    }
+
+    pub fn view(ui: *app.Ui, state: *const State, _: Props) !void {
+        const on = ui.messages(GridTerminal);
+        const screen = try ui.arena().create(GridScreen);
+        screen.* = .{ .state = state };
+        try ui.grid("screen", .{
+            .style = .{ .font_size = 14 },
+            .on_key = on.handler(.key), // every key, raw: Tab, Escape, Control keys, releases
+            .on_text = on.handler(.text), // text from an input method
+            .on_resize = on.handler(.resize), // the columns and rows that fit the box
+        }, .init(GridScreen, screen, rows, cols, .{ .row = 0, .col = 0 }));
+    }
+};
+```
+
+`on_resize` tells the app how many columns and rows fit the box, on the
+first frame and each time that changes. Resize the terminal from it. Do not
+change the size of the view in the same frame: use the size of the last
+report.
+
+A grid with `on_key` is in raw key mode (`app.Focus.raw`). The grid gets every
+key, even Tab, Escape and keys with Control or Command held. It gets the
+modifier keys and the key releases too. The keymap and the shortcuts do not
+see these keys, and `on_text` does not get the text of a key: the text is in
+`KeyEvent.text`, and `on_text` only gets what an input method commits. On
+AppKit and GTK the system menu and the input method can still take a key
+before the runtime sees it. See [app.md](../app.md#focus-and-keys).
+
+The commands are one for each row, so a changed row is the only thing drawn
+again. See [layout.md](../layout.md#grid) for the cell fields, the cursor and
+the rules for the fingerprint, and `examples/grid.zig` for a complete
+program.
+
 ## Make damage follow changes
 
 `fingerprint` must hash everything that changes the drawn pixels inside

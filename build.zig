@@ -442,6 +442,7 @@ fn addExamples(b: *std.Build, test_step: *std.Build.Step, mod: *std.Build.Module
         .{ .name = "windows", .source = "examples/windows.zig", .needs_window = true },
         .{ .name = "overlay", .source = "examples/overlay.zig", .needs_window = true },
         .{ .name = "long-list", .source = "examples/long_list.zig", .needs_window = true },
+        .{ .name = "grid", .source = "examples/grid.zig", .needs_window = true },
         .{ .name = "tasks", .source = "examples/tasks.zig" },
         .{ .name = "headless", .source = "examples/headless.zig" },
         .{ .name = "layout-only", .source = "examples/layout_only.zig" },
@@ -493,6 +494,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
         .{ .name = "long_list", .title = "Long list", .source = "examples/long_list_web.zig", .page = "examples/web/long_list.html" },
         .{ .name = "transcript", .title = "Transcript", .source = "examples/transcript_web.zig", .page = "examples/web/transcript.html" },
         .{ .name = "services", .title = "Services", .source = "examples/services_web.zig", .page = "examples/web/services.html" },
+        .{ .name = "grid", .title = "Grid", .source = "examples/grid_web.zig", .page = "examples/web/grid.html" },
     };
     // the PWA files are made from templates by a tool that runs on the build machine
     const pack = b.addExecutable(.{
@@ -512,6 +514,7 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     var counter_wasm: ?std.Build.LazyPath = null;
     var form_wasm: ?std.Build.LazyPath = null;
     var transcript_wasm: ?std.Build.LazyPath = null;
+    var grid_wasm: ?std.Build.LazyPath = null;
     for (examples) |example| {
         const exe = b.addExecutable(.{
             .name = example.name,
@@ -547,10 +550,11 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
         if (std.mem.eql(u8, example.name, "counter")) counter_wasm = exe.getEmittedBin();
         if (std.mem.eql(u8, example.name, "form")) form_wasm = exe.getEmittedBin();
         if (std.mem.eql(u8, example.name, "transcript")) transcript_wasm = exe.getEmittedBin();
+        if (std.mem.eql(u8, example.name, "grid")) grid_wasm = exe.getEmittedBin();
     }
     web_step.dependOn(&b.addInstallDirectory(.{ .source_dir = site.getDirectory(), .install_dir = .{ .custom = "web" }, .install_subdir = "" }).step);
 
-    const node_step = b.step("test-web-node", "Run the web modules in Node, without a browser: the counter's frame loop and command buffer, and the form's DOM controls on a fake DOM (needs node)");
+    const node_step = b.step("test-web-node", "Run the web modules in Node, without a browser: the counter's frame loop and command buffer, the form's DOM controls on a fake DOM, and the grid's rows (needs node)");
     const node = b.addSystemCommand(&.{"node"});
     node.addFileArg(b.path("test/web/node_test.mjs"));
     node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
@@ -573,6 +577,11 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     controls_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
     controls_node.addFileArg(form_wasm.?);
     node_step.dependOn(&controls_node.step);
+    const grid_node = b.addSystemCommand(&.{"node"});
+    grid_node.addFileArg(b.path("test/web/grid_test.mjs"));
+    grid_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
+    grid_node.addFileArg(grid_wasm.?);
+    node_step.dependOn(&grid_node.step);
     const text_node = b.addSystemCommand(&.{"node"});
     text_node.addFileArg(b.path("test/web/text_test.mjs"));
     text_node.addFileArg(b.path("src/app/platform/web/fabrum.js"));
@@ -866,10 +875,10 @@ fn addBench(b: *std.Build, features: Features, target: std.Build.ResolvedTarget)
     mod.addOptions("fabrum_options", features.options(b));
     features.addSources(b, mod);
     addSegmentation(b, mod, target, optimize);
-    const step = b.step("bench", "Measure the frame cost of long lists and virtual lists (ReleaseFast; add -Dphase_timings=true for phases)");
+    const step = b.step("bench", "Measure the frame cost of long lists, virtual lists and a grid (ReleaseFast; add -Dphase_timings=true for phases)");
     // one after the other, so that they do not disturb each other's times
     var previous: ?*std.Build.Step = null;
-    inline for (.{ .{ "bench-long-list", "bench/long_list.zig" }, .{ "bench-virtual-list", "bench/virtual_list.zig" } }) |bench| {
+    inline for (.{ .{ "bench-long-list", "bench/long_list.zig" }, .{ "bench-virtual-list", "bench/virtual_list.zig" }, .{ "bench-grid", "bench/grid.zig" } }) |bench| {
         const exe = b.addExecutable(.{
             .name = bench[0],
             .root_module = b.createModule(.{
