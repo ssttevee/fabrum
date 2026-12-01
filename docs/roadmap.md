@@ -35,7 +35,7 @@ These decisions are fixed for this roadmap:
 | Web platform | Missing. `native` on wasm resolves to `.web`, which is a compile error. The `none` platform builds for `wasm32-freestanding` (a 155 KB probe ran), but the default `std` log needs a `logFn` override there. | `src/app/platform.zig:112`, `:304` |
 | Rich text | Missing. A text unit has one `layout.text.Style`. There is no italic, no inline runs and no hit test for drawn text outside `TextEditor`. | `src/layout/text.zig:35` |
 | Selection of drawn text | Missing. A native `label` can be selectable inside one label only. | `docs/app.md`, "The widget set" |
-| Long lists | No virtualization. Each row is a unit. `Config.max_breadth` is 256; more children give `error.LayoutCapacity`. A headless frame with 10,000 rows takes about 38 ms. | `src/layout.zig:585` |
+| Long lists | No virtualization. Each row is a unit. Before FW-002, `Config.max_breadth` was 256. FW-002 removed the limit: the buffers grow on demand. A headless frame with 10,000 static rows takes about 8.5 ms (`docs/performance.md`). | `src/layout.zig` |
 | GTK 4 on Linux | Implemented, but it ran only on macOS with Homebrew GTK. X11, Wayland, IME, HiDPI and AT-SPI are not verified. | `docs/hybrid-design.md` §21 |
 | Win32 | "Initial implementation". Native edits do IME. Drawn fields show preedit. No real installed IME test. Cross-monitor DPI is not verified. The widget set is a subset. | `docs/platforms.md`, "Win32" |
 | Canvas or grid content | No general API. Custom content needs code in each renderer. | `docs/guides/custom-content.md` |

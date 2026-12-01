@@ -1,6 +1,6 @@
 # FW-002: Layout breadth without a hard limit, and a benchmark
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** none
 - **Branch:** `fw/002-layout-breadth-bench`
 
@@ -53,6 +53,8 @@ Remove the hard limit of 256 children for each container, and measure the frame 
 - Tests: `zig build test -Dplatform=none` and `zig build test` (native) pass.
   The tests include 10,000 children in one container and 10,000 rows of two
   texts with the default config.
+
+- 2026-12-01: Merged into `trunk`. The orchestrator added `bench` to the package paths in `build.zig.zon`.
 
 ## Follow-ups
 
