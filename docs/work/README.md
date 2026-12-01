@@ -12,9 +12,9 @@ Status values: Planned, In progress, Review, Merged, Blocked.
 | [FW-004](FW-004-rich-text-layout.md) | Rich text layout | none | Merged |
 | [FW-005](FW-005-web-dom-controls.md) | Web DOM controls | FW-003 | In progress |
 | [FW-006](FW-006-web-services-pwa.md) | Web services, PWA and browser tests | FW-003 | In progress |
-| [FW-007](FW-007-virtual-list.md) | Virtual list | FW-002 | In progress |
+| [FW-007](FW-007-virtual-list.md) | Virtual list | FW-002 | Merged |
 | [FW-008](FW-008-gtk-linux-validation.md) | GTK 4 validated on Linux | FW-001 | In progress |
-| [FW-009](FW-009-text-selection.md) | Selection and copy across text | FW-004, FW-007 | Planned |
+| [FW-009](FW-009-text-selection.md) | Selection and copy across text | FW-004, FW-007 | In progress |
 | [FW-010](FW-010-grid-content.md) | Grid content for terminals | FW-003 | Planned |
 | [FW-011](FW-011-win32-parity.md) | Win32 beyond initial | FW-001 | Merged |
 | [FW-012](FW-012-web-rich-text.md) | Rich text and selection on the web | FW-004, FW-005 | Planned |
@@ -24,3 +24,4 @@ Status values: Planned, In progress, Review, Merged, Blocked.
 | [FW-016](FW-016-a11y-gtk-win32.md) | Accessibility of drawn content: GTK and Win32 | FW-014, FW-008, FW-011 | Planned |
 | [FW-017](FW-017-release-0-1.md) | Release 0.1 | all other items | Planned |
 | [FW-018](FW-018-rich-text-cache.md) | Rich text layout cache | FW-004, FW-007 | Planned |
+| [FW-019](FW-019-host-timed-frames.md) | Timed frames on AppKit and GTK | none | Planned |
