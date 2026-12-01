@@ -370,7 +370,6 @@ const CounterRow = struct {
     }
 };
 
-
 /// A list of those.
 const Counters = struct {
     pub const State = struct {};
@@ -411,4 +410,60 @@ test "a row can be a component with its own state, kept while it is declared" {
     _ = try h.scrollAt(.init(100, 100), .init(0, -40_000));
     try h.frame();
     try h.expectText("row 2: 0");
+}
+
+/// Each row of the outer list holds a list that has more rows than the outer one.
+const Nested = struct {
+    pub const State = struct {};
+    pub const Msg = union(enum) { noop };
+    pub const Props = struct {};
+    pub fn update(_: *State, _: Msg, _: *app.Update(Nested)) void {}
+
+    fn key(_: void, index: usize) usize {
+        return index;
+    }
+
+    // keys are unique in the scope, also across lists
+    fn innerKey(outer: usize, index: usize) usize {
+        return 10_000 + outer * 100 + index;
+    }
+
+    fn inner_row(_: usize, ui: *app.Ui, _: usize) !void {
+        try ui.open(null, .{ .layout = .{ .sizing = .{ .width = .grow(.{}), .height = .fixed(10) } } });
+        ui.close();
+    }
+
+    fn row(_: void, ui: *app.Ui, index: usize) !void {
+        try widgets.list(ui, 1_000_000 + index, .{
+            .count = 50,
+            .context = index,
+            .key = innerKey,
+            .row = inner_row,
+            .estimate = 10,
+            .sizing = layout_fixed(),
+        });
+    }
+
+    fn layout_fixed() fabrum.layout.Sizing {
+        return .fixedXY(100, 80);
+    }
+
+    pub fn view(ui: *app.Ui, _: *const State, _: Props) !void {
+        try widgets.list(ui, "outer", .{ .count = 3, .context = {}, .key = key, .row = row, .estimate = 80 });
+    }
+};
+
+test "a list in the row of a list keeps its own rows and heights" {
+    var h: app.testing.Harness(.{}, Nested) = try .init(.{}, .{ .viewport = .init(200, 300), .widgets = .drawn });
+    defer h.deinit();
+    try h.frame();
+    try h.frame();
+    try h.frame();
+    const outer = h.runtime.listInfo(h.root().element("outer")).?;
+    try testing.expectEqual(@as(usize, 3), outer.count);
+    try testing.expectApproxEqAbs(@as(f32, 240), outer.total, 0.01);
+    const inner = h.runtime.listInfo(h.root().element(@as(usize, 1_000_000))).?;
+    try testing.expectEqual(@as(usize, 50), inner.count);
+    try testing.expectApproxEqAbs(@as(f32, 500), inner.total, 0.01);
+    try testing.expectEqual(@as(usize, 4), h.runtime.core.lists.count());
 }

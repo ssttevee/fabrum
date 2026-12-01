@@ -690,8 +690,8 @@ try widgets.list(ui, "transcript", .{
   or `revision` changed calls `key` once for each row (about 0.35 ms for
   10,000 rows). A change of height of a row costs one pass over the sums.
   `docs/performance.md` has the numbers.
-- Rows of the list must have unique keys. A list inside another scroll view
-  is not supported: the list is the scroll view.
+- The keys of the rows must be unique in the component scope, also across
+  lists, as all element keys are. A list can be in the row of another list.
 
 ## Text editing
 

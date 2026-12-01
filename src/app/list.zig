@@ -55,6 +55,8 @@ pub const Info = struct {
 
 /// A row declared this frame.
 pub const RowRef = struct {
+    /// The list the row is in: rows of a list in a row come between.
+    owner: u64,
     index: usize,
     /// The index of the row's layout unit.
     unit: usize,
@@ -66,7 +68,7 @@ pub const Frame = struct {
     /// The index of the scroll view's layout unit.
     unit: usize,
     native: bool,
-    /// Its rows are `Core.list_rows[rows_start..rows_end]`.
+    /// Its rows are those of `Core.list_rows[rows_start..rows_end]` that it owns.
     rows_start: usize,
     rows_end: usize,
 };
@@ -390,11 +392,13 @@ fn place(ui: *Ui, key: anytype, options: anytype, native: bool) !void {
         for (first..last) |i| {
             const row_key = options.key(context, i);
             try ui.open(row_key, .{ .layout = .{ .sizing = .{ .width = .grow(.{}), .height = .fit(.{}) }, .axis = .y } });
-            try core.list_rows.append(gpa, .{ .index = i, .unit = core.context.stack.getLast() });
+            try core.list_rows.append(gpa, .{ .owner = id, .index = i, .unit = core.context.stack.getLast() });
             try options.row(context, ui, i);
             ui.close();
         }
-        const below: f32 = @floatCast(if (n == 0) 0 else state.total() - state.tops.items[last]);
+        // a list in a row can have grown the map the state is in
+        const after = core.lists.getPtr(id).?;
+        const below: f32 = @floatCast(if (n == 0) 0 else after.total() - after.tops.items[last]);
         try gap(ui, below);
     }
     try core.list_frames.append(gpa, .{ .id = id, .unit = frame_unit, .native = native, .rows_start = rows_start, .rows_end = core.list_rows.items.len });
@@ -423,6 +427,7 @@ pub fn settle(core: *Core) Allocator.Error!bool {
         const viewport = container.bbox.h;
         state.viewport = viewport;
         for (core.list_rows.items[frame.rows_start..frame.rows_end]) |row| {
+            if (row.owner != frame.id) continue;
             try state.setHeight(core.gpa, row.index, units[row.unit].bbox.h);
         }
         if (state.count() == 0) {
