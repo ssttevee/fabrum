@@ -230,37 +230,30 @@ test "a press away from the text clears the selection" {
 const Chat = struct {
     pub const State = struct {
         count: usize = 100,
-        /// The first row ID, so that rows can be added above.
-        base: usize = 0,
+        /// The ID of the first row: rows can be added above it.
+        first: usize = 10,
     };
-    pub const Msg = union(enum) { jump: usize, add_above };
-    pub const Props = struct { native: bool = false };
+    pub const Msg = union(enum) { none };
+    pub const Props = struct {};
 
-    pub fn update(state: *State, msg: Msg, ctx: *app.Update(Chat)) void {
-        switch (msg) {
-            .jump => |index| ctx.scrollToIndex("list", index, .start),
-            .add_above => {
-                state.count += 1;
-                state.base +%= 0;
-            },
-        }
-    }
+    pub fn update(_: *State, _: Msg, _: *app.Update(Chat)) void {}
 
     fn key(state: *const State, index: usize) usize {
-        return state.base + index;
+        return state.first + index;
     }
 
     var scratch: [64]u8 = undefined;
 
     /// The text of a row, as the model has it.
-    fn rowText(_: *const State, index: usize) []const u8 {
-        return std.fmt.bufPrint(&scratch, "message {d}\ncode {d}", .{ index, index }) catch unreachable;
+    fn rowText(state: *const State, index: usize) []const u8 {
+        const id = key(state, index);
+        return std.fmt.bufPrint(&scratch, "message {d}\ncode {d}", .{ id, id }) catch unreachable;
     }
 
-    fn row(_: *const State, ui: *app.Ui, index: usize) !void {
-        var buffer: [32]u8 = undefined;
-        try ui.text(std.fmt.bufPrint(&buffer, "message {d}", .{index}) catch unreachable, small);
-        try ui.richText(null, .{ .style = small }, &.{.{ .text = std.fmt.bufPrint(buffer[16..], "code {d}", .{index}) catch unreachable }});
+    fn row(state: *const State, ui: *app.Ui, index: usize) !void {
+        const id = key(state, index);
+        try ui.text(try ui.fmt("message {d}", .{id}), small);
+        try ui.richText(null, .{ .style = small }, &.{.{ .text = try ui.fmt("code {d}", .{id}) }});
     }
 
     pub fn view(ui: *app.Ui, state: *const State, _: Props) !void {
@@ -293,24 +286,24 @@ test "a selection in list rows survives the rows scrolling out of view and back"
     try h.frame();
     try h.frame();
     // rows 0 to 4 show
-    try h.drag(try pointIn(&h.runtime, "message 1", 3), try pointIn(&h.runtime, "code 3", 4), 8);
+    try h.drag(try pointIn(&h.runtime, "message 11", 3), try pointIn(&h.runtime, "code 13", 4), 8);
     try copy(&h);
-    try expectClipboard(&h, "sage 1\ncode 1\nmessage 2\ncode 2\nmessage 3\ncode");
+    try expectClipboard(&h, "sage 11\ncode 11\nmessage 12\ncode 12\nmessage 13\ncode");
 
     // scroll so that rows 1 to 3 are not declared
     _ = try h.scrollAt(.init(150, 50), .init(0, 300));
     try h.frame();
     try testing.expect(listInfo(&h).first > 3);
-    try testing.expectError(error.NoSuchText, pointIn(&h.runtime, "message 1", 0));
+    try testing.expectError(error.NoSuchText, pointIn(&h.runtime, "message 11", 0));
     // the copy still has all the rows, the first and the last in part
     try copy(&h);
-    try expectClipboard(&h, "sage 1\ncode 1\nmessage 2\ncode 2\nmessage 3\ncode");
+    try expectClipboard(&h, "sage 11\ncode 11\nmessage 12\ncode 12\nmessage 13\ncode");
 
     // and back: the rows draw the selection again
     _ = try h.scrollAt(.init(150, 50), .init(0, -300));
     try h.frame();
     try h.frame();
-    _ = try pointIn(&h.runtime, "message 1", 0);
+    _ = try pointIn(&h.runtime, "message 11", 0);
     const color = h.runtime.core.theme.selectionColor();
     var fills: usize = 0;
     for (h.runtime.commands()) |command| switch (command.data) {
@@ -319,7 +312,7 @@ test "a selection in list rows survives the rows scrolling out of view and back"
         },
         else => {},
     };
-    // "sage 1", "code 1", "message 2", "code 2", "message 3", "code"
+    // "sage 11", "code 11", "message 12", "code 12", "message 13", "code"
     try testing.expectEqual(@as(usize, 6), fills);
 }
 
@@ -328,30 +321,47 @@ test "rows between two far apart points come from copy_text" {
     defer h.deinit();
     try h.frame();
     try h.frame();
-    try click(&h, try pointIn(&h.runtime, "message 1", 8), false);
+    try click(&h, try pointIn(&h.runtime, "message 11", 9), false);
     _ = try h.scrollAt(.init(150, 50), .init(0, 600));
     try h.frame();
     try h.frame();
     const info = listInfo(&h);
     try testing.expect(info.first > 10);
-    // the pointer is on a row far below the first one
-    const to = try pointIn(&h.runtime, "message 31", 3);
-    _ = to;
-    var seen: ?[]const u8 = null;
-    for (h.runtime.core.sel.items.items) |item| {
-        if (std.mem.startsWith(u8, item.text, "message ")) {
-            seen = item.text;
-            break;
-        }
-    }
-    const last = try pointIn(&h.runtime, seen.?, 4);
-    try click(&h, last, true);
+    // Shift and a click on the first declared row, far below the first one
+    var label_buffer: [32]u8 = undefined;
+    const label = try std.fmt.bufPrint(&label_buffer, "message {d}", .{10 + info.first});
+    try click(&h, try pointIn(&h.runtime, label, 4), true);
     const text = (try h.runtime.selectedText(testing.allocator)).?;
     defer testing.allocator.free(text);
-    // starts in row 1, which is not declared, and ends in a declared row
-    try testing.expect(std.mem.startsWith(u8, text, "1\ncode 1\nmessage 2\ncode 2\n"));
-    try testing.expect(std.mem.indexOf(u8, text, "message 10\ncode 10\n") != null);
-    try testing.expect(std.mem.endsWith(u8, text, seen.?[0..4]) or std.mem.indexOf(u8, text, "message") != null);
+    // it starts in row 11, which is not declared, and runs through rows from copy_text
+    try testing.expect(std.mem.startsWith(u8, text, "1\ncode 11\nmessage 12\ncode 12\n"));
+    try testing.expect(std.mem.indexOf(u8, text, "message 20\ncode 20\n") != null);
+    var expected_end_buffer: [48]u8 = undefined;
+    const expected_end = try std.fmt.bufPrint(&expected_end_buffer, "message {d}\ncode {d}\nmess", .{ 9 + info.first, 9 + info.first });
+    try testing.expect(std.mem.endsWith(u8, text, expected_end));
+}
+
+test "rows added above keep the selection on the same text" {
+    var h: ChatHarness = try .init(.{}, chat_options);
+    defer h.deinit();
+    try h.frame();
+    try h.frame();
+    try h.drag(try pointIn(&h.runtime, "message 11", 3), try pointIn(&h.runtime, "message 13", 4), 6);
+    try copy(&h);
+    const expected = "sage 11\ncode 11\nmessage 12\ncode 12\nmess";
+    try expectClipboard(&h, expected);
+    // two rows come in above: every row has a new index and the same ID
+    h.state().first -= 2;
+    h.state().count += 2;
+    try h.frame();
+    try h.frame();
+    try copy(&h);
+    try expectClipboard(&h, expected);
+    // a row removed from the end of the list
+    h.state().count -= 1;
+    try h.frame();
+    try copy(&h);
+    try expectClipboard(&h, expected);
 }
 
 test "select all in a list copies every row" {
@@ -363,8 +373,8 @@ test "select all in a list copies every row" {
     try h.frame();
     const text = (try h.runtime.selectedText(testing.allocator)).?;
     defer testing.allocator.free(text);
-    try testing.expect(std.mem.startsWith(u8, text, "message 0\ncode 0\nmessage 1\n"));
-    try testing.expect(std.mem.endsWith(u8, text, "message 99\ncode 99"));
+    try testing.expect(std.mem.startsWith(u8, text, "message 10\ncode 10\nmessage 11\n"));
+    try testing.expect(std.mem.endsWith(u8, text, "message 109\ncode 109"));
 }
 
 test "a drag past the bottom of the list scrolls it" {
@@ -372,7 +382,7 @@ test "a drag past the bottom of the list scrolls it" {
     defer h.deinit();
     try h.frame();
     try h.frame();
-    const from = try pointIn(&h.runtime, "message 0", 2);
+    const from = try pointIn(&h.runtime, "message 10", 2);
     var buttons: app.MouseEvent.Buttons = .empty;
     buttons.set(app.MouseEvent.primary);
     _ = try h.mouse(.{ .position = from, .pressed = buttons });
@@ -388,5 +398,33 @@ test "a drag past the bottom of the list scrolls it" {
     try h.frame();
     const text = (try h.runtime.selectedText(testing.allocator)).?;
     defer testing.allocator.free(text);
-    try testing.expect(std.mem.startsWith(u8, text, "ssage 0\ncode 0\nmessage 1"));
+    try testing.expect(std.mem.startsWith(u8, text, "ssage 10\ncode 10\nmessage 11"));
+}
+
+test "a selection works in a list with a native scroll view" {
+    var h: ChatHarness = try .init(.{}, .{ .viewport = .init(300, 100), .widgets = .native });
+    defer h.deinit();
+    try h.frame();
+    try h.frame();
+    try h.drag(try pointIn(&h.runtime, "message 11", 3), try pointIn(&h.runtime, "code 12", 4), 6);
+    try copy(&h);
+    try expectClipboard(&h, "sage 11\ncode 11\nmessage 12\ncode");
+    _ = try h.pressKey(.{ .char = 'a' }, modifier());
+    const all = (try h.runtime.selectedText(testing.allocator)).?;
+    defer testing.allocator.free(all);
+    try testing.expect(std.mem.endsWith(u8, all, "message 109\ncode 109"));
+}
+
+test "a selection whose row is gone is cleared" {
+    var h: ChatHarness = try .init(.{}, chat_options);
+    defer h.deinit();
+    try h.frame();
+    try h.frame();
+    try h.drag(try pointIn(&h.runtime, "message 11", 3), try pointIn(&h.runtime, "message 13", 4), 6);
+    // the list loses the rows from the start
+    h.state().first += 5;
+    h.state().count -= 5;
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(@as(?[]u8, null), try h.runtime.selectedText(testing.allocator));
 }
