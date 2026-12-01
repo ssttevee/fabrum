@@ -197,43 +197,43 @@ stopping callbacks before destroying a window.
 
 ## Platform parity
 
-This table shows what each platform provides. "Web" shows `FW-005` because
-the DOM controls come in that work item. Each native name is the control the
-platform creates for the common widget kind.
+This table shows what each platform provides. Each native name is the
+control the platform creates for the common widget kind. On the web, the
+native controls are DOM elements.
 
 | Widget kind | AppKit | GTK 4 | Win32 | Web |
 |---|---|---|---|---|
-| `button` | `NSButton` | `GtkButton` | `BUTTON` push button | FW-005 |
-| `checkbox` | `NSButton` checkbox | `GtkCheckButton` | `BUTTON` auto checkbox | FW-005 |
-| `switch` | `NSSwitch` | `GtkSwitch` | `BUTTON` push-like toggle, shows its title or On/Off | FW-005 |
-| `slider` | `NSSlider` | `GtkScale` | trackbar | FW-005 |
-| `text_field` | `NSTextField` | `GtkEntry` | `EDIT` | FW-005 |
-| `text_area` | `NSTextView` in a scroll view | `GtkTextView` | multiline `EDIT` with a scroll bar | FW-005 |
-| `search_field` | `NSSearchField` | `GtkSearchEntry` | `EDIT` with a cue banner and a clear button | FW-005 |
-| `secure_field` | `NSSecureTextField` | `GtkPasswordEntry` | `EDIT` with `ES_PASSWORD` | FW-005 |
-| `progress` | `NSProgressIndicator` bar | `GtkProgressBar` | progress bar (marquee when unknown) | FW-005 |
-| `spinner` | `NSProgressIndicator` spinning | `GtkSpinner` | ring of twelve dots, drawn by a timer | FW-005 |
-| `dropdown` | `NSPopUpButton` | `GtkDropDown` | `COMBOBOX` drop-down list | FW-005 |
-| `radio_group` | radio `NSButton`s | `GtkCheckButton` group | radio `BUTTON`s in one compound control | FW-005 |
-| `stepper` | `NSStepper` and field | `GtkSpinButton` | `EDIT` and up-down control | FW-005 |
-| `label` | `NSTextField` label | `GtkLabel` | read-only `EDIT` | FW-005 |
-| `scroll_view` | `NSScrollView` | `GtkScrolledWindow` | `FabrumScroll` window with scroll bars | FW-005 |
-| `menu_item` | `NSMenu` | menu bar | `HMENU` | FW-005 |
-| `alert` | `NSAlert` sheet | `GtkAlertDialog` | modal dialog | FW-005 |
+| `button` | `NSButton` | `GtkButton` | `BUTTON` push button | `<button>` |
+| `checkbox` | `NSButton` checkbox | `GtkCheckButton` | `BUTTON` auto checkbox | `<input type=checkbox>` |
+| `switch` | `NSSwitch` | `GtkSwitch` | `BUTTON` push-like toggle, shows its title or On/Off | `<input type=checkbox role=switch>` |
+| `slider` | `NSSlider` | `GtkScale` | trackbar | `<input type=range>` |
+| `text_field` | `NSTextField` | `GtkEntry` | `EDIT` | `<input type=text>` |
+| `text_area` | `NSTextView` in a scroll view | `GtkTextView` | multiline `EDIT` with a scroll bar | `<textarea>` |
+| `search_field` | `NSSearchField` | `GtkSearchEntry` | `EDIT` with a cue banner and a clear button | `<input type=search>` |
+| `secure_field` | `NSSecureTextField` | `GtkPasswordEntry` | `EDIT` with `ES_PASSWORD` | `<input type=password>` |
+| `progress` | `NSProgressIndicator` bar | `GtkProgressBar` | progress bar (marquee when unknown) | `<progress>` |
+| `spinner` | `NSProgressIndicator` spinning | `GtkSpinner` | ring of twelve dots, drawn by a timer | `<div role=progressbar aria-busy=true>` |
+| `dropdown` | `NSPopUpButton` | `GtkDropDown` | `COMBOBOX` drop-down list | `<select>` |
+| `radio_group` | radio `NSButton`s | `GtkCheckButton` group | radio `BUTTON`s in one compound control | radio `<input>`s in a `<fieldset>` |
+| `stepper` | `NSStepper` and field | `GtkSpinButton` | `EDIT` and up-down control | `<input type=number>` |
+| `label` | `NSTextField` label | `GtkLabel` | read-only `EDIT` | `<div>` (selectable when the spec says so) |
+| `scroll_view` | `NSScrollView` | `GtkScrolledWindow` | `FabrumScroll` window with scroll bars | scrolling `<div>` |
+| `menu_item` | `NSMenu` | menu bar | `HMENU` | none (a page has no menu bar) |
+| `alert` | `NSAlert` sheet | `GtkAlertDialog` | modal dialog | `<dialog>` |
 
 | Service or feature | AppKit | GTK 4 | Win32 | Web |
 |---|---|---|---|---|
-| `message`, `confirm` | yes | yes | yes | FW-005 |
-| popup `menu` | yes | yes | yes | FW-005 |
-| `openFile`, `openDirectory` | yes | yes | yes | FW-005 |
-| clipboard | yes | yes | yes | FW-005 |
-| `editText` | no | no | yes | FW-005 |
-| IME in a drawn editor | `NSTextInputClient` marked text | preedit | IMM `WM_IME_*` | FW-005, FW-021 |
-| Candidate window at the caret | `firstRectForCharacterRange:` | system | IMM and `IMR_QUERYCHARPOSITION` | FW-005, FW-021 |
-| Per-monitor scale change | system | system | `WM_DPICHANGED` | FW-005 |
-| High contrast | system | system | system colors | FW-005 |
-| `Options.dark` | per window | process wide | per window | FW-005 |
-| `automation().snapshot` | yes | yes | yes | FW-005 |
+| `message`, `confirm` | yes | yes | yes | yes, `<dialog>` |
+| popup `menu` | yes | yes | yes | yes, a DOM popover |
+| `openFile`, `openDirectory` | yes | yes | yes | `openFile` gives names and bytes; no `openDirectory` |
+| clipboard | yes | yes | yes | yes, `navigator.clipboard` |
+| `editText` | no | no | yes | yes, a `<dialog>` with a field |
+| IME in a drawn editor | `NSTextInputClient` marked text | preedit | IMM `WM_IME_*` | a hidden `<textarea>` at the caret |
+| Candidate window at the caret | `firstRectForCharacterRange:` | system | IMM and `IMR_QUERYCHARPOSITION` | the browser, at the hidden `<textarea>` |
+| Per-monitor scale change | system | system | `WM_DPICHANGED` | `devicePixelRatio` |
+| High contrast | system | system | system colors | CSS system colors |
+| `Options.dark` | per window | process wide | per window | `prefers-color-scheme` |
+| `automation().snapshot` | yes | yes | yes | no (Playwright screenshots) |
 
 Win32 has no gap in the common widget set. Two native looks differ from the
 other platforms. A Win32 switch looks like a toggle button, not a sliding
