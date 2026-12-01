@@ -310,6 +310,63 @@ test "it draws into an image surface, with no window and no GTK" {
     try std.testing.expect(size.y > 10 and size.y < 24);
 }
 
+test "rich text draws runs, backgrounds and decorations" {
+    const gpa = std.testing.allocator;
+    var renderer: Renderer = try .init(gpa);
+    defer renderer.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+
+    const gray: fabrum.Color = .rgb(225, 225, 230);
+    const link_color = fabrum.layout.rich_text.default_link_style.color.?;
+    const joined = try fabrum.layout.rich_text.join(arena.allocator(), &.{
+        .{ .text = "Plain, " },
+        .{ .text = "bold", .style = .{ .font_weight = .bold } },
+        .{ .text = ", " },
+        .{ .text = "italic", .style = .{ .italic = true } },
+        .{ .text = ", " },
+        .{ .text = "zig build", .style = .{ .monospace = true, .background = gray } },
+        .{ .text = " and " },
+        .{ .text = "a link", .link = 1 },
+        .{ .text = "." },
+    });
+    const RichText = fabrum.layout.rich_text.Content(Text.Context);
+    var rich: RichText = .initContext(arena.allocator(), joined.text, joined.runs, .{ .font_size = 15 }, renderer.text_context);
+    const size = try rich.content.measure(.init(160, null));
+    const laid = try rich.layoutAt(160);
+    try std.testing.expect(laid.lines.len >= 2);
+    try std.testing.expect(laid.backgrounds.len >= 1);
+    // the link's underline, in two parts if the link wraps
+    try std.testing.expect(laid.decorations.len >= 1);
+
+    var image: Image = try .init(200, @intFromFloat(@ceil(size.y) + 20));
+    defer image.deinit();
+    const commands = [_]RenderCommand{
+        .{ .bbox = .init(0, 0, 200, size.y + 20), .data = .{ .rectangle = .{ .color = .white, .corner_radius = .{} } } },
+        .{ .bbox = .init(10, 10, 160, size.y), .data = .{ .rich_text = laid } },
+    };
+    try fabrum.layout.draw(&renderer, &commands, .cairo, image.context, null);
+    var gray_pixels: usize = 0;
+    var link_pixels: usize = 0;
+    var dark_pixels: usize = 0;
+    for (0..image.height) |y| for (0..image.width) |x| {
+        const p = image.pixel(@intCast(x), @intCast(y));
+        if (p[3] != 255) continue;
+        if (p[0] == gray.r and p[1] == gray.g and p[2] == gray.b) gray_pixels += 1;
+        if (p[0] == link_color.r and p[1] == link_color.g and p[2] == link_color.b) link_pixels += 1;
+        if (p[0] < 60 and p[1] < 60 and p[2] < 60) dark_pixels += 1;
+    };
+    try std.testing.expect(gray_pixels > 100);
+    try std.testing.expect(link_pixels > 20);
+    try std.testing.expect(dark_pixels > 100);
+
+    // an italic face is its own measurement and ascent is positive
+    const upright = try renderer.text_context.measureText("Hlf", .{ .font_size = 18 });
+    const slanted = try renderer.text_context.measureText("Hlf", .{ .font_size = 18, .italic = true });
+    try std.testing.expect(upright.x > 0 and slanted.x > 0);
+    try std.testing.expect(try renderer.text_context.fontAscent(.{ .font_size = 18 }) > 5);
+}
+
 test "scissors preserve the unrestricted axis and restore nested clips" {
     var renderer: Renderer = try .init(std.testing.allocator);
     defer renderer.deinit();
