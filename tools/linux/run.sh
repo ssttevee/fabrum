@@ -40,7 +40,10 @@ if [ "$build" = 1 ] || ! docker image inspect "$image" >/dev/null 2>&1; then
     docker build -t "$image" "$here"
 fi
 
-mkdir -p "$cache/global" "$cache/local" "$cache/out"
+# The Playwright install of the container (Linux browsers) stays apart from
+# the one of the host: it is mounted over .tools/web-test in the container.
+web=$root/.tools/web-test-linux
+mkdir -p "$cache/global" "$cache/local" "$cache/out" "$web" "$root/.tools/web-test"
 
 # The container runs as the host user, so files in the mount keep the host
 # owner. The session bus needs a passwd entry for that user.
@@ -64,10 +67,13 @@ fi
 tty=()
 if [ -t 0 ] && [ -t 1 ]; then tty=(-t); fi
 
+# a large /dev/shm: the browsers of the web tests crash with the default 64 MB
 docker run --rm -i "${tty[@]}" \
+    --shm-size=1g \
     --user "$uid:$gid" \
     -v "$passwd":/etc/passwd:ro \
     -v "$root":/work \
+    -v "$web":/work/.tools/web-test \
     -e ZIG_GLOBAL_CACHE_DIR=/work/.tools/linux-cache/global \
     -e ZIG_LOCAL_CACHE_DIR=/work/.tools/linux-cache/local \
     -e FABRUM_DISPLAY="$display" \

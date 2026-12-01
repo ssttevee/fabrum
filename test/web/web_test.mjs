@@ -484,8 +484,8 @@ for (const engine of engines) {
       const field = await control(page, "draft");
       await page.mouse.click(field.x, field.y);
       await page.keyboard.type("x");
-      await page.waitForTimeout(100);
-      assert.equal(await unload(), false, "the guard stops the unload");
+      // the frame that follows the typing tells the guard: slow engines need more than a moment
+      await until(async () => (await unload()) === false);
       await logged(logs, /^closing$/);
       await context.close();
     });
@@ -526,13 +526,18 @@ for (const engine of engines) {
         return el ? { top: el.scrollTop, height: el.scrollHeight, view: el.clientHeight } : null;
       });
       await page.waitForFunction(() => [...document.querySelectorAll("#app *")].some((e) => e.scrollHeight > e.clientHeight + 50 && getComputedStyle(e).overflowY !== "visible"));
+      // the list sticks to the bottom (`stick_to_bottom`): wait for the end, then scroll up from it
+      await page.waitForFunction(() => {
+        const el = [...document.querySelectorAll("#app *")].find((e) => e.scrollHeight > e.clientHeight + 50 && getComputedStyle(e).overflowY !== "visible");
+        return !!el && el.scrollTop + el.clientHeight >= el.scrollHeight - 5;
+      });
       const first = await scroller();
       assert.ok(first, "a scroll view with more content than it shows");
       await page.mouse.move(400, 300);
-      await page.mouse.wheel(0, 300);
+      await page.mouse.wheel(0, -300);
       await page.waitForTimeout(300);
       const second = await scroller();
-      assert.ok(second.top > first.top, `scrolled: ${first.top} then ${second.top}`);
+      assert.ok(second.top < first.top - 100, `scrolled up: ${first.top} then ${second.top}`);
       assert.deepEqual(errors, []);
       await context.close();
     });

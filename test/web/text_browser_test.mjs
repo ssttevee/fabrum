@@ -278,11 +278,21 @@ for (const name of engines) {
       const mounted = await page.$$eval(PARAGRAPH, (els) => els.length);
       assert.ok(mounted < 80, `a few rows are mounted: ${mounted}`);
       // scrolled far away, the rows of the selection leave the DOM: the browser keeps no middle
-      await page.$$eval(PARAGRAPH, (els) => els.forEach((el) => (el.__old = true)));
+      const before = await page.evaluate(() => getSelection().toString());
+      await page.$$eval(PARAGRAPH, (els) => {
+        window.__left = els;
+        els.forEach((el) => (el.__old = true));
+      });
       await page.$eval("#app .fabrum-scroll", (s) => (s.scrollTop -= 100000));
       await until(() => page.$$eval(PARAGRAPH, (els) => els.length > 0 && els.every((el) => !el.__old)));
       const after = await page.evaluate(() => getSelection().toString());
-      assert.ok(after.length < text.length, `less text is selected: ${after.length} of ${text.length}`);
+      // What stays selected is up to the engine: Chromium, Firefox and WebKit on macOS keep less text,
+      // and WebKit on Linux moves the ends of the range to rows that are still there, and selects more.
+      // All of them lose the rows that left: no removed paragraph is in the selection any more.
+      // (The copied text is not the base of this check: it has the source text of whole rows.)
+      const left = await page.evaluate(() => window.__left.filter((el) => !el.isConnected && getSelection().containsNode(el, true)).length);
+      assert.equal(left, 0, `the rows that left are not selected: ${before.length} before, ${after.length} after`);
+      assert.ok(before.length > 0 && after !== before);
       await page.close();
     });
 
