@@ -1,0 +1,726 @@
+// fabrum.js: the page side of fabrum's web platform.
+//
+// An ES module without dependencies. It loads an app's wasm module, runs
+// frames on requestAnimationFrame only when one is due, draws the command
+// buffers of the canvas layers, measures text with the browser and forwards
+// input. The app page calls `start`:
+//
+//   import { start } from "./fabrum.js";
+//   start("./app.wasm", { element: document.getElementById("app") });
+//
+// The module has two parts. `Fabrum` knows nothing of the DOM: it takes an
+// `env` object for the clock, the canvases and the timers, so a test can run
+// the wasm module in Node with a fake page. `start` is the DOM binding.
+//
+// The boundary with the wasm module (see src/app/platform/web.zig):
+//   - imports, namespace "fabrum": now, random, log, request_frame,
+//     set_cursor, set_background, measure_text, draw
+//   - exports "fabrum_*": start, resize, invalidate, frame, next_frame,
+//     frame_count, pointer, pointer_cancel, wheel, key, text, focus_move,
+//     scratch, alloc, free
+// Memory can grow in any call, so no view of it is kept across calls.
+
+const MAGIC = 0x32524246;
+const VERSION = 1;
+
+const OP_RECT = 1;
+const OP_BORDER = 2;
+const OP_TEXT = 3;
+const OP_CLIP_START = 4;
+const OP_CLIP_END = 5;
+
+/** Flags of `fabrum_start`: what the device is. */
+export const FLAGS = { coarsePointer: 1, reducedMotion: 2, dark: 4, apple: 8 };
+
+/** Bits of the modifier argument of input calls. */
+export const MODIFIERS = { shift: 1, control: 2, alt: 4, super: 8, capsLock: 16 };
+
+const CURSORS = ["default", "pointer", "text"];
+const LOG_METHODS = ["error", "warn", "info", "debug"];
+
+/**
+ * A fabrum app in a wasm module, driven by a page.
+ *
+ * `env`:
+ *   now()                      milliseconds, monotonic; the time base of requestAnimationFrame
+ *   random(bytes)              fills a Uint8Array with random values
+ *   log(level, text)           level 0 error, 1 warn, 2 info, 3 debug
+ *   createMeasureContext()     a 2D context (`font`, `measureText`) for text measure
+ *   createLayer(index)         { ctx, resize(width, height, dpr) } for a canvas layer
+ *   requestAnimationFrame(cb), cancelAnimationFrame(id), setTimeout(cb, ms), clearTimeout(id)
+ *   setCursor(name)            optional
+ *   setBackground(css)         optional: the color behind the layers
+ */
+export class Fabrum {
+  constructor(env) {
+    this.env = env;
+    this.exports = null;
+    this.memory = null;
+    this.layers = [];
+    this.width = 0;
+    this.height = 0;
+    this.dpr = 1;
+    this.rafId = null;
+    this.timerId = null;
+    this.depth = 0;
+    this.decoder = new TextDecoder();
+    this.encoder = new TextEncoder();
+    this.metrics = new Map();
+    this.colors = new Map();
+    this.measureContext = null;
+    this.measureFont = null;
+    /** Frames that the page ran: a page without work runs none. */
+    this.framesRun = 0;
+  }
+
+  /** Instantiates the module from a URL, a Response, or bytes. */
+  async load(source) {
+    const imports = { fabrum: this.imports() };
+    let result;
+    if (typeof source === "string" || source instanceof URL) source = fetch(source);
+    source = await source;
+    if (typeof Response !== "undefined" && source instanceof Response) {
+      if (typeof WebAssembly.instantiateStreaming === "function" && source.headers.get("content-type") === "application/wasm") {
+        result = await WebAssembly.instantiateStreaming(source, imports);
+      } else {
+        // a server without the wasm media type, or a browser without streaming
+        result = await WebAssembly.instantiate(await source.arrayBuffer(), imports);
+      }
+    } else {
+      result = await WebAssembly.instantiate(source, imports);
+    }
+    const instance = result.instance ?? result;
+    this.exports = instance.exports;
+    this.memory = this.exports.memory;
+    return this;
+  }
+
+  imports() {
+    const env = this.env;
+    return {
+      now: () => env.now(),
+      random: (ptr, len) => env.random(new Uint8Array(this.memory.buffer, ptr, len)),
+      log: (level, ptr, len) => env.log(level, this.string(ptr, len)),
+      request_frame: () => {
+        // the call that asked is still running: `enter` schedules after it
+        this.wake = true;
+      },
+      set_cursor: (kind) => env.setCursor?.(CURSORS[kind] ?? "default"),
+      set_background: (rgba) => env.setBackground?.(this.color(rgba)),
+      measure_text: (textPtr, textLen, fontPtr, fontLen, letterSpacing, out) => {
+        const [width, height] = this.measure(this.string(textPtr, textLen), this.string(fontPtr, fontLen), letterSpacing);
+        const view = new DataView(this.memory.buffer);
+        view.setFloat32(out, width, true);
+        view.setFloat32(out + 4, height, true);
+      },
+      draw: (layer, ptr, len) => this.draw(layer, new DataView(this.memory.buffer, ptr, len)),
+    };
+  }
+
+  string(ptr, len) {
+    return this.decoder.decode(new Uint8Array(this.memory.buffer, ptr, len));
+  }
+
+  // ---- text measure ----
+
+  /** Ascent and descent of a CSS font, from the browser. Cached by font. */
+  fontMetrics(font) {
+    let m = this.metrics.get(font);
+    if (m) return m;
+    const probe = this.measureContext.measureText("Hg");
+    let { fontBoundingBoxAscent: ascent, fontBoundingBoxDescent: descent } = probe;
+    if (!(ascent >= 0) || !(descent >= 0)) {
+      // a browser without font bounding boxes: guess from the size
+      const size = Number(/(\d+(?:\.\d+)?)px/.exec(font)?.[1] ?? 16);
+      ascent = size * 0.95;
+      descent = size * 0.25;
+    }
+    m = { ascent, descent };
+    if (this.metrics.size > 256) this.metrics.clear();
+    this.metrics.set(font, m);
+    return m;
+  }
+
+  useMeasureFont(font) {
+    if (!this.measureContext) this.measureContext = this.env.createMeasureContext();
+    if (this.measureFont !== font) {
+      this.measureContext.font = font;
+      this.measureFont = font;
+    }
+  }
+
+  /** The width and height of `text`, in CSS pixels, in `font`. */
+  measure(text, font, letterSpacing) {
+    this.useMeasureFont(font);
+    const { ascent, descent } = this.fontMetrics(font);
+    let width = 0;
+    let lines = 0;
+    for (const line of text.split("\n")) {
+      lines += 1;
+      let w = this.measureContext.measureText(line).width;
+      if (letterSpacing) w += letterSpacing * [...line].length;
+      if (w > width) width = w;
+    }
+    return [width, lines * (ascent + descent)];
+  }
+
+  // ---- drawing ----
+
+  color(rgba) {
+    let css = this.colors.get(rgba);
+    if (css === undefined) {
+      const a = (rgba >>> 24) / 255;
+      css = `rgba(${rgba & 255},${(rgba >>> 8) & 255},${(rgba >>> 16) & 255},${a})`;
+      if (this.colors.size > 512) this.colors.clear();
+      this.colors.set(rgba, css);
+    }
+    return css;
+  }
+
+  layer(index) {
+    let layer = this.layers[index];
+    if (!layer) {
+      layer = this.env.createLayer(index);
+      layer.resize(this.width, this.height, this.dpr);
+      this.layers[index] = layer;
+    }
+    return layer;
+  }
+
+  /** Draws one command buffer (see src/render/canvas2d/encode.zig) into a layer. */
+  draw(index, view) {
+    if (view.byteLength < 20 || view.getUint32(0, true) !== MAGIC || view.getUint32(4, true) !== VERSION) {
+      this.env.log(0, "fabrum: a command buffer has a wrong header");
+      return;
+    }
+    const ctx = this.layer(index).ctx;
+    const dpr = this.dpr;
+    let at = 8;
+    const u32 = () => {
+      const v = view.getUint32(at, true);
+      at += 4;
+      return v;
+    };
+    const f32 = () => {
+      const v = view.getFloat32(at, true);
+      at += 4;
+      return v;
+    };
+    const str = () => {
+      const len = u32();
+      const s = this.decoder.decode(new Uint8Array(view.buffer, view.byteOffset + at, len));
+      at += (len + 3) & ~3;
+      return s;
+    };
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const damageCount = u32();
+    if (damageCount > 0) {
+      // regions are whole points; widen them to whole device pixels, so that no
+      // edge of a clip falls inside a pixel and leaves a seam
+      ctx.beginPath();
+      const regions = [];
+      for (let i = 0; i < damageCount; i++) {
+        const x = f32(), y = f32(), w = f32(), h = f32();
+        const x0 = Math.floor(x * dpr) / dpr, y0 = Math.floor(y * dpr) / dpr;
+        const x1 = Math.ceil((x + w) * dpr) / dpr, y1 = Math.ceil((y + h) * dpr) / dpr;
+        ctx.rect(x0, y0, x1 - x0, y1 - y0);
+        regions.push([x0, y0, x1 - x0, y1 - y0]);
+      }
+      ctx.clip();
+      for (const r of regions) ctx.clearRect(...r);
+    } else {
+      ctx.clearRect(0, 0, this.width, this.height);
+    }
+
+    const count = u32();
+    let clips = 0;
+    for (let i = 0; i < count; i++) {
+      const op = u32();
+      switch (op) {
+        case OP_RECT: {
+          const x = f32(), y = f32(), w = f32(), h = f32();
+          const color = u32();
+          const tl = f32(), tr = f32(), br = f32(), bl = f32();
+          ctx.fillStyle = this.color(color);
+          if (tl || tr || br || bl) {
+            roundedRect(ctx, x, y, w, h, tl, tr, br, bl);
+            ctx.fill();
+          } else {
+            ctx.fillRect(x, y, w, h);
+          }
+          break;
+        }
+        case OP_BORDER: {
+          const x = f32(), y = f32(), w = f32(), h = f32();
+          const color = u32();
+          const left = f32(), top = f32(), right = f32(), bottom = f32();
+          const tl = f32(), tr = f32(), br = f32(), bl = f32();
+          this.drawBorder(ctx, x, y, w, h, this.color(color), left, top, right, bottom, tl, tr, br, bl);
+          break;
+        }
+        case OP_TEXT: {
+          const x = f32(), y = f32();
+          const color = u32();
+          const letterSpacing = f32();
+          const font = str();
+          const text = str();
+          this.drawText(ctx, x, y, this.color(color), letterSpacing, font, text);
+          break;
+        }
+        case OP_CLIP_START: {
+          const x = f32(), y = f32(), w = f32(), h = f32();
+          const flags = u32();
+          ctx.save();
+          clips += 1;
+          const big = 1e7;
+          const cx = flags & 1 ? x : -big;
+          const cy = flags & 2 ? y : -big;
+          ctx.beginPath();
+          ctx.rect(cx, cy, flags & 1 ? w : 2 * big, flags & 2 ? h : 2 * big);
+          ctx.clip();
+          break;
+        }
+        case OP_CLIP_END:
+          if (clips > 0) {
+            ctx.restore();
+            clips -= 1;
+          }
+          break;
+        default:
+          this.env.log(0, `fabrum: unknown command ${op} in a command buffer`);
+          i = count;
+      }
+    }
+    while (clips-- > 0) ctx.restore();
+    ctx.restore();
+  }
+
+  drawBorder(ctx, x, y, w, h, color, left, top, right, bottom, tl, tr, br, bl) {
+    if (!(left || top || right || bottom)) return;
+    if (left === right && left === top && left === bottom) {
+      // one width: a stroke inside the box, with the radii taken in by half of it
+      const half = left / 2;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = left;
+      const r = (v) => Math.max(0, v - half);
+      if (tl || tr || br || bl) {
+        roundedRect(ctx, x + half, y + half, w - left, h - left, r(tl), r(tr), r(br), r(bl));
+        ctx.stroke();
+      } else {
+        ctx.strokeRect(x + half, y + half, w - left, h - left);
+      }
+    } else {
+      // four rectangles that do not overlap, so a translucent color is drawn once
+      ctx.fillStyle = color;
+      const middle = Math.max(0, h - top - bottom);
+      if (top > 0) ctx.fillRect(x, y, w, top);
+      if (bottom > 0) ctx.fillRect(x, y + h - bottom, w, bottom);
+      if (left > 0) ctx.fillRect(x, y + top, left, middle);
+      if (right > 0) ctx.fillRect(x + w - right, y + top, right, middle);
+    }
+  }
+
+  drawText(ctx, x, y, color, letterSpacing, font, text) {
+    // the measure and the drawing share the font, so the metrics are the browser's
+    this.useMeasureFont(font);
+    const { ascent } = this.fontMetrics(font);
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.textBaseline = "alphabetic";
+    ctx.textAlign = "left";
+    const hasSpacing = "letterSpacing" in ctx;
+    if (hasSpacing) ctx.letterSpacing = `${letterSpacing}px`;
+    if (letterSpacing && !hasSpacing) {
+      // no letterSpacing property: place each character
+      let cx = x;
+      for (const ch of text) {
+        ctx.fillText(ch, cx, y + ascent);
+        cx += ctx.measureText(ch).width + letterSpacing;
+      }
+    } else {
+      ctx.fillText(text, x, y + ascent);
+    }
+  }
+
+  // ---- calls into the module ----
+
+  /** Runs a call into the module, and schedules the next frame after the outermost call. */
+  enter(call) {
+    this.depth += 1;
+    try {
+      return call(this.exports);
+    } finally {
+      this.depth -= 1;
+      if (this.depth === 0) this.schedule();
+    }
+  }
+
+  /** Starts the app. Sizes are CSS pixels. Returns false if the module failed to start. */
+  start(width, height, dpr, flags) {
+    this.width = width;
+    this.height = height;
+    this.dpr = dpr;
+    for (const layer of this.layers) layer?.resize(width, height, dpr);
+    return this.enter((x) => x.fabrum_start(width, height, flags)) === 0;
+  }
+
+  /** The viewport has a new size, or the device a new pixel ratio. */
+  resize(width, height, dpr) {
+    const changed = width !== this.width || height !== this.height || dpr !== this.dpr;
+    if (!changed) return;
+    this.width = width;
+    this.height = height;
+    this.dpr = dpr;
+    // setting a canvas size clears it, so the whole layer is drawn again
+    for (const layer of this.layers) layer?.resize(width, height, dpr);
+    this.enter((x) => {
+      x.fabrum_resize(width, height);
+      x.fabrum_invalidate();
+    });
+  }
+
+  pointer(x, y, buttons, modifiers, longPress = false) {
+    return this.enter((e) => e.fabrum_pointer(x, y, buttons, modifiers, longPress ? 1 : 0)) !== 0;
+  }
+
+  pointerCancel() {
+    this.enter((e) => e.fabrum_pointer_cancel());
+  }
+
+  /** A scroll by (dx, dy) CSS pixels; positive is right and down. */
+  wheel(x, y, dx, dy, buttons, modifiers) {
+    return this.enter((e) => e.fabrum_wheel(x, y, dx, dy, buttons, modifiers)) !== 0;
+  }
+
+  /** A key event. `phase` is 0 press, 1 repeat, 2 release. Returns whether the app took it. */
+  key(phase, modifiers, key, code) {
+    const scratch = this.exports.fabrum_scratch();
+    const keyBytes = this.encoder.encode(key);
+    const codeBytes = this.encoder.encode(code);
+    if (keyBytes.length + codeBytes.length > 256) return false;
+    const bytes = new Uint8Array(this.memory.buffer, scratch, 256);
+    bytes.set(keyBytes, 0);
+    bytes.set(codeBytes, keyBytes.length);
+    return this.enter((e) => e.fabrum_key(phase, modifiers, keyBytes.length, codeBytes.length)) !== 0;
+  }
+
+  /** Text committed without keys, such as the result of an input method. */
+  text(string) {
+    const bytes = this.encoder.encode(string);
+    const ptr = this.exports.fabrum_alloc(bytes.length);
+    if (!ptr) return false;
+    new Uint8Array(this.memory.buffer, ptr, bytes.length).set(bytes);
+    try {
+      return this.enter((e) => e.fabrum_text(ptr, bytes.length)) !== 0;
+    } finally {
+      this.exports.fabrum_free(ptr, bytes.length);
+    }
+  }
+
+  focusMove(forward) {
+    this.enter((e) => e.fabrum_focus_move(forward ? 1 : 0));
+  }
+
+  /** Frames that the module ran. */
+  get frameCount() {
+    return this.exports.fabrum_frame_count();
+  }
+
+  // ---- the frame loop ----
+
+  /**
+   * Makes sure that a frame runs when one is due, and that nothing is
+   * scheduled when none is: a requestAnimationFrame when a frame is due now,
+   * a timer for a frame in the future, and nothing when the app is idle.
+   */
+  schedule() {
+    if (!this.exports) return;
+    this.wake = false;
+    const due = this.exports.fabrum_next_frame();
+    if (due < 0) {
+      this.cancelTimer();
+      return;
+    }
+    const now = this.env.now();
+    if (due <= now) {
+      this.cancelTimer();
+      if (this.rafId === null) this.rafId = this.env.requestAnimationFrame(() => this.tick());
+    } else {
+      // the frame is in the future: wait for it with a timer, not frames
+      this.cancelTimer();
+      this.timerId = this.env.setTimeout(() => {
+        this.timerId = null;
+        this.schedule();
+      }, due - now);
+    }
+  }
+
+  cancelTimer() {
+    if (this.timerId !== null) {
+      this.env.clearTimeout(this.timerId);
+      this.timerId = null;
+    }
+  }
+
+  /** A requestAnimationFrame callback. It checks again that a frame is due. */
+  tick() {
+    this.rafId = null;
+    const due = this.exports.fabrum_next_frame();
+    if (due >= 0 && due <= this.env.now()) {
+      this.framesRun += 1;
+      this.enter((e) => e.fabrum_frame(this.env.now()));
+    } else {
+      this.schedule();
+    }
+  }
+
+  /** Cancels what is scheduled. */
+  stop() {
+    this.cancelTimer();
+    if (this.rafId !== null) {
+      this.env.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+}
+
+function roundedRect(ctx, x, y, w, h, tl, tr, br, bl) {
+  ctx.beginPath();
+  ctx.moveTo(x + tl, y);
+  ctx.lineTo(x + w - tr, y);
+  if (tr) ctx.arcTo(x + w, y, x + w, y + tr, tr);
+  ctx.lineTo(x + w, y + h - br);
+  if (br) ctx.arcTo(x + w, y + h, x + w - br, y + h, br);
+  ctx.lineTo(x + bl, y + h);
+  if (bl) ctx.arcTo(x, y + h, x, y + h - bl, bl);
+  ctx.lineTo(x, y + tl);
+  if (tl) ctx.arcTo(x, y, x + tl, y, tl);
+  ctx.closePath();
+}
+
+// ---- the DOM binding ----
+
+function modifiersOf(event) {
+  return (
+    (event.shiftKey ? MODIFIERS.shift : 0) |
+    (event.ctrlKey ? MODIFIERS.control : 0) |
+    (event.altKey ? MODIFIERS.alt : 0) |
+    (event.metaKey ? MODIFIERS.super : 0) |
+    (event.getModifierState?.("CapsLock") ? MODIFIERS.capsLock : 0)
+  );
+}
+
+function deviceFlags() {
+  const query = (q) => window.matchMedia?.(q).matches ?? false;
+  const platform = navigator.userAgentData?.platform ?? navigator.platform ?? "";
+  return (
+    (query("(pointer: coarse)") ? FLAGS.coarsePointer : 0) |
+    (query("(prefers-reduced-motion: reduce)") ? FLAGS.reducedMotion : 0) |
+    (query("(prefers-color-scheme: dark)") ? FLAGS.dark : 0) |
+    (/Mac|iPhone|iPad|iPod/.test(platform) ? FLAGS.apple : 0)
+  );
+}
+
+/**
+ * Starts an app in a page.
+ *
+ * `source` is the URL of the wasm module (relative to the page), a
+ * Response, or bytes. `options.element` is the host element: the canvas
+ * layers are its children, and it takes input. It gets `position: relative`
+ * unless it is positioned. Without one, a full-window element is made.
+ * Returns the `Fabrum` host.
+ */
+export async function start(source, options = {}) {
+  const host = options.element ?? makeHostElement();
+  const doc = host.ownerDocument;
+  if (getComputedStyle(host).position === "static") host.style.position = "relative";
+  host.style.overflow = "hidden";
+  // fabrum takes pointer gestures: the browser does not pan or zoom the host
+  host.style.touchAction = "none";
+  host.style.userSelect = "none";
+  host.style.webkitUserSelect = "none";
+  host.style.webkitTouchCallout = "none";
+  host.style.outline = "none";
+  if (!host.hasAttribute("tabindex")) host.tabIndex = 0;
+
+  const measureCanvas = doc.createElement("canvas");
+  const env = {
+    now: () => performance.now(),
+    random: (bytes) => crypto.getRandomValues(bytes),
+    log: (level, text) => console[LOG_METHODS[level] ?? "log"](text),
+    createMeasureContext: () => measureCanvas.getContext("2d"),
+    createLayer: (index) => {
+      const canvas = doc.createElement("canvas");
+      canvas.dataset.fabrumLayer = String(index);
+      canvas.style.cssText = `position:absolute;left:0;top:0;width:100%;height:100%;display:block;pointer-events:none;z-index:${index}`;
+      // layers are the first children, in order; DOM controls (added later) come after
+      const before = [...host.children].find((c) => c.dataset?.fabrumLayer !== undefined && Number(c.dataset.fabrumLayer) > index);
+      host.insertBefore(canvas, before ?? null);
+      const ctx = canvas.getContext("2d");
+      return {
+        canvas,
+        ctx,
+        resize(width, height, dpr) {
+          canvas.width = Math.max(1, Math.round(width * dpr));
+          canvas.height = Math.max(1, Math.round(height * dpr));
+        },
+      };
+    },
+    requestAnimationFrame: (cb) => requestAnimationFrame(cb),
+    cancelAnimationFrame: (id) => cancelAnimationFrame(id),
+    setTimeout: (cb, ms) => setTimeout(cb, ms),
+    clearTimeout: (id) => clearTimeout(id),
+    setCursor: (name) => {
+      host.style.cursor = name;
+    },
+    setBackground: (css) => {
+      host.style.backgroundColor = css;
+    },
+  };
+
+  const fabrum = new Fabrum(env);
+  await fabrum.load(source);
+  const size = () => {
+    const rect = host.getBoundingClientRect();
+    return [rect.width, rect.height, window.devicePixelRatio || 1];
+  };
+  const [width, height, dpr] = size();
+  if (!fabrum.start(width, height, dpr, deviceFlags())) throw new Error("fabrum: the app failed to start; see the console");
+  attachInput(fabrum, host, size);
+  watchSize(fabrum, host, size);
+  return fabrum;
+}
+
+function makeHostElement() {
+  const host = document.createElement("div");
+  host.style.cssText = "position:fixed;inset:0";
+  document.body.append(host);
+  return host;
+}
+
+/** Redraws at the new size when the host or the device pixel ratio changes. */
+function watchSize(fabrum, host, size) {
+  const apply = () => fabrum.resize(...size());
+  if (typeof ResizeObserver !== "undefined") new ResizeObserver(apply).observe(host);
+  else window.addEventListener("resize", apply);
+  // a change of devicePixelRatio (zoom, another screen) fires no resize event on the host
+  const watchRatio = () => {
+    const query = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    query.addEventListener(
+      "change",
+      () => {
+        apply();
+        watchRatio();
+      },
+      { once: true },
+    );
+  };
+  if (window.matchMedia) watchRatio();
+}
+
+const LINE_PIXELS = 16;
+
+function attachInput(fabrum, host, size) {
+  const point = (event) => {
+    const rect = host.getBoundingClientRect();
+    return [event.clientX - rect.left, event.clientY - rect.top];
+  };
+
+  // ---- pointer: mouse, pen and touch, one primary pointer ----
+  let longPress = null;
+  const clearLongPress = () => {
+    if (longPress) clearTimeout(longPress.timer);
+    longPress = null;
+  };
+  const send = (event, long = false) => {
+    const [x, y] = point(event);
+    return fabrum.pointer(x, y, event.buttons, modifiersOf(event), long);
+  };
+
+  host.addEventListener("pointerdown", (event) => {
+    if (!event.isPrimary) return;
+    host.focus({ preventScroll: true });
+    try {
+      host.setPointerCapture(event.pointerId);
+    } catch {
+      // the pointer is gone already
+    }
+    if (send(event)) event.preventDefault();
+    if (event.pointerType === "touch") {
+      const [x, y] = point(event);
+      longPress = {
+        x,
+        y,
+        timer: setTimeout(() => {
+          if (longPress) send(event, true);
+          longPress = null;
+        }, 500),
+      };
+    }
+  });
+  host.addEventListener("pointermove", (event) => {
+    if (!event.isPrimary) return;
+    if (longPress) {
+      const [x, y] = point(event);
+      if (Math.hypot(x - longPress.x, y - longPress.y) > 10) clearLongPress();
+    }
+    send(event);
+  });
+  const release = (event) => {
+    if (!event.isPrimary) return;
+    clearLongPress();
+    if (send(event)) event.preventDefault();
+  };
+  host.addEventListener("pointerup", release);
+  host.addEventListener("pointercancel", (event) => {
+    if (!event.isPrimary) return;
+    clearLongPress();
+    fabrum.pointerCancel();
+  });
+  host.addEventListener("lostpointercapture", (event) => {
+    // the capture ended without a release (a cancel, or the element left the page)
+    if (event.isPrimary && event.buttons !== 0) fabrum.pointerCancel();
+  });
+  host.addEventListener("pointerleave", (event) => {
+    // not over the app: nothing is hovered. A press keeps the pointer by capture.
+    if (event.isPrimary && event.buttons === 0) fabrum.pointer(-1e4, -1e4, 0, modifiersOf(event));
+  });
+
+  // ---- wheel ----
+  host.addEventListener(
+    "wheel",
+    (event) => {
+      // ctrl + wheel is the browser's zoom
+      if (event.ctrlKey) return;
+      const unit = event.deltaMode === 1 ? LINE_PIXELS : event.deltaMode === 2 ? size()[1] : 1;
+      const [x, y] = point(event);
+      if (fabrum.wheel(x, y, event.deltaX * unit, event.deltaY * unit, event.buttons, modifiersOf(event))) event.preventDefault();
+    },
+    { passive: false },
+  );
+
+  // ---- keyboard ----
+  // Shift-Tab into the host starts on another element, so the direction is read in the capture phase
+  let lastShift = false;
+  host.ownerDocument.addEventListener("keydown", (event) => (lastShift = event.shiftKey), true);
+  host.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (fabrum.key(event.repeat ? 1 : 0, modifiersOf(event), event.key, event.code)) event.preventDefault();
+  });
+  host.addEventListener("keyup", (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (fabrum.key(2, modifiersOf(event), event.key, event.code)) event.preventDefault();
+  });
+
+  // ---- focus ----
+  host.addEventListener("focus", () => {
+    // reached by the keyboard (Tab): focus the first drawn element, or the last for Shift-Tab
+    if (host.matches(":focus-visible")) fabrum.focusMove(!lastShift);
+  });
+  host.addEventListener("blur", () => {
+    clearLongPress();
+    fabrum.pointerCancel();
+  });
+}

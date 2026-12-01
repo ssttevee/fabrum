@@ -21,6 +21,7 @@ and [bitmap example](guides/custom-content.md#use-a-shared-bitmap).
 |---|---|---|---|---|
 | `fabrum.render.Quartz` | `.cg_context` (a `CGContextRef` whose user space is fabrum's: top left, y down, points) | Core Text | the AppKit platform, as its canvas | `-Dquartz=true` (`.quartz = true`) with any platform on macOS: draw into a bitmap or PDF context without a window |
 | `fabrum.render.Cairo` | `.cairo` (a `cairo_t`) | Pango | the GTK platform, as its canvas | `-Dcairo=true` (`.cairo = true`) with any platform; links Cairo and Pango through pkg-config |
+| `fabrum.render.Canvas2D` | `.canvas2d` (the index of a canvas layer of the page) | the browser's `measureText` | the web platform, as its canvas | not available on its own: it needs a wasm module and the page script |
 
 Both have `init(gpa)`, `deinit`, a `text_context` for their `Text`, and
 `render`. Quartz draws rectangles, borders, text, clips and pictures (SVG
@@ -46,6 +47,49 @@ the host clears or paints its background first. Empty damage draws nothing.
 More than 64 damage rectangles are combined into their
 bounding rectangle. Quartz and Cairo honor the horizontal and vertical flags of each
 `scissor_start`, retaining the current clip on an unrestricted axis.
+
+### Canvas2D
+
+`fabrum.render.Canvas2D` draws into the `<canvas>` layers of a web page
+(see [the web platform](platforms.md#the-web-platform)). Zig does not call the
+2D context for each command. `render` encodes the commands of one layer into
+one buffer in the module's memory, and calls the `draw` import once. The page
+script decodes the buffer and draws. The surface is the layer index:
+`fabrum.layout.draw(&renderer, commands, .canvas2d, 0, damage)`.
+
+It draws rectangles with corner radii, borders (a uniform border is one
+stroke inside the box; a border with different widths is four rectangles),
+text, and clips on one or both axes. The commands of a layer are scaled by
+`devicePixelRatio` in the script, so text is sharp on dense screens. Images
+and pictures are not drawn yet: the encoder leaves them out and counts them
+in `Stats.skipped`. With damage, it leaves out commands that do not touch the
+regions. The script clears each region, widened to whole device pixels, and
+draws the rest inside a clip. A null `damage` redraws the layer. The renderer
+does not clear anything else.
+
+The buffer is little endian. Every number is a `u32` or an `f32`:
+
+| Part | Fields |
+|---|---|
+| header | magic `0x32524246`, version 1, damage count `n`, `n` rectangles (`f32` x, y, w, h), command count |
+| rect (1) | x, y, w, h, `rgba`, four radii (top left, top right, bottom right, bottom left) |
+| border (2) | x, y, w, h, `rgba`, widths (left, top, right, bottom), four radii |
+| text (3) | x, y (the top of the line), `rgba`, letter spacing, font string, text string |
+| clip start (4) | x, y, w, h, flags (bit 0 clips x, bit 1 clips y) |
+| clip end (5) | none |
+
+`rgba` is `r | g << 8 | b << 16 | a << 24`, not premultiplied. A string is a
+`u32` byte length, the UTF-8 bytes, and zero bytes up to a multiple of four.
+A text command is one line: Zig cuts the lines with the text content, as the
+other renderers do.
+
+Text is measured by the browser. `Canvas2D.Text` calls the `measure_text`
+import, which calls `measureText` on an offscreen context. The size of a
+line is its width and the font's own line height (the font bounding box).
+fabrum's measure cache (`layout.text.CachedContext`) keeps the answers.
+Measure and draw use the same CSS font string, which `font.css` builds from a
+`layout.text.Style`: weight, size in pixels, then the family (`system-ui` for
+`null`).
 
 A platform's `App(Root)` uses its canvas renderer; `AppWith(Root, Renderer)`
 takes another one that accepts the platform's surface kind, with `init(gpa)`,
