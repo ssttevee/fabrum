@@ -25,3 +25,4 @@ Status values: Planned, In progress, Review, Merged, Blocked.
 | [FW-017](FW-017-release-0-1.md) | Release 0.1 | all other items | Planned |
 | [FW-018](FW-018-rich-text-cache.md) | Rich text layout cache | FW-004, FW-007 | Planned |
 | [FW-019](FW-019-host-timed-frames.md) | Timed frames on AppKit and GTK | none | Planned |
+| [FW-020](FW-020-windows-ci-tests.md) | Windows desktop tests in CI | FW-011 | Planned |
