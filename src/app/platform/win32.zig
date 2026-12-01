@@ -1044,6 +1044,9 @@ pub fn WindowWith(comptime RootComponent: type, comptime CanvasRenderer: type, c
                 .select => .{ .select = @intFromFloat(@max(number, 0)) },
             };
             self.runtime.nativeEvent(id, e) catch |err| std.log.err("native event failed: {t}", .{err});
+            // A handler can reject the value the control shows. The next
+            // frame writes the model value back, so ask for it now.
+            if (kind != .focus) fabrum_win32_request_frame(self.native_window);
             self.afterInput();
         }
 
