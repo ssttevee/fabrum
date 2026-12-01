@@ -856,7 +856,7 @@ const Screen = struct {
         }
     }
 
-    fn rowFingerprint(self: *const Screen, row: u32) u64 {
+    pub fn rowFingerprint(self: *const Screen, row: u32) u64 {
         return self.fingerprints[row];
     }
 };
