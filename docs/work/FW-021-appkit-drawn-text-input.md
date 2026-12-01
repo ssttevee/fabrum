@@ -44,6 +44,10 @@ Give drawn content on AppKit the same key and text input path as GTK and Win32: 
   - The test window is not the key window, so `performActionForItemAtIndex:` and menu validation find no target. The automation sends actions and validates items along the responder chain from the first responder.
   - The built-in menu bar items have no title. Only the submenu has one. The new automation finds a menu by the submenu title. The old `chooseMenu` finds only top-level items by title.
 - 2026-12-01: Results: `zig build test` passes (AppKit and `-Dplatform=gtk`). `zig build test-windows` passes (`native-single-window`, `native-appkit-input`, `native-windows`).
+- 2026-12-01: A Codex child (review) found three points:
+  - **Fixed:** after a focus move to another text input, the view sent the empty pre-edit to the new input. The runtime already drops the old pre-edit on a focus change (`cancelTextFocus`). The view now sends the cancel only when the target did not change.
+  - **Fixed:** Select All was off before any text was selected, so the menu item did not start a selection. It is now on while the canvas has focus. The test checks it.
+  - **Rejected:** printable keys do not reach `Focus.on_key` and `Ui.shortcut` while a drawn editor has focus. The input method must see them first, as in GTK (`GtkIMContext` first). Keys with Command or Control, and named keys, do reach the runtime first.
 - Open (manual): the check with the Japanese IME (Kotoeri). The steps are in `docs/platforms.md`, "AppKit", "Keys and input methods". Nobody ran them: the agent cannot see the screen.
 
 ## Follow-ups
@@ -52,4 +56,5 @@ Give drawn content on AppKit the same key and text input path as GTK and Win32: 
 - Reconversion and surrounding text for the input method: the runtime needs an API for the editor text and selection.
 - Selectors the `Keymap` does not know (for example Control-D) go to `doCommandBySelector:` and nothing handles them.
 - A raw key mode for a terminal grid (FW-010): `Focus.on_key` already gets every key first. Add a flag if FW-010 needs more.
+- Unmodified printable keys go to the input method first, so `on_key` of an editor does not see them. A raw key mode can change this.
 - `performKeyEquivalent:` on the canvas, so that app shortcuts on Cmd+C and Cmd+V can win over the Edit menu. Today the menu has them.

@@ -353,6 +353,7 @@ fn buttonChecked() void {
 
 fn selectTranscript() void {
     click("transcript");
+    expect(win().menuEnabled("Edit", "Select All"), "Select All is enabled before drawn text is selected");
     press(key_a, "a", cmd);
 }
 

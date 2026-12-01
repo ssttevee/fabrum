@@ -630,8 +630,8 @@ while a drawn element has focus, because then it is the first responder.
   `selectAll:`, `undo:` and `redo:` to the first responder. The canvas view
   answers them for a drawn text input as `EditCommand`s. For drawn text
   selection (see "Selecting text" in `app.md`), it answers `copy:` and
-  `selectAll:`. The view validates the items: Copy and Select All need a
-  drawn text input or a selection. Cut, Paste, Undo and Redo need a drawn text
+  `selectAll:`. The view validates the items: Copy needs a drawn text input
+  or a selection. Select All is always on. Cut, Paste, Undo and Redo need a drawn text
   input. With a native field in focus, the field answers them.
 - **Not built.** A raw key mode for an element that wants every key. The
   runtime gives the key to `Focus.on_key` first, so a terminal grid can use

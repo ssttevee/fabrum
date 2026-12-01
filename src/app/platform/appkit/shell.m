@@ -994,7 +994,9 @@ static bool command_key(NSEvent *event) {
     if (!owner || owner.closed) return NO;
     unsigned state = owner.host.edit_state(owner.host.ctx);
     SEL action = item.action;
-    if (action == @selector(copy:) || action == @selector(selectAll:)) return state != 0;
+    // Select All also starts a selection, so it is always on while drawn content has focus
+    if (action == @selector(selectAll:)) return YES;
+    if (action == @selector(copy:)) return state != 0;
     if (action == @selector(cut:) || action == @selector(paste:) || action == @selector(undo:) || action == @selector(redo:)) {
         return (state & EDIT_STATE_TEXT_INPUT) != 0;
     }
@@ -1009,16 +1011,19 @@ static bool command_key(NSEvent *event) {
 
 - (BOOL)resignFirstResponder {
     BOOL resigned = [super resignFirstResponder];
-    if (resigned && _marked.length > 0) [self cancelMarked];
+    if (resigned && _marked.length > 0) [self cancelMarkedNotifying:YES];
     return resigned;
 }
 
 // Drops the marked text, as the input method no longer has it.
-- (void)cancelMarked {
+// `notify` tells the runtime. It does not when focus moved to another text
+// input: the runtime dropped the old pre-edit then, and the new input must not
+// get the cancel.
+- (void)cancelMarkedNotifying:(BOOL)notify {
     FabrumWindowContext *owner = owner_of(self);
     _marked = nil;
     _markKnown = false;
-    if (owner && !owner.closed) owner.host.text(owner.host.ctx, 1, "", 0, -1, -1);
+    if (notify && owner && !owner.closed) owner.host.text(owner.host.ctx, 1, "", 0, -1, -1);
     [self.inputContext discardMarkedText];
 }
 
@@ -1030,7 +1035,7 @@ static bool command_key(NSEvent *event) {
     if (!owner || owner.closed) return;
     fabrum_appkit_caret caret;
     if (!owner.host.input_caret(owner.host.ctx, &caret)) {
-        [self cancelMarked];
+        [self cancelMarkedNotifying:NO];
         return;
     }
     if (!_markKnown) {
@@ -1038,7 +1043,7 @@ static bool command_key(NSEvent *event) {
         _markGeneration = caret.generation;
         _markKnown = true;
     } else if (caret.target != _markTarget || caret.generation != _markGeneration) {
-        [self cancelMarked];
+        [self cancelMarkedNotifying:caret.target == _markTarget];
         return;
     }
     [self.inputContext invalidateCharacterCoordinates];
@@ -1120,7 +1125,7 @@ static size_t utf8_length(NSString *string, NSUInteger utf16_end) {
 - (void)doCommandBySelector:(SEL)selector {
     if (selector == @selector(cancelOperation:) && _marked.length > 0) {
         _imeHandled = true;
-        [self cancelMarked];
+        [self cancelMarkedNotifying:YES];
     }
     // Other commands are keys the keymap already turned into edit commands.
 }
