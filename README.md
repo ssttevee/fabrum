@@ -10,7 +10,7 @@ button itself.
 > It runs on macOS (AppKit), on Linux and anywhere else GTK 4 runs, and with no
 > toolkit at all. Native Windows has a Win32 and Direct2D implementation with the common widget set;
 > see its [current limitations](docs/platforms.md#win32-windows). The web platform runs
-> in a browser page with drawn widgets; see [the web platform](docs/platforms.md#the-web-platform).
+> in a browser page with DOM controls; see [the web platform](docs/platforms.md#the-web-platform).
 
 ## Why fabrum?
 
@@ -228,7 +228,7 @@ new project step by step, from the window to the first test.
 | `native` on Linux, or `gtk` anywhere | GTK 4: native widgets, menus, dialogs, the clipboard. Drawn content uses Cairo, with Pango for text. | Works |
 | `none` | No toolkit. Your program runs the loop and draws the pixels with a renderer, and fabrum draws every widget. | Works |
 | `native` on Windows | Win32 windows and the common native control set; Direct2D and DirectWrite draw content. | Initial implementation |
-| `native` on wasm32-freestanding, or `web` | A browser page: one wasm module, a small page script, Canvas2D for drawn content and drawn widgets. No native controls yet. | Initial implementation |
+| `native` on wasm32-freestanding, or `web` | A browser page: one wasm module, a small page script, Canvas2D for drawn content, and DOM elements for the common widgets. | Initial implementation |
 | `qt`, `sdl` | — | Not implemented: the build stops with a message saying so |
 
 Known gaps: text editing has no right-to-left text and doesn't yet show

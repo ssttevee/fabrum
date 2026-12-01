@@ -800,9 +800,10 @@ app is one wasm module that owns the runtime. A small script,
 forwards the input. The script is an ES module. It has no dependency and
 needs no bundler.
 
-This platform has no native controls yet, so `app.widgets` are drawn by
-fabrum. DOM controls come later: they will be elements next to the canvas
-layers (see the page layout below).
+`app.widgets` are DOM elements: a `<button>`, `<input>` elements, a
+`<select>` and so on, as siblings of the canvas layers (see "DOM controls"
+below). Drawn content goes into `<canvas>` layers. A page can ask for drawn
+widgets instead (`controls: false`).
 
 ### Build and run
 
@@ -810,12 +811,16 @@ layers (see the page layout below).
 
     zig-out/web/counter/index.html
     zig-out/web/counter/fabrum.js
+    zig-out/web/counter/controls.js
     zig-out/web/counter/counter.wasm
 
 All URLs are relative, so the folder works under any path prefix. Serve it
 with any static server. The server needs no special headers. The module uses
 one thread and no `SharedArrayBuffer`. The build uses `ReleaseSmall` unless
-you pass another `-Doptimize`. The counter is about 210 KB.
+you pass another `-Doptimize`. The counter is about 240 KB (85 KB with gzip).
+There are three examples: `counter`, `form` (one of every control, and a
+drawn dialog over them) and `long_list` (a virtual list of 10,000 rows in a
+scrolling `<div>`).
 
     zig build web
     cd zig-out/web && python3 -m http.server 8000
@@ -848,7 +853,8 @@ The page starts the module with `start(url, options)`:
 ```
 
 `start` returns the `Fabrum` host object. The `element` is the host
-element. It takes the input, and the canvas layers are its children. The
+element. It takes the input, and the canvas layers and DOM controls are its
+children. The
 script gives it `position: relative` if it is not positioned, and it sets
 `touch-action: none`. Without an `element`, the script makes a full-window
 `<div>`.
@@ -866,6 +872,7 @@ script gives it `position: relative` if it is not positioned, and it sets
   the host size resizes the canvases and draws everything again.
 - **Pointer.** Pointer events (mouse, pen and touch) go to `Runtime.mouse`
   in CSS pixels from the top left of the host. A press captures the pointer.
+  A press on a DOM control goes to the control (see "DOM controls").
   A touch that stays 500 ms without moving 10 pixels is a long press. The
   runtime pans scroll containers under a finger, as on other touch
   platforms. `Runtime.cursor()` sets the CSS `cursor` of the host.
@@ -888,22 +895,98 @@ script gives it `position: relative` if it is not positioned, and it sets
 
 Letter spacing needs the canvas `letterSpacing` property (not all browsers have it). Without it, the script places each character, which loses kerning and shaping.
 
-Not done yet: input method composition (`isComposing` events are ignored),
-the clipboard, dialogs and file choosers (FW-006), tasks (FW-015) and
-images.
+Not done yet: the clipboard, dialogs and file choosers (FW-006), tasks
+(FW-015) and images.
+
+### DOM controls
+
+The module's `Backend` (`app.native.Backend`) makes DOM elements through
+imports. `web/controls.js` (the `Controls` class) runs them. The wire format
+of a spec, a value and a scene is in `src/app/platform/web/wire.zig`.
+
+| `Spec` | Element |
+|---|---|
+| `button` | `<button>`; a default button has `data-default` |
+| `checkbox` | `<label>` with `<input type=checkbox>` and the title |
+| `switch` | the same with `role=switch`, drawn as a switch by CSS |
+| `slider` | `<input type=range step=any>` |
+| `text_field`, `search_field`, `secure_field` | `<input>` of type `text`, `search`, `password` |
+| `text_area` | `<textarea>` |
+| `stepper` | `<input type=number>` |
+| `dropdown` | `<select>` |
+| `radio_group` | `<fieldset>` with a `<label>` and `<input type=radio>` for each item |
+| `progress` | `<progress max=1>`; without a value, it shows activity |
+| `spinner` | a `<div role=progressbar>` with a CSS animation |
+| `label` | `<div>`; wraps or is cut by `wrap`; `selectable` allows selection |
+| `scroll_view` | a scrolling `<div>` with a content `<div>`, which has its children and canvas layers |
+| `menu_item`, `alert`, catalogue | no element yet (FW-006 makes menus and alerts) |
+
+- **Look.** The host has `color-scheme: light dark`. The controls keep the
+  browser's own look, in `system-ui` at 14 px. CSS system colors (`Canvas`,
+  `CanvasText`, `AccentColor`, `Field`) give the colors. `Theme` comes from
+  them, and drawn widgets use it. A change of `prefers-color-scheme` at run
+  time reads the theme again, resets the measure cache and draws everything
+  again.
+- **Frames.** `setFrame` sets `left`, `top`, `width` and `height` in CSS
+  pixels, in the host or in the content `<div>` of the container.
+- **Measure.** The size is the natural size of a probe element of the same
+  kind, with the same CSS, in a hidden container in the host. The answer is
+  cached for the props, the width limit and the theme. A label is measured
+  at its width limit, so it wraps where the browser wraps it.
+- **Controlled values.** The page writes a value only when it differs from
+  what the element shows, and never while it composes. The page reports a
+  text only when it differs from the last one it reported. A text field
+  reports `input` events. A number field and a slider report `input`.
+  Checkboxes, radios and `<select>` report `change`.
+- **Composition.** `compositionstart` and `compositionend` set `composing`.
+  `input` events with `isComposing` are not reported. At `compositionend`,
+  the page reports the text once, then `composition_end`. A Return that ends
+  a composition (Safari sends it after `compositionend`, and other browsers
+  send `keyCode` 229) is not a submit.
+- **Focus.** The focus chain of the runtime (native elements and drawn
+  focusable elements) drives `focus()`. A focused control reports `focus`
+  and `blur` to the runtime. Tab and Shift-Tab in a control move along the
+  chain. At the last stop, Tab goes on to the page around the app. At the
+  first stop, Shift-Tab does the same (`fabrum_focus_wraps` says so; a modal
+  scope never lets the keyboard out). Every enabled interactive control is in
+  the chain (the theme says `full_keyboard_access`).
+- **Stacking.** The scene lists canvas layers and controls in paint order.
+  The page puts them in their parent in that order, with a matching
+  `z-index`, and moves only the nodes that are out of place (moving a node
+  takes its focus). Every canvas layer of the scene is drawn, each with its
+  own damage.
+- **Pointer routing.** Canvas layers have `pointer-events: none`. The page
+  listens in the capture phase. If drawn content is over the control at the
+  point (a layer above it, with something drawn there), the module gets the
+  whole gesture, and the control does not see the press, its focus or its
+  click. Otherwise the control gets the pointer. The empty space of the host
+  and of a scroll view is the module's. A wheel over a control that scrolls
+  stays with the control.
+- **Scroll views.** `setContentSize` sizes the content `<div>`. The scroll
+  event reports the offset (`Event.scroll`). `scrollTo` sets `scrollLeft` and
+  `scrollTop`. The canvas layers of a container are as large as its content,
+  which can be longer than a canvas can be, so each is a `<div>` with canvas
+  tiles of at most 2048 px, made near the visible part and a screen around it.
+  A new tile makes the module draw every layer whole once.
+- **Not done.** Tab from a drawn element still wraps around, so a page
+  with no control in the chain cannot leave the app by Tab (FW-014 sets the
+  policy). The first measure runs before web fonts load.
 
 ### Page layout
 
 ```
 <div id="app">          the host element: positioned, takes input, background = theme
-  <canvas layer 0>      drawn content; z-index = layer index
+  <canvas layer 0>      drawn content; z-index = its slot in the scene
+  <input>, <button> ... DOM controls, in the order of the scene
   <canvas layer 1>      a second layer, when drawn content must cover a DOM control
-  ...                   DOM controls go between the layers, in Scene order
+  <div scroll view>     a native container
+    <div content>       its content, with its own controls and layers (tiles)
+  <div probes>          hidden: probes for measure and the theme
 </div>
 ```
 
 Canvas layers are transparent. The host element has the color of
-`Theme.window_background`, which the module sets through `set_background`.
+`Theme.window_background`, which the page sets from the system's `Canvas` color.
 
 ### The module boundary
 
@@ -921,13 +1004,25 @@ Imports, in the `fabrum` namespace:
 | `set_cursor` | `(kind)` | 0 default, 1 pointer, 2 text |
 | `set_background` | `(rgba)` | the color behind the canvas layers |
 | `measure_text` | `(text_ptr, text_len, font_ptr, font_len, letter_spacing, out_ptr)` | `measureText` on an offscreen context; writes two `f32` (width, height) |
-| `draw` | `(layer, ptr, len)` | draws a command buffer into a layer |
+| `draw` | `(layer, ptr, len, offset_x, offset_y)` | draws a command buffer into a layer, moved by minus the offset |
+| `native_create` | `(id_lo, id_hi, spec_ptr, spec_len, value_ptr, value_len, parent) -> handle` | makes a control; 0 is failure |
+| `native_update` | `(handle, spec_ptr, spec_len)` | the props of a control |
+| `native_destroy` | `(handle)` | removes a control |
+| `native_set_frame` | `(handle, x, y, w, h)` | CSS pixels, in the parent |
+| `native_set_content_size` | `(handle, w, h)` | the content of a scroll view |
+| `native_scroll_to` | `(handle, x, y)` | sets the offset of a scroll view |
+| `native_measure` | `(handle, max_w, max_h, out_ptr)` | writes two `f32`; a negative limit is none |
+| `native_set_value` | `(handle, ptr, len)` | a value record |
+| `native_composing`, `native_can_focus` | `(handle) -> u32` | |
+| `native_focus` | `(kind, handle)` | 0 a control, 1 the canvas, 2 none |
+| `native_present` | `(ptr, len) -> u32` | stacks controls and layers; 1 if a layer was cleared |
+| `native_theme` | `(out_ptr)` | ten `u32`: seven colors, font size and control height as `f32`, flags |
 
 Exports:
 
 | Export | Signature | What it does |
 |---|---|---|
-| `fabrum_start` | `(width, height, flags) -> u32` | makes the runtime; 0 is success |
+| `fabrum_start` | `(width, height, flags) -> u32` | makes the runtime; 0 is success. Flags: coarse pointer, reduced motion, dark, Apple, DOM controls |
 | `fabrum_resize` | `(width, height)` | a new viewport size, in CSS pixels |
 | `fabrum_invalidate` | `()` | draws everything in the next frame |
 | `fabrum_next_frame` | `() -> f64` | negative: idle. Zero: due now. Else the time it is due |
@@ -938,7 +1033,10 @@ Exports:
 | `fabrum_wheel` | `(x, y, dx, dy, buttons, modifiers) -> u32` | a scroll by CSS pixels |
 | `fabrum_key` | `(phase, modifiers, key_len, code_len) -> u32` | a key; the names are in the scratch space |
 | `fabrum_text` | `(ptr, len) -> u32` | text committed without keys |
-| `fabrum_focus_move` | `(forward)` | moves drawn focus |
+| `fabrum_focus_move` | `(forward)` | moves focus along the chain |
+| `fabrum_native_event` | `(id_lo, id_hi, kind, a, b, ptr, len) -> u32` | what the user did to a control (see `Controls` `EVENTS`) |
+| `fabrum_layer_hits` | `(layer, x, y) -> u32` | whether drawn content of the layer is at the point |
+| `fabrum_focus_wraps` | `(forward) -> u32` | whether Tab (or Shift-Tab) would wrap around the chain |
 | `fabrum_scratch` | `() -> ptr` | 256 bytes for short strings |
 | `fabrum_alloc`, `fabrum_free` | `(len)`, `(ptr, len)` | memory for longer strings |
 
@@ -961,7 +1059,8 @@ test-web-node` does this with a fake page (see Tests).
 - Logs go to `console` through `std_options.logFn`. The program's root file
   must set `std_options` and `panic`, as in the example above.
 - There are no services yet (dialogs, menus, clipboard, choosers, quit).
-  The runtime falls back as in the service table above.
+  The runtime falls back as in the service table above. Menu items and
+  alerts make no element.
 - Text is measured by the browser, so the layout depends on the fonts of the
   device. `Style.font_family == null` is `system-ui`. A family name is quoted,
   and `sans-serif` follows it as the fallback.
@@ -979,7 +1078,20 @@ later, no packages). It loads the counter module with a fake page and checks:
 - clicks, keys, resize and a change of pixel ratio
 - memory growth between calls
 
-Browser tests (Chromium, Firefox, WebKit) come with FW-006.
+The second (`test/web/controls_test.mjs`) loads the form example with the
+real `controls.js` on a fake DOM (`test/web/fake_dom.mjs`: elements, events
+with bubbling, focus, no layout). It checks the props of every kind, frames
+and stacking, that a frame that changes nothing moves no node, controlled
+values, composition, focus order, scroll events, a drawn layer over controls,
+measure and its cache, and theme changes.
+
+Real browsers were checked by hand with Playwright (Chromium, Firefox and
+WebKit, from a path prefix): typing, a simulated composition (and a real one
+through the DevTools protocol in Chromium), Tab order, the slider and the
+model, a drawn dialog over the controls, the wheel in a scroll view, a color
+scheme change and the long list. Browser tests in the repository come with
+FW-006. A real input method (macOS Japanese in Chrome and Safari) is not
+checked yet.
 
 ## Writing an external platform package
 

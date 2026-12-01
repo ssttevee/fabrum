@@ -18,7 +18,15 @@
 //   - exports "fabrum_*": start, resize, invalidate, frame, next_frame,
 //     frame_count, pointer, pointer_cancel, wheel, key, text, focus_move,
 //     scratch, alloc, free
+//   - native controls (DOM elements, see controls.js): imports native_create,
+//     native_update, native_destroy, native_set_frame, native_set_content_size,
+//     native_scroll_to, native_measure, native_set_value, native_composing, native_can_focus,
+//     native_focus, native_present, native_theme; exports native_event, layer_hits
 // Memory can grow in any call, so no view of it is kept across calls.
+
+import { Controls, Reader } from "./controls.js";
+
+export { Controls, EVENTS } from "./controls.js";
 
 const MAGIC = 0x32524246;
 const VERSION = 1;
@@ -30,7 +38,7 @@ const OP_CLIP_START = 4;
 const OP_CLIP_END = 5;
 
 /** Flags of `fabrum_start`: what the device is. */
-export const FLAGS = { coarsePointer: 1, reducedMotion: 2, dark: 4, apple: 8 };
+export const FLAGS = { coarsePointer: 1, reducedMotion: 2, dark: 4, apple: 8, nativeControls: 16 };
 
 /** Bits of the modifier argument of input calls. */
 export const MODIFIERS = { shift: 1, control: 2, alt: 4, super: 8, capsLock: 16 };
@@ -46,7 +54,8 @@ const LOG_METHODS = ["error", "warn", "info", "debug"];
  *   random(bytes)              fills a Uint8Array with random values
  *   log(level, text)           level 0 error, 1 warn, 2 info, 3 debug
  *   createMeasureContext()     a 2D context (`font`, `measureText`) for text measure
- *   createLayer(index)         { ctx, resize(width, height, dpr) } for a canvas layer
+ *   createLayer(index)         { ctx, resize(width, height, dpr) } for a canvas layer; with DOM
+ *                              controls also `canvas` and `place(extent)` (see controls.js)
  *   requestAnimationFrame(cb), cancelAnimationFrame(id), setTimeout(cb, ms), clearTimeout(id)
  *   setCursor(name)            optional
  *   setBackground(css)         optional: the color behind the layers
@@ -69,6 +78,8 @@ export class Fabrum {
     this.colors = new Map();
     this.measureContext = null;
     this.measureFont = null;
+    /** The DOM controls (a `Controls`), or null: widgets are then drawn. */
+    this.controls = null;
     /** Frames that the page ran: a page without work runs none. */
     this.framesRun = 0;
   }
@@ -113,7 +124,42 @@ export class Fabrum {
         view.setFloat32(out, width, true);
         view.setFloat32(out + 4, height, true);
       },
-      draw: (layer, ptr, len) => this.draw(layer, new DataView(this.memory.buffer, ptr, len)),
+      draw: (layer, ptr, len, offsetX, offsetY) => this.draw(layer, new DataView(this.memory.buffer, ptr, len), offsetX, offsetY),
+      ...this.nativeImports(),
+    };
+  }
+
+  /** The imports of the DOM controls. The module calls them only when `controls` is set. */
+  nativeImports() {
+    const reader = (ptr, len) => new Reader(new DataView(this.memory.buffer, ptr, len), this.decoder);
+    const c = () => this.controls;
+    return {
+      native_create: (idLo, idHi, specPtr, specLen, valuePtr, valueLen, parent) =>
+        c().create(idLo, idHi, reader(specPtr, specLen).spec(), reader(valuePtr, valueLen).value(), parent),
+      native_update: (handle, ptr, len) => c().update(handle, reader(ptr, len).spec()),
+      native_destroy: (handle) => c().destroy(handle),
+      native_set_frame: (handle, x, y, w, h) => c().setFrame(handle, x, y, w, h),
+      native_set_content_size: (handle, w, h) => c().setContentSize(handle, w, h),
+      native_scroll_to: (handle, x, y) => c().scrollTo(handle, x, y),
+      native_measure: (handle, maxWidth, maxHeight, out) => {
+        const [w, h] = c().measure(handle, maxWidth, maxHeight);
+        const view = new DataView(this.memory.buffer);
+        view.setFloat32(out, w, true);
+        view.setFloat32(out + 4, h, true);
+      },
+      native_set_value: (handle, ptr, len) => c().setValue(handle, reader(ptr, len).value()),
+      native_composing: (handle) => (c().composing(handle) ? 1 : 0),
+      native_can_focus: (handle) => (c().canFocus(handle) ? 1 : 0),
+      native_focus: (kind, handle) => c().focus(kind, handle),
+      native_present: (ptr, len) => (c().present(reader(ptr, len).scene()) ? 1 : 0),
+      native_theme: (out) => {
+        const t = c().theme();
+        const view = new DataView(this.memory.buffer);
+        t.colors.forEach((color, i) => view.setUint32(out + 4 * i, color, true));
+        view.setFloat32(out + 28, t.fontSize, true);
+        view.setFloat32(out + 32, t.controlHeight, true);
+        view.setUint32(out + 36, t.flags, true);
+      },
     };
   }
 
@@ -187,13 +233,27 @@ export class Fabrum {
     return layer;
   }
 
-  /** Draws one command buffer (see src/render/canvas2d/encode.zig) into a layer. */
-  draw(index, view) {
-    if (view.byteLength < 20 || view.getUint32(0, true) !== MAGIC || view.getUint32(4, true) !== VERSION) {
+  /**
+   * Draws one command buffer (see src/render/canvas2d/encode.zig) into a
+   * layer. The commands move by minus (`offsetX`, `offsetY`), the top left of
+   * the layer's view in their coordinates. The damage regions are in the view.
+   */
+  draw(index, view, offsetX = 0, offsetY = 0) {
+    if (view.byteLength < 16 || view.getUint32(0, true) !== MAGIC || view.getUint32(4, true) !== VERSION) {
       this.env.log(0, "fabrum: a command buffer has a wrong header");
       return;
     }
-    const ctx = this.layer(index).ctx;
+    const layer = this.layer(index);
+    const targets = layer.targets?.() ?? [{ ctx: layer.ctx, x: 0, y: 0, w: layer.extent?.[0] ?? this.width, h: layer.extent?.[1] ?? this.height }];
+    for (const target of targets) this.drawTarget(view, target, offsetX, offsetY);
+  }
+
+  /**
+   * Draws the buffer into one canvas of a layer: the whole canvas of a layer
+   * of the host, or a tile of a long container's layer. `target` is the
+   * canvas's 2D context and its box in the layer's view (CSS pixels).
+   */
+  drawTarget(view, { ctx, x: tileX, y: tileY, w: layerWidth, h: layerHeight }, offsetX, offsetY) {
     const dpr = this.dpr;
     let at = 8;
     const u32 = () => {
@@ -213,26 +273,29 @@ export class Fabrum {
       return s;
     };
 
-    ctx.save();
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const damageCount = u32();
+    // regions are whole points; widen them to whole device pixels, so that no
+    // edge of a clip falls inside a pixel and leaves a seam
+    const regions = [];
+    for (let i = 0; i < damageCount; i++) {
+      const x = f32(), y = f32(), w = f32(), h = f32();
+      const x0 = Math.floor(x * dpr) / dpr, y0 = Math.floor(y * dpr) / dpr;
+      const x1 = Math.ceil((x + w) * dpr) / dpr, y1 = Math.ceil((y + h) * dpr) / dpr;
+      regions.push([x0, y0, x1 - x0, y1 - y0]);
+    }
+    // a tile that no damage region touches keeps its pixels
+    if (damageCount > 0 && !regions.some(([x, y, w, h]) => x < tileX + layerWidth && tileX < x + w && y < tileY + layerHeight && tileY < y + h)) return;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0 - tileX * dpr, 0 - tileY * dpr);
     if (damageCount > 0) {
-      // regions are whole points; widen them to whole device pixels, so that no
-      // edge of a clip falls inside a pixel and leaves a seam
       ctx.beginPath();
-      const regions = [];
-      for (let i = 0; i < damageCount; i++) {
-        const x = f32(), y = f32(), w = f32(), h = f32();
-        const x0 = Math.floor(x * dpr) / dpr, y0 = Math.floor(y * dpr) / dpr;
-        const x1 = Math.ceil((x + w) * dpr) / dpr, y1 = Math.ceil((y + h) * dpr) / dpr;
-        ctx.rect(x0, y0, x1 - x0, y1 - y0);
-        regions.push([x0, y0, x1 - x0, y1 - y0]);
-      }
+      for (const r of regions) ctx.rect(...r);
       ctx.clip();
       for (const r of regions) ctx.clearRect(...r);
     } else {
-      ctx.clearRect(0, 0, this.width, this.height);
+      ctx.clearRect(tileX, tileY, layerWidth, layerHeight);
     }
+    if (offsetX || offsetY) ctx.translate(-offsetX, -offsetY);
 
     const count = u32();
     let clips = 0;
@@ -363,6 +426,7 @@ export class Fabrum {
     this.height = height;
     this.dpr = dpr;
     for (const layer of this.layers) layer?.resize(width, height, dpr);
+    if (this.controls) flags |= FLAGS.nativeControls;
     return this.enter((x) => x.fabrum_start(width, height, flags)) === 0;
   }
 
@@ -423,6 +487,43 @@ export class Fabrum {
     this.enter((e) => e.fabrum_focus_move(forward ? 1 : 0));
   }
 
+  /** Whether Tab (forward) or Shift-Tab would wrap around the focus chain. */
+  focusWraps(forward) {
+    return this.exports.fabrum_focus_wraps(forward ? 1 : 0) !== 0;
+  }
+
+  /**
+   * Reports what the user did to a DOM control (ID in two halves): see
+   * `EVENTS`. `string` is the text of a text event.
+   */
+  nativeEvent(idLo, idHi, kind, a = 0, b = 0, string = null) {
+    if (string === null) return this.enter((e) => e.fabrum_native_event(idLo, idHi, kind, a, b, e.fabrum_scratch(), 0)) !== 0;
+    const bytes = this.encoder.encode(string);
+    const ptr = this.exports.fabrum_alloc(bytes.length || 1);
+    if (!ptr) return false;
+    new Uint8Array(this.memory.buffer, ptr, bytes.length).set(bytes);
+    try {
+      return this.enter((e) => e.fabrum_native_event(idLo, idHi, kind, a, b, ptr, bytes.length)) !== 0;
+    } finally {
+      this.exports.fabrum_free(ptr, bytes.length || 1);
+    }
+  }
+
+  /** Whether drawn content of layer `index` is at a point of the layer's canvas. */
+  layerHits(index, x, y) {
+    return this.exports.fabrum_layer_hits(index, x, y) !== 0;
+  }
+
+  /** Draws every layer whole in the next frame: a layer got new canvases, or the theme changed. */
+  redraw() {
+    this.enter((e) => e.fabrum_invalidate());
+  }
+
+  /** The theme of the controls changed (the system's color scheme). */
+  themeChanged() {
+    this.redraw();
+  }
+
   /** Frames that the module ran. */
   get frameCount() {
     return this.exports.fabrum_frame_count();
@@ -474,6 +575,12 @@ export class Fabrum {
     } else {
       this.schedule();
     }
+  }
+
+  /** Stops the host: cancels what is scheduled, and takes the controls' listeners off the page. */
+  dispose() {
+    this.stop();
+    this.controls?.dispose();
   }
 
   /** Cancels what is scheduled. */
@@ -528,8 +635,10 @@ function deviceFlags() {
  *
  * `source` is the URL of the wasm module (relative to the page), a
  * Response, or bytes. `options.element` is the host element: the canvas
- * layers are its children, and it takes input. It gets `position: relative`
- * unless it is positioned. Without one, a full-window element is made.
+ * layers and the DOM controls are its children, and it takes input. It gets
+ * `position: relative` unless it is positioned. Without one, a full-window
+ * element is made. `options.controls: false` draws `app.widgets` instead of
+ * making DOM controls.
  * Returns the `Fabrum` host.
  */
 export async function start(source, options = {}) {
@@ -559,14 +668,114 @@ export async function start(source, options = {}) {
       const before = [...host.children].find((c) => c.dataset?.fabrumLayer !== undefined && Number(c.dataset.fabrumLayer) > index);
       host.insertBefore(canvas, before ?? null);
       const ctx = canvas.getContext("2d");
-      return {
-        canvas,
-        ctx,
-        resize(width, height, dpr) {
-          canvas.width = Math.max(1, Math.round(width * dpr));
-          canvas.height = Math.max(1, Math.round(height * dpr));
-        },
+      let size = [1, 1, 1];
+      // A layer in a container is as large as the content, which can be longer than a
+      // canvas can be. It is a `div` of the content's size with tiles in it: canvases
+      // of at most TILE points, made only near the visible part (and a screen around it).
+      const wrapper = doc.createElement("div");
+      wrapper.dataset.fabrumLayer = String(index);
+      wrapper.style.cssText = "position:absolute;left:0;top:0;pointer-events:none";
+      const tiles = new Map();
+      let tiled = false;
+      const dropTiles = () => {
+        for (const tile of tiles.values()) tile.canvas.remove();
+        tiles.clear();
       };
+      const layer = {
+        get canvas() {
+          return tiled ? wrapper : canvas;
+        },
+        ctx,
+        /** The size of the view in CSS pixels when it is not the host (a container's content). */
+        extent: null,
+        scroller: null,
+        resize(width, height, dpr) {
+          size = [width, height, dpr];
+          if (tiled) {
+            dropTiles();
+            layer.refresh();
+          } else {
+            applySingle();
+          }
+        },
+        /**
+         * Puts the layer in a view of this size and returns whether it was cleared (so the
+         * module must draw it whole). A container's view (`extent`) scrolls in `scroller`;
+         * the host's is null.
+         */
+        place(extent, scroller) {
+          if (!extent) {
+            if (!tiled && layer.extent === null) return false;
+            tiled = false;
+            layer.extent = null;
+            dropTiles();
+            wrapper.remove();
+            applySingle();
+            return true;
+          }
+          let changed = false;
+          if (!tiled) {
+            tiled = true;
+            canvas.remove();
+            changed = true;
+          }
+          if (!layer.extent || layer.extent[0] !== extent[0] || layer.extent[1] !== extent[1]) {
+            layer.extent = extent;
+            wrapper.style.width = `${extent[0]}px`;
+            wrapper.style.height = `${extent[1]}px`;
+            dropTiles();
+            changed = true;
+          }
+          layer.scroller = scroller ?? null;
+          return layer.refresh() || changed;
+        },
+        /** Makes the tiles near the visible part, and drops the far ones. Returns whether it made any. */
+        refresh() {
+          if (!tiled) return false;
+          const [width, height, dpr] = size;
+          const [w, h] = layer.extent;
+          const sx = layer.scroller?.scrollLeft ?? 0;
+          const sy = layer.scroller?.scrollTop ?? 0;
+          const vw = layer.scroller?.clientWidth || width;
+          const vh = layer.scroller?.clientHeight || height;
+          const range = (from, to, limit) => [Math.max(0, Math.floor((from - to) / TILE)), Math.min(Math.ceil(limit / TILE) - 1, Math.floor((from + to * 2) / TILE))];
+          const [x0, x1] = range(sx, vw, w);
+          const [y0, y1] = range(sy, vh, h);
+          let made = false;
+          for (let ty = y0; ty <= y1; ty++) {
+            for (let tx = x0; tx <= x1; tx++) {
+              const key = `${tx},${ty}`;
+              if (tiles.has(key)) continue;
+              const tile = doc.createElement("canvas");
+              const tw = Math.min(TILE, w - tx * TILE);
+              const th = Math.min(TILE, h - ty * TILE);
+              tile.style.cssText = `position:absolute;display:block;left:${tx * TILE}px;top:${ty * TILE}px;width:${tw}px;height:${th}px`;
+              tile.width = Math.max(1, Math.round(tw * dpr));
+              tile.height = Math.max(1, Math.round(th * dpr));
+              wrapper.appendChild(tile);
+              tiles.set(key, { canvas: tile, target: { ctx: tile.getContext("2d"), x: tx * TILE, y: ty * TILE, w: tw, h: th }, tx, ty });
+              made = true;
+            }
+          }
+          // tiles more than a screen beyond the near ones are dropped
+          for (const [key, tile] of tiles) {
+            if (tile.tx < x0 - 1 || tile.tx > x1 + 1 || tile.ty < y0 - 1 || tile.ty > y1 + 1) {
+              tile.canvas.remove();
+              tiles.delete(key);
+            }
+          }
+          return made;
+        },
+        targets: () => (tiled ? [...tiles.values()].map((t) => t.target) : null),
+      };
+      const applySingle = () => {
+        const [width, height, dpr] = size;
+        canvas.style.width = "100%";
+        canvas.style.height = "100%";
+        canvas.width = Math.min(16384, Math.max(1, Math.round(width * dpr)));
+        canvas.height = Math.min(16384, Math.max(1, Math.round(height * dpr)));
+      };
+      return layer;
     },
     requestAnimationFrame: (cb) => requestAnimationFrame(cb),
     cancelAnimationFrame: (id) => cancelAnimationFrame(id),
@@ -581,6 +790,19 @@ export async function start(source, options = {}) {
   };
 
   const fabrum = new Fabrum(env);
+  // the host has focus without the focus event of the keyboard (Tab) moving drawn focus
+  let focusingHost = false;
+  const focusHost = () => {
+    focusingHost = true;
+    try {
+      host.focus({ preventScroll: true });
+    } finally {
+      focusingHost = false;
+    }
+  };
+  if (options.controls !== false) {
+    fabrum.controls = new Controls({ doc, host, fabrum, focusHost, setBackground: env.setBackground, now: env.now, win: doc.defaultView });
+  }
   await fabrum.load(source);
   const size = () => {
     const rect = host.getBoundingClientRect();
@@ -588,7 +810,9 @@ export async function start(source, options = {}) {
   };
   const [width, height, dpr] = size();
   if (!fabrum.start(width, height, dpr, deviceFlags())) throw new Error("fabrum: the app failed to start; see the console");
-  attachInput(fabrum, host, size);
+  // for tests and scripts that drive the page
+  host.fabrum = fabrum;
+  attachInput(fabrum, host, size, () => focusingHost);
   watchSize(fabrum, host, size);
   return fabrum;
 }
@@ -621,8 +845,11 @@ function watchSize(fabrum, host, size) {
 }
 
 const LINE_PIXELS = 16;
+/** The longest side of a tile of a container's canvas layer, in CSS pixels. */
+const TILE = 2048;
 
-function attachInput(fabrum, host, size) {
+function attachInput(fabrum, host, size, isFocusingHost) {
+  const controls = fabrum.controls;
   const point = (event) => {
     const rect = host.getBoundingClientRect();
     return [event.clientX - rect.left, event.clientY - rect.top];
@@ -639,44 +866,99 @@ function attachInput(fabrum, host, size) {
     return fabrum.pointer(x, y, event.buttons, modifiersOf(event), long);
   };
 
-  host.addEventListener("pointerdown", (event) => {
-    if (!event.isPrimary) return;
-    host.focus({ preventScroll: true });
-    try {
-      host.setPointerCapture(event.pointerId);
-    } catch {
-      // the pointer is gone already
-    }
-    if (send(event)) event.preventDefault();
-    if (event.pointerType === "touch") {
-      const [x, y] = point(event);
-      longPress = {
-        x,
-        y,
-        timer: setTimeout(() => {
-          if (longPress) send(event, true);
-          longPress = null;
-        }, 500),
-      };
-    }
-  });
-  host.addEventListener("pointermove", (event) => {
-    if (!event.isPrimary) return;
-    if (longPress) {
-      const [x, y] = point(event);
-      if (Math.hypot(x - longPress.x, y - longPress.y) > 10) clearLongPress();
-    }
-    send(event);
-  });
+  // Where a pointer event goes. A DOM control takes the pointer, unless drawn
+  // content (a canvas layer above it, with something drawn at the point)
+  // covers it: then the module gets the whole gesture. The empty space of the
+  // host and of a scroll view is the module's.
+  let gesture = false;
+  let hoverCleared = false;
+  const routedToControl = (event) => {
+    if (!controls || gesture || event.target === host) return false;
+    if (!controls.owner(event.target)) return false;
+    return !controls.drawnAbove(event.target, event.clientX, event.clientY);
+  };
+
+  host.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (!event.isPrimary) return;
+      if (routedToControl(event)) return;
+      const overControl = controls && event.target !== host && controls.owner(event.target);
+      gesture = true;
+      if (overControl) {
+        // the control below must not see this press, nor take focus from the drawn content
+        event.stopPropagation();
+        event.preventDefault();
+      }
+      host.focus({ preventScroll: true });
+      try {
+        host.setPointerCapture(event.pointerId);
+      } catch {
+        // the pointer is gone already
+      }
+      if (send(event)) event.preventDefault();
+      if (event.pointerType === "touch") {
+        const [x, y] = point(event);
+        longPress = {
+          x,
+          y,
+          timer: setTimeout(() => {
+            if (longPress) send(event, true);
+            longPress = null;
+          }, 500),
+        };
+      }
+    },
+    true,
+  );
+  // the compatibility events of a press that the module took, and the click that follows it
+  for (const type of ["mousedown", "click", "dblclick", "contextmenu"]) {
+    host.addEventListener(
+      type,
+      (event) => {
+        if (!gesture || !controls || event.target === host || !controls.owner(event.target)) return;
+        event.stopPropagation();
+        event.preventDefault();
+      },
+      true,
+    );
+  }
+  host.addEventListener(
+    "pointermove",
+    (event) => {
+      if (!event.isPrimary) return;
+      if (routedToControl(event)) {
+        // over a control: nothing drawn is hovered
+        if (!hoverCleared) {
+          hoverCleared = true;
+          fabrum.pointer(-1e4, -1e4, 0, modifiersOf(event));
+        }
+        return;
+      }
+      hoverCleared = false;
+      if (longPress) {
+        const [x, y] = point(event);
+        if (Math.hypot(x - longPress.x, y - longPress.y) > 10) clearLongPress();
+      }
+      send(event);
+    },
+    true,
+  );
   const release = (event) => {
     if (!event.isPrimary) return;
+    if (!gesture) return;
     clearLongPress();
     if (send(event)) event.preventDefault();
+    if (event.buttons === 0) {
+      // the click that follows is still the module's; the next press decides again
+      setTimeout(() => (gesture = false), 0);
+    }
   };
-  host.addEventListener("pointerup", release);
+  host.addEventListener("pointerup", release, true);
   host.addEventListener("pointercancel", (event) => {
     if (!event.isPrimary) return;
     clearLongPress();
+    gesture = false;
     fabrum.pointerCancel();
   });
   host.addEventListener("lostpointercapture", (event) => {
@@ -694,6 +976,8 @@ function attachInput(fabrum, host, size) {
     (event) => {
       // ctrl + wheel is the browser's zoom
       if (event.ctrlKey) return;
+      // a control that scrolls (a text area, a list) keeps its wheel
+      if (routedToControl(event)) return;
       const unit = event.deltaMode === 1 ? LINE_PIXELS : event.deltaMode === 2 ? size()[1] : 1;
       const [x, y] = point(event);
       if (fabrum.wheel(x, y, event.deltaX * unit, event.deltaY * unit, event.buttons, modifiersOf(event))) event.preventDefault();
@@ -707,17 +991,49 @@ function attachInput(fabrum, host, size) {
   host.ownerDocument.addEventListener("keydown", (event) => (lastShift = event.shiftKey), true);
   host.addEventListener("keydown", (event) => {
     if (event.isComposing || event.keyCode === 229) return;
+    const control = controls && event.target !== host ? controls.owner(event.target) : null;
+    if (control) {
+      controlKey(event, control);
+      return;
+    }
     if (fabrum.key(event.repeat ? 1 : 0, modifiersOf(event), event.key, event.code)) event.preventDefault();
   });
   host.addEventListener("keyup", (event) => {
     if (event.isComposing || event.keyCode === 229) return;
+    // a DOM control has its own keys
+    if (controls && event.target !== host && controls.owner(event.target)) return;
     if (fabrum.key(2, modifiersOf(event), event.key, event.code)) event.preventDefault();
   });
 
+  // A key in a DOM control: Tab moves along the module's chain, which has the
+  // controls and the drawn elements together. Return reaches a default button
+  // unless the control uses it. The control keeps every other key.
+  const controlKey = (event, control) => {
+    const plain = !event.ctrlKey && !event.altKey && !event.metaKey;
+    if (event.key === "Tab" && plain) {
+      const forward = !event.shiftKey;
+      if (fabrum.focusWraps(forward)) {
+        // the end of the chain: the keyboard goes on to the page. Shift-Tab would
+        // meet the host first (it is a tab stop), so it is not one for this key.
+        if (!forward) {
+          host.tabIndex = -1;
+          setTimeout(() => (host.tabIndex = 0), 0);
+        }
+        return;
+      }
+      event.preventDefault();
+      fabrum.focusMove(forward);
+    } else if (event.key === "Enter" && plain && !event.shiftKey && !["button", "text_field", "text_area", "search_field", "secure_field", "stepper", "dropdown"].includes(control.kind)) {
+      if (fabrum.key(0, 0, event.key, event.code)) event.preventDefault();
+      fabrum.key(2, 0, event.key, event.code);
+    }
+  };
+
   // ---- focus ----
   host.addEventListener("focus", () => {
-    // reached by the keyboard (Tab): focus the first drawn element, or the last for Shift-Tab
-    if (host.matches(":focus-visible")) fabrum.focusMove(!lastShift);
+    // reached by the keyboard (Tab): focus the first drawn element, or the last for Shift-Tab.
+    // Not when the module gave the host focus itself.
+    if (!isFocusingHost() && host.matches(":focus-visible")) fabrum.focusMove(!lastShift);
   });
   host.addEventListener("blur", () => {
     clearLongPress();

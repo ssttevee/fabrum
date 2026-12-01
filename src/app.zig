@@ -303,6 +303,7 @@ test {
     if (platform.kind == .win32) _ = platform.win32;
     if (platform.kind == .web) _ = platform.web;
     _ = @import("app/platform/web/keys.zig");
+    _ = @import("app/platform/web/wire.zig");
     _ = @import("app/hybrid_test.zig");
     _ = @import("app/list_test.zig");
     _ = @import("app/host_test.zig");

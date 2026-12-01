@@ -5,8 +5,9 @@
 //! `requestAnimationFrame` and forwards input.
 //!
 //! Drawn content goes into `<canvas>` layers, drawn by `fabrum.render.Canvas2D`.
-//! This platform has no native controls yet (see `Backend`), so `app.widgets`
-//! are drawn by fabrum.
+//! `app.widgets` are DOM elements (see `Backend`): buttons, inputs, a
+//! `<select>` and so on, as siblings of the canvas layers. A page that
+//! starts the module without controls gets drawn widgets instead.
 //!
 //! ## The module's boundary
 //!
@@ -53,6 +54,7 @@ const Color = fabrum.Color;
 const native = @import("../native.zig");
 const input = @import("../input.zig");
 const keys = @import("web/keys.zig");
+const wire = @import("web/wire.zig");
 
 comptime {
     if (!builtin.target.cpu.arch.isWasm()) @compileError("fabrum: the web platform needs a wasm target (wasm32-freestanding)");
@@ -79,6 +81,35 @@ const imports = struct {
     /// Sets the color behind the canvas layers, as `r | g << 8 | b << 16 | a << 24`:
     /// the theme's window background.
     extern "fabrum" fn set_background(rgba: u32) void;
+
+    // Native controls. A handle is a nonzero number that `native_create`
+    // returns; zero means failure, or the host for a parent. The record
+    // formats are in `web/wire.zig`.
+
+    /// Makes the element of the spec record and the value record, for the
+    /// widget with this 64-bit ID (in two halves). Returns its handle.
+    extern "fabrum" fn native_create(id_lo: u32, id_hi: u32, spec_ptr: [*]const u8, spec_len: u32, value_ptr: [*]const u8, value_len: u32, parent: u32) u32;
+    extern "fabrum" fn native_update(handle: u32, spec_ptr: [*]const u8, spec_len: u32) void;
+    extern "fabrum" fn native_destroy(handle: u32) void;
+    extern "fabrum" fn native_set_frame(handle: u32, x: f32, y: f32, w: f32, h: f32) void;
+    extern "fabrum" fn native_set_content_size(handle: u32, w: f32, h: f32) void;
+    /// Scrolls a container: sets the offset of its scrolling element. The
+    /// element reports the new offset as a scroll event.
+    extern "fabrum" fn native_scroll_to(handle: u32, x: f32, y: f32) void;
+    /// Writes the natural size as two `f32`. A negative limit means none.
+    extern "fabrum" fn native_measure(handle: u32, max_width: f32, max_height: f32, out: *[2]f32) void;
+    extern "fabrum" fn native_set_value(handle: u32, ptr: [*]const u8, len: u32) void;
+    extern "fabrum" fn native_composing(handle: u32) u32;
+    extern "fabrum" fn native_can_focus(handle: u32) u32;
+    /// Gives focus to the handle's element, or to the canvas (kind 1), or
+    /// takes it from every control (kind 2).
+    extern "fabrum" fn native_focus(kind: u32, handle: u32) void;
+    /// Stacks the elements and canvas layers: a scene record.
+    /// Returns nonzero if a canvas layer was cleared, so that every layer must be drawn whole.
+    extern "fabrum" fn native_present(ptr: [*]const u8, len: u32) u32;
+    /// Writes the theme as ten `u32`: seven colors, two `f32` (font size,
+    /// control height) and a flags word (1 dark, 2 full keyboard access).
+    extern "fabrum" fn native_theme(out: *[10]u32) void;
 };
 
 // the std.Io of the page: a clock, random bytes, and nothing else
@@ -165,11 +196,166 @@ fn panicToConsole(msg: []const u8, _: ?usize) noreturn {
 /// ```
 pub const panic = std.debug.FullPanic(panicToConsole);
 
-/// The native controls of the web platform. There are none yet:
-/// `Runtime.Options.native` is null, so `app.widgets` are drawn by
-/// fabrum. DOM controls are added as siblings of the canvas layers.
+/// The native controls of the web platform: DOM elements that the page's
+/// script (`web/controls.js`) makes, behind `app.native.Backend`. Every call
+/// goes through an import (see `imports`), with the spec and value in the
+/// wire format (`web/wire.zig`). A handle is the script's number for the
+/// element.
+///
+/// Menu items, alerts and widgets from a catalogue get a handle and no
+/// element: services come with the web services work.
 pub const Backend = struct {
-    pub const native_controls = false;
+    gpa: Allocator,
+    /// The buffer of the record being written. Calls do not nest.
+    out: wire.Writer,
+    /// Whether a container's content size changed: its canvas layers are
+    /// new, and every layer is drawn whole in the next frame.
+    redraw_all: bool = false,
+
+    pub fn init(gpa: Allocator) Backend {
+        return .{ .gpa = gpa, .out = .init(gpa) };
+    }
+
+    pub fn deinit(self: *Backend) void {
+        self.out.deinit();
+    }
+
+    pub fn backend(self: *Backend) native.Backend {
+        return .{ .ptr = self, .vtable = &vtable };
+    }
+
+    const vtable: native.Backend.VTable = .{
+        .create = create,
+        .update = update,
+        .destroy = destroy,
+        .setFrame = setFrame,
+        .setContentSize = setContentSize,
+        .measure = measure,
+        .setValue = setValue,
+        .composing = composing,
+        .canFocus = canFocus,
+        .focus = focus,
+        .present = present,
+        .theme = theme_,
+        .reparent = reparent,
+        .scrollTo = scrollTo,
+    };
+
+    fn cast(ptr: *anyopaque) *Backend {
+        return @ptrCast(@alignCast(ptr));
+    }
+
+    fn raw(handle: native.Handle) u32 {
+        return @intCast(@intFromEnum(handle));
+    }
+
+    fn create(ptr: *anyopaque, id: native.Id, spec: *const native.Spec, value: *const native.Value, parent: ?native.Handle) native.Backend.Error!native.Handle {
+        const self = cast(ptr);
+        self.out.clear();
+        try self.out.spec(spec);
+        const spec_len = self.out.bytes.items.len;
+        try self.out.value(value);
+        const bytes = self.out.bytes.items;
+        const handle = imports.native_create(
+            @truncate(id),
+            @truncate(id >> 32),
+            bytes.ptr,
+            @intCast(spec_len),
+            bytes[spec_len..].ptr,
+            @intCast(bytes.len - spec_len),
+            if (parent) |p| raw(p) else 0,
+        );
+        if (handle == 0) return error.NativeCreateFailed;
+        return @enumFromInt(handle);
+    }
+
+    fn update(ptr: *anyopaque, handle: native.Handle, _: *const native.Spec, new: *const native.Spec) void {
+        const self = cast(ptr);
+        self.out.clear();
+        self.out.spec(new) catch return std.log.err("fabrum: out of memory updating a control", .{});
+        imports.native_update(raw(handle), self.out.bytes.items.ptr, @intCast(self.out.bytes.items.len));
+    }
+
+    fn destroy(_: *anyopaque, handle: native.Handle) void {
+        imports.native_destroy(raw(handle));
+    }
+
+    fn setFrame(_: *anyopaque, handle: native.Handle, frame: Rect) void {
+        imports.native_set_frame(raw(handle), frame.x, frame.y, frame.w, frame.h);
+    }
+
+    fn setContentSize(ptr: *anyopaque, handle: native.Handle, size: Vec2) void {
+        cast(ptr).redraw_all = true;
+        imports.native_set_content_size(raw(handle), size.x, size.y);
+    }
+
+    fn scrollTo(_: *anyopaque, handle: native.Handle, offset: Vec2) void {
+        imports.native_scroll_to(raw(handle), offset.x, offset.y);
+    }
+
+    fn measure(_: *anyopaque, handle: native.Handle, constraints: fabrum.layout.Constraints) Vec2 {
+        var out: [2]f32 = .{ 0, 0 };
+        imports.native_measure(raw(handle), constraints.max_width orelse -1, constraints.max_height orelse -1, &out);
+        if (!std.math.isFinite(out[0]) or !std.math.isFinite(out[1])) return .zero;
+        return .init(out[0], out[1]);
+    }
+
+    fn setValue(ptr: *anyopaque, handle: native.Handle, value: *const native.Value) void {
+        const self = cast(ptr);
+        self.out.clear();
+        self.out.value(value) catch return std.log.err("fabrum: out of memory writing a value", .{});
+        imports.native_set_value(raw(handle), self.out.bytes.items.ptr, @intCast(self.out.bytes.items.len));
+    }
+
+    fn composing(_: *anyopaque, handle: native.Handle) bool {
+        return imports.native_composing(raw(handle)) != 0;
+    }
+
+    fn canFocus(_: *anyopaque, handle: native.Handle) bool {
+        return imports.native_can_focus(raw(handle)) != 0;
+    }
+
+    fn focus(_: *anyopaque, target: native.FocusTarget) void {
+        switch (target) {
+            .native => |handle| imports.native_focus(0, raw(handle)),
+            .canvas => imports.native_focus(1, 0),
+            .none => imports.native_focus(2, 0),
+        }
+    }
+
+    fn present(ptr: *anyopaque, scene: *const native.Scene) void {
+        const self = cast(ptr);
+        self.out.clear();
+        self.out.scene(scene) catch return std.log.err("fabrum: out of memory presenting a scene", .{});
+        if (imports.native_present(self.out.bytes.items.ptr, @intCast(self.out.bytes.items.len)) != 0) self.redraw_all = true;
+    }
+
+    /// The page keeps the view in its host: `present` puts every element in
+    /// its parent, taking it out of the old one.
+    fn reparent(_: *anyopaque, _: native.Handle, _: ?native.Handle) void {}
+
+    fn theme_(_: *anyopaque) native.Theme {
+        var out: [10]u32 = undefined;
+        imports.native_theme(&out);
+        const color = struct {
+            fn of(rgba: u32) Color {
+                return .rgba(@truncate(rgba), @truncate(rgba >> 8), @truncate(rgba >> 16), @truncate(rgba >> 24));
+            }
+        }.of;
+        return .{
+            .accent = color(out[0]),
+            .text = color(out[1]),
+            .secondary_text = color(out[2]),
+            .window_background = color(out[3]),
+            .control_background = color(out[4]),
+            .separator = color(out[5]),
+            .focus_ring = color(out[6]),
+            .font_size = @bitCast(out[7]),
+            .control_height = @bitCast(out[8]),
+            .full_keyboard_access = out[9] & 2 != 0,
+            .dark = out[9] & 1 != 0,
+        };
+    }
 };
 
 /// The widgets of the web platform: the common set, drawn.
@@ -186,6 +372,9 @@ pub const Flags = struct {
     /// The device is a Mac or an iPhone or iPad: the editing keys are macOS's,
     /// and Command is the shortcut key.
     pub const apple: u32 = 8;
+    /// The page makes DOM controls for `app.widgets`. Without it, they are
+    /// drawn.
+    pub const native_controls: u32 = 16;
 };
 
 /// The look of drawn widgets on the web, for the user's color scheme.
@@ -252,6 +441,12 @@ pub fn App(comptime RootComponent: type) type {
         /// Frames run, for tests: an idle page runs none.
         frames: u32 = 0,
         shown_cursor: input.Cursor = .default,
+        /// The DOM controls, when the page makes them.
+        controls: Backend,
+        native_controls: bool,
+        /// Which regions of each canvas layer changed (DOM controls only:
+        /// without them there is one layer and the runtime's damage).
+        canvas_damage: native.CanvasDamage = .{},
 
         const Self = @This();
         pub const Root = RootComponent;
@@ -259,18 +454,26 @@ pub fn App(comptime RootComponent: type) type {
 
         pub fn init(self: *Self, gpa: Allocator, props: Root.Props, viewport: Vec2, flags: u32, options: Options) !void {
             const look = theme(flags & Flags.dark != 0);
+            const controls = flags & Flags.native_controls != 0;
             self.* = .{
                 .gpa = gpa,
                 .renderer = try .init(gpa),
                 .runtime = undefined,
                 .props = props,
                 .viewport = viewport,
+                .controls = .init(gpa),
+                .native_controls = controls,
             };
             errdefer self.renderer.deinit();
-            const bg = look.window_background;
-            imports.set_background(@as(u32, bg.r) | @as(u32, bg.g) << 8 | @as(u32, bg.b) << 16 | @as(u32, bg.a) << 24);
+            errdefer self.controls.deinit();
+            // with controls, the page sets the background from its own theme
+            if (!controls) {
+                const bg = look.window_background;
+                imports.set_background(@as(u32, bg.r) | @as(u32, bg.g) << 8 | @as(u32, bg.b) << 16 | @as(u32, bg.a) << 24);
+            }
             self.runtime = try .init(gpa, .{
                 .io = io,
+                .native = if (controls) self.controls.backend() else null,
                 .text_context = self.renderer.text_context,
                 .platform = .{ .ptr = self, .vtable = &platform_vtable },
                 .capabilities = capabilities(flags),
@@ -284,6 +487,8 @@ pub fn App(comptime RootComponent: type) type {
 
         pub fn deinit(self: *Self) void {
             self.runtime.deinit();
+            self.canvas_damage.deinit(self.gpa);
+            self.controls.deinit();
             self.renderer.deinit();
             self.* = undefined;
         }
@@ -318,6 +523,11 @@ pub fn App(comptime RootComponent: type) type {
                 std.log.err("fabrum: frame failed: {t}", .{err});
                 return false;
             };
+            if (self.native_controls) {
+                const drew = self.drawScene();
+                self.updateCursor();
+                return drew;
+            }
             const damage = self.runtime.damage() catch |err| {
                 std.log.err("fabrum: damage failed: {t}", .{err});
                 return false;
@@ -334,13 +544,42 @@ pub fn App(comptime RootComponent: type) type {
         }
 
         fn draw(self: *Self, commands: []const fabrum.layout.RenderCommand, damage: ?[]const Rect) bool {
-            // layer 0 holds all the drawn content, until native controls need more layers
+            // without native controls, layer 0 holds all the drawn content
             fabrum.layout.draw(&self.renderer, commands, .canvas2d, 0, damage) catch |err| {
                 std.log.err("fabrum: draw failed: {t}", .{err});
                 self.full_redraw = true;
                 return false;
             };
             return true;
+        }
+
+        /// Draws every canvas layer of the frame's scene: each in its own
+        /// `<canvas>`, where it changed. The page stacked the layers with
+        /// the DOM controls when the scene was presented.
+        fn drawScene(self: *Self) bool {
+            const scene = self.runtime.scene();
+            const everything = self.full_redraw or self.controls.redraw_all;
+            self.full_redraw = false;
+            self.controls.redraw_all = false;
+            var drew = false;
+            for (scene.layers, 0..) |layer, index| {
+                // always update: the damage must follow what the canvas shows
+                const regions = self.canvas_damage.update(self.gpa, scene, index) catch |err| {
+                    std.log.err("fabrum: damage failed: {t}", .{err});
+                    self.full_redraw = true;
+                    return drew;
+                };
+                if (!everything and regions.len == 0) continue;
+                self.renderer.layer_offset = layer.offset;
+                fabrum.layout.draw(&self.renderer, layer.commands, .canvas2d, @intCast(index), if (everything) null else regions) catch |err| {
+                    std.log.err("fabrum: draw failed: {t}", .{err});
+                    self.full_redraw = true;
+                    return drew;
+                };
+                drew = true;
+            }
+            self.renderer.layer_offset = .zero;
+            return drew;
         }
 
         fn updateCursor(self: *Self) void {
@@ -426,6 +665,27 @@ pub fn App(comptime RootComponent: type) type {
                 std.log.err("fabrum: text input failed: {t}", .{err});
                 return false;
             };
+        }
+
+        /// What the user did to a DOM control: see `native.Event`.
+        pub fn nativeEvent(self: *Self, id: native.Id, event: native.Event) void {
+            self.runtime.nativeEvent(id, event) catch |err| std.log.err("fabrum: native event failed: {t}", .{err});
+        }
+
+        /// Whether drawn content in canvas layer `layer` is at `point`, in
+        /// the layer's view (its `<canvas>`), so that the page gives it
+        /// the pointer rather than a DOM control below it.
+        pub fn layerHits(self: *Self, layer: u32, point: Vec2) bool {
+            const scene = self.runtime.scene();
+            if (layer >= scene.layers.len) return false;
+            const l = scene.layers[layer];
+            return l.hits(l.offset.add(point));
+        }
+
+        /// Whether Tab (or Shift-Tab) would wrap around, so that the page
+        /// can give the keyboard to what is around the app.
+        pub fn focusWraps(self: *Self, forward: bool) bool {
+            return self.runtime.focusWraps(if (forward) .next else .previous);
         }
 
         /// Moves keyboard focus to the next or previous element in the Tab order.
@@ -515,6 +775,38 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
             if (started) instance.focusMove(forward != 0);
         }
 
+        /// An event of the control with ID `id_lo | id_hi << 32`. `kind`
+        /// is 0 activate, 1 toggle (`a` is 0 or 1), 2 number (`a`), 3 text
+        /// (`ptr` and `len`), 4 select (`a` is the index), 5 submit, 6 focus
+        /// (`a` is 0 or 1), 7 composition end, 8 scroll (`a` and `b` are the
+        /// offset). Returns 0 for an unknown kind.
+        fn nativeEvent(id_lo: u32, id_hi: u32, kind: u32, a: f64, b: f64, ptr: [*]const u8, len: u32) callconv(.c) u32 {
+            if (!started) return 0;
+            const id = @as(u64, id_lo) | @as(u64, id_hi) << 32;
+            const event: native.Event = switch (kind) {
+                0 => .activate,
+                1 => .{ .toggle = a != 0 },
+                2 => .{ .number = a },
+                3 => .{ .text = ptr[0..len] },
+                4 => .{ .select = @intFromFloat(@max(a, 0)) },
+                5 => .submit,
+                6 => .{ .focus = a != 0 },
+                7 => .composition_end,
+                8 => .{ .scroll = .init(@floatCast(a), @floatCast(b)) },
+                else => return 0,
+            };
+            instance.nativeEvent(id, event);
+            return 1;
+        }
+
+        fn focusWraps(forward: u32) callconv(.c) u32 {
+            return if (started and instance.focusWraps(forward != 0)) 1 else 0;
+        }
+
+        fn layerHits(layer: u32, x: f32, y: f32) callconv(.c) u32 {
+            return if (started and instance.layerHits(layer, vec(x, y))) 1 else 0;
+        }
+
         fn scratchPtr() callconv(.c) [*]u8 {
             return &scratch;
         }
@@ -542,6 +834,9 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
         @export(&exports.key, .{ .name = "fabrum_key" });
         @export(&exports.text, .{ .name = "fabrum_text" });
         @export(&exports.focusMove, .{ .name = "fabrum_focus_move" });
+        @export(&exports.nativeEvent, .{ .name = "fabrum_native_event" });
+        @export(&exports.focusWraps, .{ .name = "fabrum_focus_wraps" });
+        @export(&exports.layerHits, .{ .name = "fabrum_layer_hits" });
         @export(&exports.scratchPtr, .{ .name = "fabrum_scratch" });
         @export(&exports.alloc, .{ .name = "fabrum_alloc" });
         @export(&exports.free, .{ .name = "fabrum_free" });
@@ -550,4 +845,5 @@ pub fn exportApp(comptime Root: type, comptime props: Root.Props, comptime optio
 
 test {
     _ = keys;
+    _ = wire;
 }
