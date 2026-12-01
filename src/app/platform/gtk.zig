@@ -65,6 +65,35 @@ const CHost = extern struct {
     event: *const fn (ctx: *anyopaque, id: u64, kind: EventKind, number: f64, text: ?[*]const u8, len: usize) callconv(.c) void,
     should_close: *const fn (ctx: *anyopaque, quit: c_int) callconv(.c) bool,
     will_terminate: *const fn (ctx: *anyopaque) callconv(.c) void,
+    ax_state: *const fn (ctx: *anyopaque, enabled: c_int) callconv(.c) void,
+    ax_action: *const fn (ctx: *anyopaque, id: u64, action: c_int, argument: f64) callconv(.c) bool,
+};
+
+/// One node of the accessibility tree, as in shell.c. Strings are valid for
+/// the call.
+const CAxNode = extern struct {
+    id: u64,
+    parent: u64,
+    owner: u64,
+    native: u64,
+    role: c_int,
+    flags: c_uint,
+    actions: c_uint,
+    level: c_uint,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    index: c_long,
+    count: c_long,
+    label: [*]const u8,
+    label_len: usize,
+    value_kind: c_int,
+    text: [*]const u8,
+    text_len: usize,
+    now: f64,
+    min: f64,
+    max: f64,
 };
 
 const TextCallback = *const fn (ctx: ?*anyopaque, text: ?[*]const u8, len: usize) callconv(.c) void;
@@ -181,6 +210,10 @@ extern fn fabrum_gtk_window_release(window: *anyopaque) callconv(.c) void;
 extern fn fabrum_gtk_present(window: *anyopaque) callconv(.c) void;
 extern fn fabrum_gtk_run() callconv(.c) noreturn;
 extern fn fabrum_gtk_request_frame(window: *anyopaque) callconv(.c) void;
+extern fn fabrum_gtk_ax_update(window: *anyopaque, nodes: [*]const CAxNode, count: usize, focused: u64) callconv(.c) void;
+extern fn fabrum_gtk_ax_dump(window: *anyopaque, out: [*]u8, cap: usize) callconv(.c) usize;
+extern fn fabrum_gtk_ax_perform(window: *anyopaque, label: [*:0]const u8, action: c_int) callconv(.c) bool;
+extern fn fabrum_gtk_ax_enable(window: *anyopaque) callconv(.c) void;
 extern fn fabrum_gtk_schedule_frame(window: *anyopaque, delay_ms: c_uint) callconv(.c) void;
 extern fn fabrum_gtk_cancel_frame(window: *anyopaque) callconv(.c) void;
 extern fn fabrum_gtk_run_on_main(callback: *const fn (ctx: ?*anyopaque) callconv(.c) void, ctx: ?*anyopaque) callconv(.c) void;
@@ -713,6 +746,8 @@ pub fn WindowWith(comptime RootComponent: type, comptime CanvasRenderer: type, c
         owner: ?*ApplicationWith(CanvasRenderer) = null,
         id: app.WindowId = undefined,
         native_window: *anyopaque,
+        /// The accessibility tree handed to GTK, reused between frames.
+        ax_nodes: std.ArrayList(CAxNode) = .empty,
         alive: bool = true,
         lifetime: *Lifetime,
 
@@ -823,6 +858,8 @@ pub fn WindowWith(comptime RootComponent: type, comptime CanvasRenderer: type, c
                 .event = event,
                 .should_close = shouldClose,
                 .will_terminate = willTerminate,
+                .ax_state = axState,
+                .ax_action = axAction,
             };
         }
         pub fn run(self: *Self) noreturn {
@@ -838,6 +875,7 @@ pub fn WindowWith(comptime RootComponent: type, comptime CanvasRenderer: type, c
             self.runtime.cancelTasks();
             fabrum_gtk_close_now(self.native_window);
             self.runtime.deinit();
+            self.ax_nodes.deinit(self.backend.gpa);
             self.backend.deinit();
             self.renderer.deinit();
             fabrum_gtk_window_release(self.native_window);
@@ -869,7 +907,67 @@ pub fn WindowWith(comptime RootComponent: type, comptime CanvasRenderer: type, c
                 std.log.err("frame failed: {t}", .{err});
                 return;
             };
+            self.sendAccessibility();
             self.afterInput();
+        }
+
+        /// Assistive technology asked for the tree: the first query of a
+        /// client on the canvas. The first frame after it has the tree.
+        fn axState(ctx: *anyopaque, enabled: c_int) callconv(.c) void {
+            const self = cast(ctx);
+            self.runtime.setAccessibility(enabled != 0);
+            fabrum_gtk_request_frame(self.native_window);
+        }
+
+        /// Does what assistive technology asked of a node: its message goes
+        /// through the element's handler, as a click does.
+        fn axAction(ctx: *anyopaque, id: u64, action: c_int, argument: f64) callconv(.c) bool {
+            const self = cast(ctx);
+            const kind = std.enums.fromInt(app.a11y.ActionKind, action) orelse return false;
+            self.runtime.accessibilityAction(id, kind, if (kind == .set_value) argument else null) catch return false;
+            self.afterInput();
+            return true;
+        }
+
+        /// Gives GTK the tree after a frame that changed it. GTK keeps its
+        /// widgets by node ID and tells assistive technology of the changes.
+        fn sendAccessibility(self: *Self) void {
+            if (!self.runtime.accessibilityEnabled()) return;
+            if (self.runtime.accessibilityDiff().isEmpty()) return;
+            const tree = self.runtime.accessibilityTree();
+            self.ax_nodes.clearRetainingCapacity();
+            self.ax_nodes.ensureTotalCapacity(self.backend.gpa, tree.nodes.len) catch return;
+            for (tree.nodes) |n| {
+                self.ax_nodes.appendAssumeCapacity(.{
+                    .id = n.id,
+                    .parent = n.parent,
+                    .owner = n.owner,
+                    .native = n.native orelse 0,
+                    .role = @intFromEnum(n.role),
+                    .flags = n.flagBits(),
+                    .actions = n.actionBits(),
+                    .level = n.level,
+                    .x = n.frame.x,
+                    .y = n.frame.y,
+                    .w = n.frame.w,
+                    .h = n.frame.h,
+                    .index = if (n.index) |i| @intCast(i) else -1,
+                    .count = if (n.count) |c| @intCast(c) else -1,
+                    .label = n.label.ptr,
+                    .label_len = n.label.len,
+                    .value_kind = switch (n.value) {
+                        .none => 0,
+                        .text => 1,
+                        .number => 2,
+                    },
+                    .text = if (n.value == .text) n.value.text.ptr else n.label.ptr,
+                    .text_len = if (n.value == .text) n.value.text.len else 0,
+                    .now = if (n.value == .number) n.value.number.now else 0,
+                    .min = if (n.value == .number) n.value.number.min else 0,
+                    .max = if (n.value == .number) n.value.number.max else 0,
+                });
+            }
+            fabrum_gtk_ax_update(self.native_window, self.ax_nodes.items.ptr, self.ax_nodes.items.len, tree.focused);
         }
 
         fn drawLayer(ctx: *anyopaque, layer: c_uint, cr: *CairoContext, width: f64, height: f64) callconv(.c) void {
@@ -1285,6 +1383,25 @@ pub const automation = struct {
     /// per point, or the screen's if null, through the widget's paintable.
     pub fn snapshot(self: @This(), path: [:0]const u8, scale: ?f64) error{SnapshotFailed}!void {
         if (!fabrum_gtk_snapshot(self.window, path, scale orelse 0)) return error.SnapshotFailed;
+    }
+
+    /// The drawn nodes in the accessibility tree of the window as GTK holds
+    /// them, one for each line: `depth` spaces, then `gtk role|label|flags|
+    /// actions` (the numbers are the `GtkAccessibleRole`, `Node.flagBits` and
+    /// `Node.actionBits`).
+    pub fn accessibilityDump(self: @This(), buffer: []u8) []const u8 {
+        return buffer[0..fabrum_gtk_ax_dump(self.window, buffer.ptr, buffer.len)];
+    }
+
+    /// Asks for the tree, as the first query of assistive technology does.
+    pub fn accessibilityEnable(self: @This()) void {
+        fabrum_gtk_ax_enable(self.window);
+    }
+
+    /// Does an action of the node with `label` through the GAction that an
+    /// AT-SPI client calls with `doAction`. Returns whether it found it.
+    pub fn accessibilityPerform(self: @This(), label: [:0]const u8, action: app.a11y.ActionKind) bool {
+        return fabrum_gtk_ax_perform(self.window, label, @intFromEnum(action));
     }
 
     pub fn click(handle: native.Handle) void {

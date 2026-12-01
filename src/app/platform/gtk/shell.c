@@ -62,6 +62,10 @@ typedef struct {
     // Whether the window may close (`quit` 0) or the app quit (1) now.
     bool (*should_close)(void *ctx, int quit);
     void (*will_terminate)(void *ctx);
+    // Assistive technology asked for the accessibility tree (`enabled` 1).
+    void (*ax_state)(void *ctx, int enabled);
+    // Assistive technology did `action` (an `ActionKind`) to node `id`.
+    bool (*ax_action)(void *ctx, uint64_t id, int action, double argument);
 } fabrum_gtk_host;
 
 // Called with text, or NULL for none, valid for the call.
@@ -217,7 +221,15 @@ struct WindowState {
     double draw_scale;
     // How many canvas draws ran, and how long they took.
     uint64_t draw_count, draw_microseconds;
+    // The accessibility nodes of drawn content by ID, and whether the
+    // runtime builds the tree.
+    GHashTable *ax_nodes;
+    bool ax_on;
+    uint64_t ax_focused;
 };
+
+// Lets the accessibility nodes of a window forget it (defined below).
+static void ax_detach_all(WindowState *s);
 
 static WindowState *retain_window(WindowState *s) {
     atomic_fetch_add(&s->references, 1);
@@ -226,6 +238,7 @@ static WindowState *retain_window(WindowState *s) {
 void fabrum_gtk_window_release(WindowState *s) {
     if (atomic_fetch_sub(&s->references, 1) != 1) return;
     if (windows) g_ptr_array_remove(windows, s);
+    ax_detach_all(s);
     // GTK alert completion still owns its transient child until choose_finish.
     // Keep the hidden parent alive until all async native owners have drained.
     if (s->window) gtk_window_destroy(s->window);
@@ -356,6 +369,636 @@ static int layer_of(GtkWidget *widget) {
     return data ? GPOINTER_TO_INT(data) - 1 : -1;
 }
 
+// Accessibility of drawn content
+//
+// Drawn nodes (`a11y.zig`) are small widgets that draw nothing: a
+// `FabrumNode` for each node, a child of its parent node or of the base
+// canvas. GTK makes the AT-SPI objects from the widget tree. A widget
+// is needed because GTK offers the Action interface of AT-SPI for widgets
+// only: the actions of a node are GActions of the widget. The base canvas
+// is a `FabrumCanvas`, a drawing area that lays out these children.
+// A GTK older than 4.14 has no `GtkAccessibleText`, so its text nodes are
+// plain nodes with a label, see `FABRUM_HAS_ACCESSIBLE_TEXT`.
+
+#if GTK_CHECK_VERSION(4, 14, 0)
+#define FABRUM_HAS_ACCESSIBLE_TEXT 1
+#endif
+
+// The roles, flags and actions of a node, as in `a11y.zig`.
+enum {
+    AXR_NONE, AXR_GROUP, AXR_TEXT, AXR_HEADING, AXR_IMAGE, AXR_BUTTON, AXR_LINK, AXR_CHECKBOX, AXR_SWITCH,
+    AXR_RADIO, AXR_SLIDER, AXR_PROGRESS, AXR_TEXT_INPUT, AXR_SPIN_BUTTON, AXR_POPUP_BUTTON, AXR_LIST,
+    AXR_LIST_ITEM, AXR_TAB, AXR_DIALOG, AXR_MENU, AXR_MENU_ITEM, AXR_NATIVE,
+};
+enum {
+    AXF_CHECKED_PRESENT = 1u << 0, AXF_CHECKED = 1u << 1, AXF_SELECTED_PRESENT = 1u << 2, AXF_SELECTED = 1u << 3,
+    AXF_EXPANDED_PRESENT = 1u << 4, AXF_EXPANDED = 1u << 5, AXF_DISABLED = 1u << 6, AXF_BUSY = 1u << 7,
+    AXF_FOCUSABLE = 1u << 8, AXF_FOCUSED = 1u << 9, AXF_NATIVE = 1u << 10, AXF_INDEX_PRESENT = 1u << 11,
+    AXF_COUNT_PRESENT = 1u << 12, AXF_LINK = 1u << 13, AXF_DOM_TEXT = 1u << 14,
+};
+enum { AXA_PRESS, AXA_FOCUS, AXA_INCREMENT, AXA_DECREMENT, AXA_SET_VALUE, AXA_SCROLL_INTO_VIEW, AXA_COUNT };
+static const char *const ax_action_names[AXA_COUNT] = { "press", "focus", "increment", "decrement", "set-value", "scroll-into-view" };
+
+// One node of the tree, as in gtk.zig. Strings are valid for the call.
+typedef struct {
+    uint64_t id, parent, owner, native;
+    int role;
+    unsigned flags, actions, level;
+    double x, y, w, h;
+    long index, count;
+    const char *label;
+    size_t label_len;
+    int value_kind; // 0 none, 1 text, 2 number
+    const char *text;
+    size_t text_len;
+    double now, min, max;
+} fabrum_gtk_ax_node;
+
+typedef struct _FabrumNode {
+    GtkWidget parent_instance;
+    uint64_t id;
+    WindowState *window;
+    int ax_role;
+    // In window points.
+    double x, y, w, h;
+    unsigned flags, actions, level;
+    long index, count;
+    int value_kind;
+    double now, min, max;
+    char *label, *text;
+    GSimpleAction *action[AXA_COUNT];
+    // While a tree is applied.
+    uint64_t seen;
+    struct _FabrumNode *last_child;
+} FabrumNode;
+typedef struct { GtkWidgetClass parent_class; } FabrumNodeClass;
+typedef struct { FabrumNode parent_instance; } FabrumTextNode;
+typedef struct { FabrumNodeClass parent_class; } FabrumTextNodeClass;
+typedef struct { FabrumNode parent_instance; } FabrumRangeNode;
+typedef struct { FabrumNodeClass parent_class; } FabrumRangeNodeClass;
+
+GType fabrum_node_get_type(void);
+GType fabrum_text_node_get_type(void);
+GType fabrum_range_node_get_type(void);
+#define FABRUM_TYPE_NODE (fabrum_node_get_type())
+#define FABRUM_NODE(o) G_TYPE_CHECK_INSTANCE_CAST((o), FABRUM_TYPE_NODE, FabrumNode)
+#define FABRUM_IS_NODE(o) G_TYPE_CHECK_INSTANCE_TYPE((o), FABRUM_TYPE_NODE)
+
+typedef struct {
+    GtkDrawingArea parent_instance;
+    WindowState *window;
+    // Whether this canvas holds the accessibility tree of the window.
+    bool root;
+    uint64_t seen;
+    FabrumNode *last_child;
+} FabrumCanvas;
+typedef struct { GtkDrawingAreaClass parent_class; } FabrumCanvasClass;
+GType fabrum_canvas_get_type(void);
+#define FABRUM_TYPE_CANVAS (fabrum_canvas_get_type())
+#define FABRUM_CANVAS(o) G_TYPE_CHECK_INSTANCE_CAST((o), FABRUM_TYPE_CANVAS, FabrumCanvas)
+#define FABRUM_IS_CANVAS(o) G_TYPE_CHECK_INSTANCE_TYPE((o), FABRUM_TYPE_CANVAS)
+
+static GtkWidget *canvas_at(WindowState *s, unsigned layer);
+
+static void ax_sync_focus(WindowState *s);
+
+static void allocate_nodes(GtkWidget *widget, double origin_x, double origin_y) {
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
+        if (!FABRUM_IS_NODE(child)) continue;
+        FabrumNode *node = FABRUM_NODE(child);
+        graphene_point_t at = GRAPHENE_POINT_INIT((float)(node->x - origin_x), (float)(node->y - origin_y));
+        gtk_widget_allocate(child, MAX(0, (int)ceil(node->w)), MAX(0, (int)ceil(node->h)), -1, gsk_transform_translate(NULL, &at));
+    }
+}
+
+static void unparent_nodes(GtkWidget *widget) {
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(widget))) gtk_widget_unparent(child);
+}
+
+// FabrumNode
+
+static GtkAccessibleInterface *node_parent_accessible;
+
+static gboolean node_platform_state(GtkAccessible *accessible, GtkAccessiblePlatformState state) {
+    FabrumNode *node = FABRUM_NODE(accessible);
+    switch (state) {
+    case GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSABLE:
+        return (node->flags & AXF_FOCUSABLE) != 0;
+    default:
+        // the focused state is the widget's own: the focused node has GTK focus
+        return node_parent_accessible->get_platform_state(accessible, state);
+    }
+}
+
+static void node_accessible_init(GtkAccessibleInterface *iface) {
+    node_parent_accessible = g_type_interface_peek_parent(iface);
+    iface->get_platform_state = node_platform_state;
+}
+
+G_DEFINE_TYPE_WITH_CODE(FabrumNode, fabrum_node, GTK_TYPE_WIDGET, G_IMPLEMENT_INTERFACE(GTK_TYPE_ACCESSIBLE, node_accessible_init))
+
+static void node_measure(GtkWidget *widget, GtkOrientation orientation, int for_size, int *minimum, int *natural, int *minimum_baseline, int *natural_baseline) {
+    (void)widget; (void)orientation; (void)for_size;
+    *minimum = *natural = 0;
+    *minimum_baseline = *natural_baseline = -1;
+}
+
+static void node_size_allocate(GtkWidget *widget, int width, int height, int baseline) {
+    (void)width; (void)height; (void)baseline;
+    FabrumNode *node = FABRUM_NODE(widget);
+    allocate_nodes(widget, node->x, node->y);
+}
+
+static void node_dispose(GObject *object) {
+    FabrumNode *node = FABRUM_NODE(object);
+    unparent_nodes(GTK_WIDGET(object));
+    if (node->window && node->window->ax_nodes) g_hash_table_remove(node->window->ax_nodes, &node->id);
+    node->window = NULL;
+    for (int i = 0; i < AXA_COUNT; i++) g_clear_object(&node->action[i]);
+    G_OBJECT_CLASS(fabrum_node_parent_class)->dispose(object);
+}
+
+static void node_finalize(GObject *object) {
+    FabrumNode *node = FABRUM_NODE(object);
+    g_free(node->label);
+    g_free(node->text);
+    G_OBJECT_CLASS(fabrum_node_parent_class)->finalize(object);
+}
+
+static void fabrum_node_class_init(FabrumNodeClass *class) {
+    GObjectClass *object_class = G_OBJECT_CLASS(class);
+    GtkWidgetClass *widget_class = GTK_WIDGET_CLASS(class);
+    object_class->dispose = node_dispose;
+    object_class->finalize = node_finalize;
+    widget_class->measure = node_measure;
+    widget_class->size_allocate = node_size_allocate;
+}
+
+static void node_action_activated(GSimpleAction *action, GVariant *parameter, gpointer data) {
+    FabrumNode *node = data;
+    (void)parameter;
+    WindowState *s = node->window;
+    if (!s || s->closed) return;
+    int kind = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(action), "fabrum-action"));
+    s->host.ax_action(s->host.ctx, node->id, kind, 0);
+    if (kind == AXA_FOCUS && s->ax_nodes) {
+        // GTK focus follows at once; the next frame says where the focus is
+        s->ax_focused = node->id;
+        ax_sync_focus(s);
+    }
+}
+
+static void fabrum_node_init(FabrumNode *node) {
+    GtkWidget *widget = GTK_WIDGET(node);
+    gtk_widget_set_can_target(widget, FALSE);
+    // only the focused node is focusable. Keys that reach it are the base
+    // canvas's: it is in layer 0.
+    gtk_widget_set_focusable(widget, FALSE);
+    g_object_set_data(G_OBJECT(widget), "fabrum-layer", GINT_TO_POINTER(1));
+    GSimpleActionGroup *group = g_simple_action_group_new();
+    for (int i = 0; i < AXA_COUNT; i++) {
+        node->action[i] = g_simple_action_new(ax_action_names[i], NULL);
+        g_object_set_data(G_OBJECT(node->action[i]), "fabrum-action", GINT_TO_POINTER(i));
+        g_simple_action_set_enabled(node->action[i], FALSE);
+        g_signal_connect(node->action[i], "activate", G_CALLBACK(node_action_activated), node);
+        g_action_map_add_action(G_ACTION_MAP(group), G_ACTION(node->action[i]));
+    }
+    gtk_widget_insert_action_group(widget, "fabrum", G_ACTION_GROUP(group));
+    g_object_unref(group);
+}
+
+// FabrumTextNode: the text of a node for the Text interface of AT-SPI.
+
+#ifdef FABRUM_HAS_ACCESSIBLE_TEXT
+static const char *text_node_text(GtkAccessibleText *self) {
+    FabrumNode *node = FABRUM_NODE(self);
+    // a text input's text is its value; the text of other nodes is the label
+    if (node->ax_role == AXR_TEXT_INPUT) return node->text ? node->text : "";
+    return node->label ? node->label : "";
+}
+
+static GBytes *text_node_contents(GtkAccessibleText *self, unsigned start, unsigned end) {
+    const char *text = text_node_text(self);
+    glong length = g_utf8_strlen(text, -1);
+    if (end > (unsigned)length) end = (unsigned)length;
+    if (start > end) start = end;
+    const char *from = g_utf8_offset_to_pointer(text, start);
+    const char *to = g_utf8_offset_to_pointer(text, end);
+    return g_bytes_new(from, (gsize)(to - from));
+}
+
+static GBytes *text_node_contents_at(GtkAccessibleText *self, unsigned offset, GtkAccessibleTextGranularity granularity, unsigned *start, unsigned *end) {
+    const char *text = text_node_text(self);
+    unsigned length = (unsigned)g_utf8_strlen(text, -1);
+    if (offset > length) offset = length;
+    unsigned from = 0, to = length;
+    if (granularity == GTK_ACCESSIBLE_TEXT_GRANULARITY_CHARACTER) {
+        from = offset;
+        to = MIN(offset + 1, length);
+    } else if (granularity == GTK_ACCESSIBLE_TEXT_GRANULARITY_WORD) {
+        // from the start of the word at `offset` to the start of the next
+        const char *p = g_utf8_offset_to_pointer(text, offset);
+        from = offset;
+        while (from > 0 && !g_unichar_isspace(g_utf8_get_char(g_utf8_offset_to_pointer(text, from - 1)))) from--;
+        to = offset;
+        while (to < length && !g_unichar_isspace(g_utf8_get_char(g_utf8_offset_to_pointer(text, to)))) to++;
+        while (to < length && g_unichar_isspace(g_utf8_get_char(g_utf8_offset_to_pointer(text, to)))) to++;
+        (void)p;
+    }
+    // sentence, line and paragraph: the whole text, as it is one paragraph
+    *start = from;
+    *end = to;
+    return text_node_contents(self, from, to);
+}
+
+static unsigned text_node_caret(GtkAccessibleText *self) {
+    (void)self;
+    return 0;
+}
+
+static gboolean text_node_selection(GtkAccessibleText *self, gsize *n_ranges, GtkAccessibleTextRange **ranges) {
+    (void)self;
+    *n_ranges = 0;
+    *ranges = NULL;
+    return FALSE;
+}
+
+static gboolean text_node_attributes(GtkAccessibleText *self, unsigned offset, gsize *n_ranges, GtkAccessibleTextRange **ranges, char ***names, char ***values) {
+    (void)self; (void)offset;
+    *n_ranges = 0;
+    *ranges = NULL;
+    *names = NULL;
+    *values = NULL;
+    return FALSE;
+}
+
+static void text_node_default_attributes(GtkAccessibleText *self, char ***names, char ***values) {
+    (void)self;
+    *names = g_new0(char *, 1);
+    *values = g_new0(char *, 1);
+}
+
+static void text_node_iface_init(GtkAccessibleTextInterface *iface) {
+    iface->get_contents = text_node_contents;
+    iface->get_contents_at = text_node_contents_at;
+    iface->get_caret_position = text_node_caret;
+    iface->get_selection = text_node_selection;
+    iface->get_attributes = text_node_attributes;
+    iface->get_default_attributes = text_node_default_attributes;
+}
+
+G_DEFINE_TYPE_WITH_CODE(FabrumTextNode, fabrum_text_node, FABRUM_TYPE_NODE, G_IMPLEMENT_INTERFACE(GTK_TYPE_ACCESSIBLE_TEXT, text_node_iface_init))
+#else
+G_DEFINE_TYPE(FabrumTextNode, fabrum_text_node, FABRUM_TYPE_NODE)
+#endif
+static void fabrum_text_node_class_init(FabrumTextNodeClass *class) { (void)class; }
+static void fabrum_text_node_init(FabrumTextNode *node) { (void)node; }
+
+// FabrumRangeNode: a number that assistive technology can set.
+
+static gboolean range_node_set_value(GtkAccessibleRange *self, double value) {
+    FabrumNode *node = FABRUM_NODE(self);
+    WindowState *s = node->window;
+    if (!s || s->closed || !(node->actions & (1u << AXA_SET_VALUE))) return FALSE;
+    return s->host.ax_action(s->host.ctx, node->id, AXA_SET_VALUE, value);
+}
+
+static void range_node_iface_init(GtkAccessibleRangeInterface *iface) {
+    iface->set_current_value = range_node_set_value;
+}
+
+G_DEFINE_TYPE_WITH_CODE(FabrumRangeNode, fabrum_range_node, FABRUM_TYPE_NODE, G_IMPLEMENT_INTERFACE(GTK_TYPE_ACCESSIBLE_RANGE, range_node_iface_init))
+static void fabrum_range_node_class_init(FabrumRangeNodeClass *class) { (void)class; }
+static void fabrum_range_node_init(FabrumRangeNode *node) { (void)node; }
+
+// FabrumCanvas
+
+static GtkAccessibleInterface *canvas_parent_accessible;
+
+static GtkAccessible *canvas_first_child(GtkAccessible *accessible) {
+    FabrumCanvas *canvas = FABRUM_CANVAS(accessible);
+    WindowState *s = canvas->window;
+    // The first query of assistive technology turns the tree on. The first
+    // frame after it makes the nodes, and GTK tells the client that they
+    // came.
+    if (canvas->root && s && !s->ax_on && !s->closed) {
+        s->ax_on = true;
+        s->host.ax_state(s->host.ctx, 1);
+    }
+    return canvas_parent_accessible->get_first_accessible_child(accessible);
+}
+
+static void canvas_accessible_init(GtkAccessibleInterface *iface) {
+    canvas_parent_accessible = g_type_interface_peek_parent(iface);
+    iface->get_first_accessible_child = canvas_first_child;
+}
+
+G_DEFINE_TYPE_WITH_CODE(FabrumCanvas, fabrum_canvas, GTK_TYPE_DRAWING_AREA, G_IMPLEMENT_INTERFACE(GTK_TYPE_ACCESSIBLE, canvas_accessible_init))
+
+static void canvas_size_allocate(GtkWidget *widget, int width, int height, int baseline) {
+    GTK_WIDGET_CLASS(fabrum_canvas_parent_class)->size_allocate(widget, width, height, baseline);
+    allocate_nodes(widget, 0, 0);
+}
+
+static void canvas_dispose(GObject *object) {
+    unparent_nodes(GTK_WIDGET(object));
+    G_OBJECT_CLASS(fabrum_canvas_parent_class)->dispose(object);
+}
+
+static void fabrum_canvas_class_init(FabrumCanvasClass *class) {
+    G_OBJECT_CLASS(class)->dispose = canvas_dispose;
+    GTK_WIDGET_CLASS(class)->size_allocate = canvas_size_allocate;
+}
+
+static void fabrum_canvas_init(FabrumCanvas *canvas) { (void)canvas; }
+
+static void ax_detach_all(WindowState *s) {
+    if (!s->ax_nodes) return;
+    GHashTableIter it;
+    gpointer value;
+    g_hash_table_iter_init(&it, s->ax_nodes);
+    while (g_hash_table_iter_next(&it, NULL, &value)) ((FabrumNode *)value)->window = NULL;
+    g_hash_table_destroy(s->ax_nodes);
+    s->ax_nodes = NULL;
+}
+
+// Applying a tree
+
+static GtkAccessibleRole ax_gtk_role(int role) {
+    switch (role) {
+    case AXR_GROUP: return GTK_ACCESSIBLE_ROLE_GROUP;
+    case AXR_TEXT: return GTK_ACCESSIBLE_ROLE_LABEL;
+    case AXR_HEADING: return GTK_ACCESSIBLE_ROLE_HEADING;
+    case AXR_IMAGE: return GTK_ACCESSIBLE_ROLE_IMG;
+    case AXR_BUTTON: return GTK_ACCESSIBLE_ROLE_BUTTON;
+    case AXR_LINK: return GTK_ACCESSIBLE_ROLE_LINK;
+    case AXR_CHECKBOX: return GTK_ACCESSIBLE_ROLE_CHECKBOX;
+    case AXR_SWITCH: return GTK_ACCESSIBLE_ROLE_SWITCH;
+    case AXR_RADIO: return GTK_ACCESSIBLE_ROLE_RADIO;
+    case AXR_SLIDER: return GTK_ACCESSIBLE_ROLE_SLIDER;
+    case AXR_PROGRESS: return GTK_ACCESSIBLE_ROLE_PROGRESS_BAR;
+    case AXR_TEXT_INPUT: return GTK_ACCESSIBLE_ROLE_TEXT_BOX;
+    case AXR_SPIN_BUTTON: return GTK_ACCESSIBLE_ROLE_SPIN_BUTTON;
+    case AXR_POPUP_BUTTON: return GTK_ACCESSIBLE_ROLE_COMBO_BOX;
+    case AXR_LIST: return GTK_ACCESSIBLE_ROLE_LIST;
+    case AXR_LIST_ITEM: return GTK_ACCESSIBLE_ROLE_LIST_ITEM;
+    case AXR_TAB: return GTK_ACCESSIBLE_ROLE_TAB;
+    case AXR_DIALOG: return GTK_ACCESSIBLE_ROLE_DIALOG;
+    case AXR_MENU: return GTK_ACCESSIBLE_ROLE_MENU;
+    case AXR_MENU_ITEM: return GTK_ACCESSIBLE_ROLE_MENU_ITEM;
+    default: return GTK_ACCESSIBLE_ROLE_GENERIC;
+    }
+}
+
+static GType ax_node_type(int role) {
+    switch (role) {
+    case AXR_TEXT: case AXR_HEADING: case AXR_TEXT_INPUT: return fabrum_text_node_get_type();
+    case AXR_SLIDER: case AXR_SPIN_BUTTON: case AXR_PROGRESS: return fabrum_range_node_get_type();
+    default: return fabrum_node_get_type();
+    }
+}
+
+static FabrumNode *ax_make_node(WindowState *s, const fabrum_gtk_ax_node *in) {
+    FabrumNode *node = g_object_new(ax_node_type(in->role), "accessible-role", ax_gtk_role(in->role), NULL);
+    node->id = in->id;
+    node->window = s;
+    node->ax_role = in->role;
+    node->value_kind = -1;
+    g_hash_table_insert(s->ax_nodes, &node->id, node);
+    return node;
+}
+
+static void ax_update_properties(FabrumNode *node, const fabrum_gtk_ax_node *in) {
+    GtkAccessible *accessible = GTK_ACCESSIBLE(node);
+    char *label = g_strndup(in->label, in->label_len);
+    if (!node->label || strcmp(node->label, label) != 0) {
+        g_free(node->label);
+        node->label = label;
+        gtk_accessible_update_property(accessible, GTK_ACCESSIBLE_PROPERTY_LABEL, node->label, -1);
+    } else g_free(label);
+    if (in->value_kind == 1) {
+        char *text = g_strndup(in->text, in->text_len);
+        if (!node->text || strcmp(node->text, text) != 0) {
+            g_free(node->text);
+            node->text = text;
+            gtk_accessible_update_property(accessible, GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT, node->text, -1);
+        } else g_free(text);
+    } else if (node->text) {
+        g_clear_pointer(&node->text, g_free);
+    }
+    if (in->value_kind == 2 && (node->value_kind != 2 || node->now != in->now || node->min != in->min || node->max != in->max)) {
+        gtk_accessible_update_property(accessible, GTK_ACCESSIBLE_PROPERTY_VALUE_MIN, in->min, GTK_ACCESSIBLE_PROPERTY_VALUE_MAX, in->max, GTK_ACCESSIBLE_PROPERTY_VALUE_NOW, in->now, -1);
+    }
+    node->value_kind = in->value_kind;
+    node->now = in->now;
+    node->min = in->min;
+    node->max = in->max;
+    if (node->level != in->level) {
+        node->level = in->level;
+        if (in->level > 0) gtk_accessible_update_property(accessible, GTK_ACCESSIBLE_PROPERTY_LEVEL, (int)in->level, -1);
+    }
+    if (((node->index != in->index) || (node->count != in->count)) && (in->index >= 0 || in->count >= 0)) {
+        if (in->index >= 0) gtk_accessible_update_relation(accessible, GTK_ACCESSIBLE_RELATION_POS_IN_SET, (int)in->index + 1, -1);
+        if (in->count >= 0) gtk_accessible_update_relation(accessible, GTK_ACCESSIBLE_RELATION_SET_SIZE, (int)in->count, -1);
+        // GTK 4.14's AT-SPI does not export the place in a set. The
+        // description says it, as a screen reader reads it after the name.
+        char *where = in->index >= 0 && in->count >= 0 ? g_strdup_printf("%ld of %ld", in->index + 1, in->count)
+            : in->count >= 0 ? g_strdup_printf("%ld items", in->count) : NULL;
+        if (where) gtk_accessible_update_property(accessible, GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, where, -1);
+        g_free(where);
+    }
+    node->index = in->index;
+    node->count = in->count;
+}
+
+static void ax_update_states(FabrumNode *node, unsigned flags, bool first) {
+    GtkAccessible *accessible = GTK_ACCESSIBLE(node);
+    unsigned changed = first ? ~0u : (node->flags ^ flags);
+    if (changed & (AXF_CHECKED_PRESENT | AXF_CHECKED) && (flags & AXF_CHECKED_PRESENT))
+        gtk_accessible_update_state(accessible, GTK_ACCESSIBLE_STATE_CHECKED, (flags & AXF_CHECKED) ? GTK_ACCESSIBLE_TRISTATE_TRUE : GTK_ACCESSIBLE_TRISTATE_FALSE, -1);
+    if (changed & (AXF_SELECTED_PRESENT | AXF_SELECTED) && (flags & AXF_SELECTED_PRESENT))
+        gtk_accessible_update_state(accessible, GTK_ACCESSIBLE_STATE_SELECTED, (flags & AXF_SELECTED) != 0, -1);
+    if (changed & (AXF_EXPANDED_PRESENT | AXF_EXPANDED) && (flags & AXF_EXPANDED_PRESENT))
+        gtk_accessible_update_state(accessible, GTK_ACCESSIBLE_STATE_EXPANDED, (flags & AXF_EXPANDED) != 0, -1);
+    if (changed & AXF_DISABLED) gtk_accessible_update_state(accessible, GTK_ACCESSIBLE_STATE_DISABLED, (flags & AXF_DISABLED) != 0, -1);
+    if (changed & AXF_BUSY) gtk_accessible_update_state(accessible, GTK_ACCESSIBLE_STATE_BUSY, (flags & AXF_BUSY) != 0, -1);
+    node->flags = flags;
+}
+
+static void ax_update_actions(FabrumNode *node, unsigned actions) {
+    node->actions = actions;
+    for (int i = 0; i < AXA_COUNT; i++) {
+        // `set_value` is the Value interface's, not an action of its own
+        bool on = (actions & (1u << i)) != 0 && i != AXA_SET_VALUE;
+        if (g_action_get_enabled(G_ACTION(node->action[i])) != on) g_simple_action_set_enabled(node->action[i], on);
+    }
+}
+
+// The widget that holds a node: its parent node, or the base canvas when
+// the parent is native, hidden or missing.
+void fabrum_gtk_ax_update(WindowState *s, const fabrum_gtk_ax_node *nodes, size_t count, uint64_t focused) {
+    if (s->closed || !s->canvases || s->canvases->len == 0) return;
+    FabrumCanvas *canvas = FABRUM_CANVAS(g_ptr_array_index(s->canvases, 0));
+    if (!s->ax_nodes) s->ax_nodes = g_hash_table_new(g_int64_hash, g_int64_equal);
+    static uint64_t generation;
+    uint64_t now = ++generation;
+    canvas->last_child = NULL;
+    // the effective parent of each node and of each placeholder, by ID
+    GHashTable *holder = g_hash_table_new(g_int64_hash, g_int64_equal);
+    for (size_t i = 0; i < count; i++) {
+        const fabrum_gtk_ax_node *in = &nodes[i];
+        GtkWidget *parent_widget = GTK_WIDGET(canvas);
+        if (in->parent) {
+            gpointer found = g_hash_table_lookup(holder, &in->parent);
+            if (found) parent_widget = found;
+        }
+        // A native placeholder: the native widget is in the GTK tree already.
+        // A node with a native ID and its own role (a list in a native
+        // scroll view) is a node like the others.
+        if (in->role == AXR_NATIVE || (in->flags & AXF_DOM_TEXT)) {
+            // a native widget is in the GTK tree already: what is inside
+            // it goes to the holder of the placeholder
+            g_hash_table_insert(holder, (gpointer)&in->id, parent_widget);
+            continue;
+        }
+        FabrumNode *node = g_hash_table_lookup(s->ax_nodes, &in->id);
+        if (node && node->ax_role != in->role) {
+            // a role cannot change once the widget has it: make a new one
+            g_object_ref(node);
+            gtk_widget_unparent(GTK_WIDGET(node));
+            g_hash_table_remove(s->ax_nodes, &node->id);
+            node->window = NULL;
+            g_object_unref(node);
+            node = NULL;
+        }
+        bool first = false;
+        if (!node) {
+            node = ax_make_node(s, in);
+            first = true;
+        }
+        node->seen = now;
+        node->x = in->x;
+        node->y = in->y;
+        node->w = in->w;
+        node->h = in->h;
+        // place it after the node before it in the same parent
+        FabrumNode *last = FABRUM_IS_NODE(parent_widget) ? FABRUM_NODE(parent_widget)->last_child : canvas->last_child;
+        GtkWidget *widget = GTK_WIDGET(node);
+        GtkWidget *after = last ? GTK_WIDGET(last) : NULL;
+        GtkWidget *current = gtk_widget_get_parent(widget);
+        if (current != parent_widget) {
+            // a new node is floating: its parent owns it once it is placed
+            if (current) {
+                g_object_ref(node);
+                gtk_widget_unparent(widget);
+            }
+            gtk_widget_insert_after(widget, parent_widget, after);
+            if (current) g_object_unref(node);
+        } else if (gtk_widget_get_prev_sibling(widget) != after) {
+            gtk_widget_insert_after(widget, parent_widget, after);
+        }
+        if (FABRUM_IS_NODE(parent_widget)) FABRUM_NODE(parent_widget)->last_child = node;
+        else canvas->last_child = node;
+        node->last_child = NULL;
+        ax_update_properties(node, in);
+        ax_update_states(node, in->flags, first);
+        ax_update_actions(node, in->actions);
+        g_hash_table_insert(holder, &node->id, node);
+    }
+    // remove what the tree has no more
+    GPtrArray *stale = g_ptr_array_new_with_free_func(g_object_unref);
+    GHashTableIter it;
+    gpointer value;
+    g_hash_table_iter_init(&it, s->ax_nodes);
+    while (g_hash_table_iter_next(&it, NULL, &value)) {
+        FabrumNode *node = value;
+        if (node->seen != now) g_ptr_array_add(stale, g_object_ref(node));
+    }
+    for (guint i = 0; i < stale->len; i++) gtk_widget_unparent(g_ptr_array_index(stale, i));
+    g_ptr_array_unref(stale);
+    g_hash_table_destroy(holder);
+    s->ax_focused = focused;
+    ax_sync_focus(s);
+    gtk_widget_queue_allocate(GTK_WIDGET(canvas));
+}
+
+// Puts GTK focus on the focused node. That is how AT-SPI hears of the focus:
+// GTK sends the focus events of the widget that gets it. Only when the focus
+// is in drawn content already (on the base canvas or a node): GTK focus on a
+// native widget stays.
+static void ax_sync_focus(WindowState *s) {
+    if (!s->window || !s->canvases || s->canvases->len == 0 || !s->ax_nodes) return;
+    GtkWidget *base = g_ptr_array_index(s->canvases, 0);
+    GtkWidget *current = gtk_window_get_focus(s->window);
+    if (current && current != base && !FABRUM_IS_NODE(current)) return;
+    FabrumNode *want = s->ax_focused ? g_hash_table_lookup(s->ax_nodes, &s->ax_focused) : NULL;
+    if (want && (want->flags & AXF_FOCUSABLE) == 0) want = NULL;
+    if (want) {
+        if (current == GTK_WIDGET(want)) return;
+        gtk_widget_set_focusable(GTK_WIDGET(want), TRUE);
+        gtk_widget_grab_focus(GTK_WIDGET(want));
+    } else if (current && FABRUM_IS_NODE(current)) {
+        gtk_widget_grab_focus(base);
+    }
+    // only the focused node can take focus
+    GHashTableIter it;
+    gpointer value;
+    g_hash_table_iter_init(&it, s->ax_nodes);
+    while (g_hash_table_iter_next(&it, NULL, &value)) {
+        GtkWidget *widget = GTK_WIDGET(value);
+        if (widget != gtk_window_get_focus(s->window) && gtk_widget_get_focusable(widget)) gtk_widget_set_focusable(widget, FALSE);
+    }
+}
+
+// What automation reads: the nodes below the base canvas, one for each
+// line as `depth role label flags`. Returns the length written.
+static void ax_dump_children(GtkWidget *parent, int depth, GString *out) {
+    for (GtkWidget *child = gtk_widget_get_first_child(parent); child; child = gtk_widget_get_next_sibling(child)) {
+        if (!FABRUM_IS_NODE(child)) continue;
+        FabrumNode *node = FABRUM_NODE(child);
+        GtkAccessibleRole role = gtk_accessible_get_accessible_role(GTK_ACCESSIBLE(node));
+        g_string_append_printf(out, "%*s%d|%s|%u|%u\n", depth * 2, "", (int)role, node->label ? node->label : "", node->flags, node->actions);
+        ax_dump_children(child, depth + 1, out);
+    }
+}
+
+size_t fabrum_gtk_ax_dump(WindowState *s, char *out, size_t cap) {
+    if (!cap) return 0;
+    GString *text = g_string_new(NULL);
+    if (s->canvases && s->canvases->len) ax_dump_children(g_ptr_array_index(s->canvases, 0), 0, text);
+    size_t n = MIN(text->len, cap - 1);
+    memcpy(out, text->str, n);
+    out[n] = 0;
+    g_string_free(text, TRUE);
+    return n;
+}
+
+// Does action `action` of the node with `role` (a GtkAccessibleRole) and
+// `label` through its GAction, as an AT-SPI client does with `doAction`.
+bool fabrum_gtk_ax_perform(WindowState *s, const char *label, int action) {
+    if (!s->ax_nodes || action < 0 || action >= AXA_COUNT) return false;
+    GHashTableIter it;
+    gpointer value;
+    g_hash_table_iter_init(&it, s->ax_nodes);
+    while (g_hash_table_iter_next(&it, NULL, &value)) {
+        FabrumNode *node = value;
+        if (node->label && strcmp(node->label, label) == 0 && g_action_get_enabled(G_ACTION(node->action[action]))) {
+            char name[64];
+            g_snprintf(name, sizeof name, "fabrum.%s", ax_action_names[action]);
+            return gtk_widget_activate_action(GTK_WIDGET(node), name, NULL);
+        }
+    }
+    return false;
+}
+
+// Asks for the tree, as the first query of assistive technology does.
+void fabrum_gtk_ax_enable(WindowState *s) {
+    if (s->ax_on || s->closed) return;
+    s->ax_on = true;
+    s->host.ax_state(s->host.ctx, 1);
+}
+
 // Canvas layers
 
 static void canvas_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data) {
@@ -382,7 +1025,9 @@ static void base_resized(GtkDrawingArea *area, int width, int height, gpointer d
 
 static GtkWidget *canvas_at(WindowState *s, unsigned layer) {
     while (s->canvases->len <= layer) {
-        GtkWidget *canvas = gtk_drawing_area_new();
+        GtkWidget *canvas = g_object_new(FABRUM_TYPE_CANVAS, NULL);
+        FABRUM_CANVAS(canvas)->window = s;
+        FABRUM_CANVAS(canvas)->root = s->canvases->len == 0;
         g_object_set_data(G_OBJECT(canvas), "fabrum-layer", GINT_TO_POINTER((int)s->canvases->len + 1));
         gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(canvas), canvas_draw, s, NULL);
         // input reaches canvases through the host's own controllers

@@ -368,7 +368,18 @@ pub fn build(b: *std.Build) void {
                 .imports = &.{.{ .name = "fabrum", .module = mod }},
             }),
         });
-        b.step("gtk-validate-fixture", "Build the program that tools/linux/validate.sh drives").dependOn(&b.addInstallArtifact(fixture, .{}).step);
+        const a11y_fixture = b.addExecutable(.{
+            .name = "gtk-a11y-fixture",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("test/gtk_a11y_fixture.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "fabrum", .module = mod }},
+            }),
+        });
+        const fixture_step = b.step("gtk-validate-fixture", "Build the programs that tools/linux/validate.sh drives");
+        fixture_step.dependOn(&b.addInstallArtifact(fixture, .{}).step);
+        fixture_step.dependOn(&b.addInstallArtifact(a11y_fixture, .{}).step);
     }
 
     const overlay_tests = b.step("test-overlays", "Run native overlay integration tests (requires a desktop)");
