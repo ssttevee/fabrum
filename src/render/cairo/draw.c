@@ -122,7 +122,7 @@ static PangoContext *measure_context(void) {
     return context;
 }
 
-static PangoFontDescription *description(const char *family, size_t family_len, double size, int weight) {
+static PangoFontDescription *description(const char *family, size_t family_len, double size, int weight, bool italic) {
     PangoFontDescription *desc = pango_font_description_new();
     if (family_len > 0) {
         char name[128];
@@ -136,12 +136,13 @@ static PangoFontDescription *description(const char *family, size_t family_len, 
     // points are pixels at 96 dpi, which is what fabrum's units are
     pango_font_description_set_absolute_size(desc, size * PANGO_SCALE);
     pango_font_description_set_weight(desc, (PangoWeight)weight);
+    pango_font_description_set_style(desc, italic ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
     return desc;
 }
 
-static PangoLayout *layout_for(PangoContext *context, const char *text, size_t len, const char *family, size_t family_len, double size, int weight, double letter_spacing) {
+static PangoLayout *layout_for(PangoContext *context, const char *text, size_t len, const char *family, size_t family_len, double size, int weight, bool italic, double letter_spacing) {
     PangoLayout *layout = pango_layout_new(context);
-    PangoFontDescription *desc = description(family, family_len, size, weight);
+    PangoFontDescription *desc = description(family, family_len, size, weight, italic);
     pango_layout_set_font_description(layout, desc);
     pango_font_description_free(desc);
     pango_layout_set_text(layout, text, (int)len);
@@ -156,8 +157,8 @@ static PangoLayout *layout_for(PangoContext *context, const char *text, size_t l
 
 // The size of one line of `text`: its logical width and the line's height
 // (ascent plus descent of the font, as GtkLabel lays out a line).
-void fabrum_cairo_measure(const char *text, size_t len, const char *family, size_t family_len, double size, int weight, double letter_spacing, double *w, double *h) {
-    PangoLayout *layout = layout_for(measure_context(), text, len, family, family_len, size, weight, letter_spacing);
+void fabrum_cairo_measure(const char *text, size_t len, const char *family, size_t family_len, double size, int weight, bool italic, double letter_spacing, double *w, double *h) {
+    PangoLayout *layout = layout_for(measure_context(), text, len, family, family_len, size, weight, italic, letter_spacing);
     PangoRectangle logical;
     pango_layout_get_extents(layout, NULL, &logical);
     *w = (double)logical.width / PANGO_SCALE;
@@ -165,10 +166,18 @@ void fabrum_cairo_measure(const char *text, size_t len, const char *family, size
     g_object_unref(layout);
 }
 
+// The distance from the top of a line in this font to its baseline.
+double fabrum_cairo_ascent(const char *family, size_t family_len, double size, int weight, bool italic) {
+    PangoLayout *layout = layout_for(measure_context(), "x", 1, family, family_len, size, weight, italic, 0);
+    double ascent = (double)pango_layout_get_baseline(layout) / PANGO_SCALE;
+    g_object_unref(layout);
+    return ascent;
+}
+
 // Draws one line of `text` with its top left at (x, y).
-void fabrum_cairo_draw_text(cairo_t *cr, const char *text, size_t len, const char *family, size_t family_len, double size, int weight, double letter_spacing,
+void fabrum_cairo_draw_text(cairo_t *cr, const char *text, size_t len, const char *family, size_t family_len, double size, int weight, bool italic, double letter_spacing,
                             double x, double y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    PangoLayout *layout = layout_for(measure_context(), text, len, family, family_len, size, weight, letter_spacing);
+    PangoLayout *layout = layout_for(measure_context(), text, len, family, family_len, size, weight, italic, letter_spacing);
     set_source(cr, r, g, b, a);
     cairo_move_to(cr, x, y);
     pango_cairo_show_layout(cr, layout);

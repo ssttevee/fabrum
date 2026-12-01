@@ -40,6 +40,9 @@ pub const Damage = @import("layout/damage.zig");
 /// Text content and measurement.
 pub const text = @import("layout/text.zig");
 
+/// Rich text: one paragraph of runs in different styles.
+pub const rich_text = @import("layout/rich_text.zig");
+
 /// Borrowed bitmap content shared by renderers that support images.
 pub const Image = @import("layout/image.zig");
 
@@ -275,6 +278,10 @@ pub const Content = struct {
         /// `Damage` to tell whether it changed between frames. Content
         /// without one is taken to have changed every frame.
         fingerprint: ?*const fn (self: *const Content) u64 = null,
+
+        /// Set by rich text content: its layout and queries. The render
+        /// commands of such content are `rich_text` commands.
+        rich_text: ?*const rich_text.VTable = null,
 
         debug_name: []const u8 = "Content",
     };

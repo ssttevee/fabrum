@@ -32,6 +32,14 @@ pub const Text = fabrum.layout.text.Content(
             return self.inner.measureText(text, style);
         }
 
+        /// How far the baseline is below the top of a line in the style's font.
+        pub fn fontAscent(self: @This(), style: fabrum.layout.text.Style) fabrum.layout.Content.MeasureError!f32 {
+            _ = self;
+            const font = UIFont.forStyle(style);
+            defer font.deinit();
+            return font.ascent();
+        }
+
         pub fn deinit(self: *@This()) void {
             self.inner.deinit();
             self.* = undefined;

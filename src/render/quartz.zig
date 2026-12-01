@@ -254,6 +254,24 @@ pub const CGContext = opaque {
         );
     }
 
+    /// Draws rich text: backgrounds, then each fragment with Core Text, then
+    /// underlines and strike-throughs.
+    fn renderRichText(self: *CGContext, bbox: Rect, laid: *const fabrum.layout.rich_text.Laid) void {
+        for (laid.backgrounds) |fill| self.fillRich(bbox, fill);
+        for (laid.fragments) |frag| {
+            const font = Font.forStyle(frag.style);
+            defer font.deinit();
+            const color = frag.style.color;
+            quartz_renderer_draw_text(self, frag.text.ptr, frag.text.len, bbox.x + frag.x, bbox.y + frag.y, font, color.r, color.g, color.b, color.a);
+        }
+        for (laid.decorations) |fill| self.fillRich(bbox, fill);
+    }
+
+    fn fillRich(self: *CGContext, bbox: Rect, fill: fabrum.layout.rich_text.Fill) void {
+        const r = fill.rect;
+        renderRectangle(self, .init(bbox.x + r.x, bbox.y + r.y, r.w, r.h), .{}, fill.color);
+    }
+
     fn renderText(self: *CGContext, bbox: Rect, text_content: *const content.Text) !void {
         const font = Font.forStyle(text_content.style);
         defer font.deinit();
@@ -365,6 +383,7 @@ pub fn renderCommand(self: *Renderer, cmd: RenderCommand, cg_context: *CGContext
         .content => |c| {
             try cg_context.renderContent(cmd.bbox, c);
         },
+        .rich_text => |laid| cg_context.renderRichText(cmd.bbox, laid),
     }
 }
 

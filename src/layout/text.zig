@@ -29,12 +29,23 @@ pub const Overflow = enum {
     ellipsis_middle,
 };
 
+/// The family that `monospace` runs of rich text use, as the platform names
+/// a fixed-width font. Pango maps `monospace` to the system fixed font.
+pub const monospace_family: [:0]const u8 = switch (@import("builtin").os.tag) {
+    .macos, .ios => "Menlo",
+    .windows => "Consolas",
+    else => "monospace",
+};
+
 /// The ellipsis that marks where `Overflow` cut a line.
 pub const ellipsis = "\u{2026}";
 
 pub const Style = struct {
     font_family: ?[:0]const u8 = null,
     font_weight: Weight = .regular,
+    /// Whether to use the italic face of the family. Renderers pick a
+    /// real italic face when the family has one, and a slanted face if not.
+    italic: bool = false,
     font_size: f32 = 16,
     line_height: f32 = 1.2,
     letter_spacing: f32 = 0,
@@ -72,13 +83,13 @@ pub const Style = struct {
         return style;
     }
 
-    fn resolvedLineHeight(self: Style) f32 {
+    pub fn resolvedLineHeight(self: Style) f32 {
         return if (self.line_height > 0) self.line_height else 1.2;
     }
 };
 
 /// Hashes every field of `style`, floats by their bits.
-fn hashStyle(hasher: *std.hash.Wyhash, style: Style) void {
+pub fn hashStyle(hasher: *std.hash.Wyhash, style: Style) void {
     inline for (@typeInfo(Style).@"struct".field_names) |name| {
         const value = @field(style, name);
         switch (@TypeOf(value)) {
@@ -153,6 +164,12 @@ pub const HeuristicContent = Content(struct {
             style.resolvedLineHeight() * style.font_size * @as(f32, @floatFromInt(lines)),
         );
     }
+
+    /// The distance from the top of a line to its baseline.
+    pub fn fontAscent(self: @This(), style: Style) !f32 {
+        _ = self;
+        return style.font_size * 0.8 * style.resolvedLineHeight() / 1.2;
+    }
 });
 
 /// The parts of a measurement request that can change the measured size.
@@ -160,6 +177,7 @@ const MeasureKey = struct {
     text: []const u8,
     font_family: ?[:0]const u8,
     font_weight: Weight,
+    italic: bool,
     font_size: f32,
     line_height: f32,
     letter_spacing: f32,
@@ -169,6 +187,7 @@ const MeasureKey = struct {
             .text = text,
             .font_family = style.font_family,
             .font_weight = style.font_weight,
+            .italic = style.italic,
             .font_size = style.font_size,
             .line_height = style.line_height,
             .letter_spacing = style.letter_spacing,
@@ -198,6 +217,7 @@ const MeasureKey = struct {
             std.hash.autoHashStrat(&hasher, key.text, .Deep);
             std.hash.autoHashStrat(&hasher, key.font_family, .Deep);
             std.hash.autoHash(&hasher, key.font_weight);
+            std.hash.autoHash(&hasher, key.italic);
             // floats are compared bitwise so equal keys always hash equally
             std.hash.autoHash(&hasher, @as(u32, @bitCast(key.font_size)));
             std.hash.autoHash(&hasher, @as(u32, @bitCast(key.line_height)));
@@ -209,6 +229,7 @@ const MeasureKey = struct {
             return familyEql(a.font_family, b.font_family) and
                 std.mem.eql(u8, a.text, b.text) and
                 a.font_weight == b.font_weight and
+                a.italic == b.italic and
                 @as(u32, @bitCast(a.font_size)) == @as(u32, @bitCast(b.font_size)) and
                 @as(u32, @bitCast(a.line_height)) == @as(u32, @bitCast(b.line_height)) and
                 @as(u32, @bitCast(a.letter_spacing)) == @as(u32, @bitCast(b.letter_spacing));
@@ -686,7 +707,8 @@ test "CachedContext caches by text and measuring style" {
     try std.testing.expectEqual(Vec2.init(160, 32), try ctx.measureText("hello", .{ .font_size = 32 }));
     _ = try ctx.measureText("hello", .{ .font_family = "Helvetica" });
     _ = try ctx.measureText("hello", .{ .font_weight = .bold });
-    try std.testing.expectEqual(4, calls);
+    _ = try ctx.measureText("hello", .{ .italic = true });
+    try std.testing.expectEqual(5, calls);
 }
 
 test "CachedContext keys don't borrow the caller's memory" {

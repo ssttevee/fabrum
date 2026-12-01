@@ -27,8 +27,15 @@ const Measurer = struct {
             var w: f64 = 0;
             var h: f64 = 0;
             const family = style.font_family orelse "";
-            if (!fabrum_d2d_measure(self.backend, string.ptr, string.len, family.ptr, family.len, style.font_size, fontWeight(style.font_weight), style.letter_spacing, &w, &h)) return error.MeasureFailed;
+            if (!fabrum_d2d_measure(self.backend, string.ptr, string.len, family.ptr, family.len, style.font_size, fontWeight(style.font_weight), style.italic, style.letter_spacing, &w, &h)) return error.MeasureFailed;
             return .init(@floatCast(w), @floatCast(h));
+        }
+
+        pub fn fontAscent(self: @This(), style: Style) fabrum.layout.Content.MeasureError!f32 {
+            var ascent: f64 = 0;
+            const family = style.font_family orelse "";
+            if (!fabrum_d2d_ascent(self.backend, family.ptr, family.len, style.font_size, fontWeight(style.font_weight), style.italic, &ascent)) return error.MeasureFailed;
+            return @floatCast(ascent);
         }
 
         pub fn deinit(self: *@This()) void {
@@ -45,6 +52,11 @@ const Measurer = struct {
 
     pub fn measureText(self: @This(), string: []const u8, style: Style) fabrum.layout.Content.MeasureError!Vec2 {
         return self.inner.measureText(string, style);
+    }
+
+    /// The distance from the top of a line in the style's font to its baseline.
+    pub fn fontAscent(self: @This(), style: Style) fabrum.layout.Content.MeasureError!f32 {
+        return self.inner.inner.fontAscent(style);
     }
 
     pub fn deinit(self: *@This()) void {
@@ -95,7 +107,7 @@ pub const surfaces: []const fabrum.layout.Surface.Kind = &.{.direct2d};
 /// rectangle when there are more than 64). Does not clear the context; the
 /// host prepares the background. Drawing state is preserved.
 pub fn render(self: *Renderer, commands: []const RenderCommand, surface: fabrum.layout.Surface, damage: ?[]const Rect) !void {
-    _ = self;
+    const backend = self.text_context.inner.inner.backend;
     const cr: *Context = switch (surface) {
         .direct2d => |c| @ptrCast(c),
         else => return error.UnsupportedSurface,
@@ -116,7 +128,7 @@ pub fn render(self: *Renderer, commands: []const RenderCommand, surface: fabrum.
             fabrum_d2d_clip_rects(cr, &rect, 1);
         }
     }
-    for (commands) |command| try renderCommand(command, cr);
+    for (commands) |command| try renderCommand(backend, command, cr);
     if (!fabrum_d2d_status(cr)) return error.DrawFailed;
 }
 
@@ -126,7 +138,7 @@ fn union_(a: Rect, b: Rect) Rect {
     return .init(x0, y0, @max(a.x + a.w, b.x + b.w) - x0, @max(a.y + a.h, b.y + b.h) - y0);
 }
 
-fn renderCommand(command: RenderCommand, cr: *Context) !void {
+fn renderCommand(backend: *TextBackend, command: RenderCommand, cr: *Context) !void {
     const box = command.bbox;
     switch (command.data) {
         .scissor_start => |clip| {
@@ -153,6 +165,7 @@ fn renderCommand(command: RenderCommand, cr: *Context) !void {
                 if (widths.right > 0) fabrum_d2d_fill_rect(cr, box.x + box.w - widths.right, box.y, widths.right, box.h, 0, 0, 0, 0, c.r, c.g, c.b, c.a);
             }
         },
+        .rich_text => |laid| renderRich(cr, backend, box, laid),
         .content => |content| {
             if (Text.asTextContent(content)) |t| {
                 try renderText(cr, box, t);
@@ -173,6 +186,24 @@ fn renderCommand(command: RenderCommand, cr: *Context) !void {
     }
 }
 
+/// Draws rich text: backgrounds, then each fragment with DirectWrite, then
+/// underlines and strike-throughs. `backend` is the text context's.
+fn renderRich(cr: *Context, backend: *TextBackend, box: Rect, laid: *const fabrum.layout.rich_text.Laid) void {
+    for (laid.backgrounds) |fill| fillRect(cr, box, fill);
+    for (laid.fragments) |frag| {
+        const style = frag.style;
+        const family = style.font_family orelse "";
+        fabrum_d2d_draw_text(cr, backend, frag.text.ptr, frag.text.len, family.ptr, family.len, style.font_size, fontWeight(style.font_weight), style.italic, style.letter_spacing, box.x + frag.x, box.y + frag.y, style.color.r, style.color.g, style.color.b, style.color.a);
+    }
+    for (laid.decorations) |fill| fillRect(cr, box, fill);
+}
+
+fn fillRect(cr: *Context, box: Rect, fill: fabrum.layout.rich_text.Fill) void {
+    const r = fill.rect;
+    const c = fill.color;
+    fabrum_d2d_fill_rect(cr, box.x + r.x, box.y + r.y, r.w, r.h, 0, 0, 0, 0, c.r, c.g, c.b, c.a);
+}
+
 fn renderText(cr: *Context, box: Rect, t: *const Text) !void {
     const style = t.style;
     const family = style.font_family orelse "";
@@ -184,7 +215,7 @@ fn renderText(cr: *Context, box: Rect, t: *const Text) !void {
             .center => (box.w - line.size.x) / 2,
             .right => box.w - line.size.x,
         };
-        fabrum_d2d_draw_text(cr, t.context.inner.inner.backend, line.text.ptr, line.text.len, family.ptr, family.len, style.font_size, fontWeight(style.font_weight), style.letter_spacing, x, y, style.color.r, style.color.g, style.color.b, style.color.a);
+        fabrum_d2d_draw_text(cr, t.context.inner.inner.backend, line.text.ptr, line.text.len, family.ptr, family.len, style.font_size, fontWeight(style.font_weight), style.italic, style.letter_spacing, x, y, style.color.r, style.color.g, style.color.b, style.color.a);
         y += line.size.y;
     }
 }
@@ -202,8 +233,9 @@ extern fn fabrum_d2d_clip(cr: *Context, x: f64, y: f64, w: f64, h: f64) callconv
 extern fn fabrum_d2d_clip_rects(cr: *Context, rects: [*]const [4]f64, count: usize) callconv(.c) void;
 extern fn fabrum_d2d_fill_rect(cr: *Context, x: f64, y: f64, w: f64, h: f64, tl: f64, tr: f64, br: f64, bl: f64, r: u8, g: u8, b: u8, a: u8) callconv(.c) void;
 extern fn fabrum_d2d_stroke_rect(cr: *Context, x: f64, y: f64, w: f64, h: f64, tl: f64, tr: f64, br: f64, bl: f64, line_width: f64, r: u8, g: u8, b: u8, a: u8) callconv(.c) void;
-extern fn fabrum_d2d_measure(backend: *TextBackend, text: [*]const u8, len: usize, family: [*]const u8, family_len: usize, size: f64, weight: c_int, letter_spacing: f64, w: *f64, h: *f64) callconv(.c) bool;
-extern fn fabrum_d2d_draw_text(cr: *Context, backend: *TextBackend, text: [*]const u8, len: usize, family: [*]const u8, family_len: usize, size: f64, weight: c_int, letter_spacing: f64, x: f64, y: f64, r: u8, g: u8, b: u8, a: u8) callconv(.c) void;
+extern fn fabrum_d2d_measure(backend: *TextBackend, text: [*]const u8, len: usize, family: [*]const u8, family_len: usize, size: f64, weight: c_int, italic: bool, letter_spacing: f64, w: *f64, h: *f64) callconv(.c) bool;
+extern fn fabrum_d2d_ascent(backend: *TextBackend, family: [*]const u8, family_len: usize, size: f64, weight: c_int, italic: bool, ascent: *f64) callconv(.c) bool;
+extern fn fabrum_d2d_draw_text(cr: *Context, backend: *TextBackend, text: [*]const u8, len: usize, family: [*]const u8, family_len: usize, size: f64, weight: c_int, italic: bool, letter_spacing: f64, x: f64, y: f64, r: u8, g: u8, b: u8, a: u8) callconv(.c) void;
 extern fn fabrum_d2d_draw_bitmap(cr: *Context, data: [*]const u8, width: u32, height: u32, stride: u32, format: u8, bx: f64, by: f64, bw: f64, bh: f64, x: f64, y: f64, w: f64, h: f64, smooth: bool, snap: bool) callconv(.c) bool;
 
 const ImageTestCanvas = struct {

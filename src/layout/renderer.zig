@@ -29,6 +29,7 @@ const std = @import("std");
 const fabrum = @import("../root.zig");
 const Rect = fabrum.Rect;
 const RenderCommand = @import("render_command.zig");
+const layout_rich = @import("rich_text.zig");
 
 /// How pixels are laid out in a `Surface.pixels` buffer.
 ///
@@ -222,6 +223,15 @@ pub const TestRenderer = struct {
                         }) |edge| fill(pixels, intersect(edge, clip), b.color);
                     },
                     .content => {},
+                    .rich_text => |laid| {
+                        // fills only: backgrounds and decorations, not glyphs
+                        for ([_][]const layout_rich.Fill{ laid.backgrounds, laid.decorations }) |fills| {
+                            for (fills) |piece| {
+                                const rect = piece.rect;
+                                fill(pixels, intersect(.init(command.bbox.x + rect.x, command.bbox.y + rect.y, rect.w, rect.h), clip), piece.color);
+                            }
+                        }
+                    },
                 }
             }
         }

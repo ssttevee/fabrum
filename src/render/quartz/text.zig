@@ -135,7 +135,19 @@ pub const Font = opaque {
     /// the system font when it names none or an unknown one.
     pub fn forStyle(style: fabrum.layout.text.Style) *const Font {
         const named = if (style.font_family) |family| fromFamilyName(family, style.font_size, style.font_weight) else null;
-        return named orelse systemFont(style.font_size, style.font_weight);
+        const upright = named orelse systemFont(style.font_size, style.font_weight);
+        if (!style.italic) return upright;
+        defer upright.deinit();
+        return quartz_renderer_text_content_italic(upright) orelse upright.retained();
+    }
+
+    fn retained(self: *const Font) *const Font {
+        return quartz_renderer_text_content_retain(self);
+    }
+
+    /// How far the baseline is below the top of a line in this font.
+    pub fn ascent(self: *const Font) f32 {
+        return @floatCast(quartz_renderer_text_content_ascent(self));
     }
 
     /// AppKit's `NSFontWeight` for each weight, which Core Text's weight
@@ -180,6 +192,9 @@ extern fn quartz_renderer_text_content_release_array(object: *const anyopaque) c
 extern fn quartz_renderer_text_content_get_font(name: [*]const u8, name_len: usize, font_size: f64) callconv(.c) ?*const Font;
 extern fn quartz_renderer_text_content_get_font_by_family(family_name: [*]const u8, family_name_len: usize, font_size: f64, weight: f64) callconv(.c) ?*const Font;
 extern fn quartz_renderer_text_content_get_system_font(size: f64, weight: f64) callconv(.c) *const Font;
+extern fn quartz_renderer_text_content_italic(font: *const Font) callconv(.c) ?*const Font;
+extern fn quartz_renderer_text_content_ascent(font: *const Font) callconv(.c) f64;
+extern fn quartz_renderer_text_content_retain(font: *const Font) callconv(.c) *const Font;
 extern fn quartz_renderer_text_content_release_font(font: *const Font) callconv(.c) void;
 extern fn quartz_renderer_text_content_measure(text: [*]const u8, text_len: usize, font: *const Font, width_out: *f64, height_out: *f64) callconv(.c) void;
 

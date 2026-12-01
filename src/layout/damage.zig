@@ -198,6 +198,7 @@ fn summarise(gpa: Allocator, temporary: Allocator, entries: *std.ArrayList(Entry
                 std.hash.autoHash(&hasher, generation);
                 std.hash.autoHash(&hasher, entries.items.len);
             },
+            .rich_text => |laid| std.hash.autoHash(&hasher, laid.fingerprint),
             .scissor_start, .scissor_end => unreachable,
         }
         try entries.append(gpa, .{ .hash = hasher.final(), .area = area });

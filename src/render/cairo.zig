@@ -35,7 +35,7 @@ const Measurer = struct {
             var w: f64 = 0;
             var h: f64 = 0;
             const family = style.font_family orelse "";
-            fabrum_cairo_measure(string.ptr, string.len, family.ptr, family.len, style.font_size, pangoWeight(style.font_weight), style.letter_spacing, &w, &h);
+            fabrum_cairo_measure(string.ptr, string.len, family.ptr, family.len, style.font_size, pangoWeight(style.font_weight), style.italic, style.letter_spacing, &w, &h);
             return .init(@floatCast(w), @floatCast(h));
         }
 
@@ -50,6 +50,12 @@ const Measurer = struct {
 
     pub fn measureText(self: @This(), string: []const u8, style: Style) fabrum.layout.Content.MeasureError!Vec2 {
         return self.inner.measureText(string, style);
+    }
+
+    /// The distance from the top of a line in the style's font to its baseline.
+    pub fn fontAscent(_: @This(), style: Style) fabrum.layout.Content.MeasureError!f32 {
+        const family = style.font_family orelse "";
+        return @floatCast(fabrum_cairo_ascent(family.ptr, family.len, style.font_size, pangoWeight(style.font_weight), style.italic));
     }
 
     pub fn deinit(self: *@This()) void {
@@ -156,6 +162,7 @@ fn renderCommand(command: RenderCommand, cr: *Context) !void {
                 if (widths.right > 0) fabrum_cairo_fill_rect(cr, box.x + box.w - widths.right, box.y, widths.right, box.h, 0, 0, 0, 0, c.r, c.g, c.b, c.a);
             }
         },
+        .rich_text => |laid| renderRich(cr, box, laid),
         .content => |content| {
             if (Text.asTextContent(content)) |t| {
                 try renderText(cr, box, t);
@@ -176,6 +183,24 @@ fn renderCommand(command: RenderCommand, cr: *Context) !void {
     }
 }
 
+/// Draws rich text: backgrounds, then each fragment with Pango, then
+/// underlines and strike-throughs.
+fn renderRich(cr: *Context, box: Rect, laid: *const fabrum.layout.rich_text.Laid) void {
+    for (laid.backgrounds) |fill| fillRect(cr, box, fill);
+    for (laid.fragments) |frag| {
+        const style = frag.style;
+        const family = style.font_family orelse "";
+        fabrum_cairo_draw_text(cr, frag.text.ptr, frag.text.len, family.ptr, family.len, style.font_size, pangoWeight(style.font_weight), style.italic, style.letter_spacing, box.x + frag.x, box.y + frag.y, style.color.r, style.color.g, style.color.b, style.color.a);
+    }
+    for (laid.decorations) |fill| fillRect(cr, box, fill);
+}
+
+fn fillRect(cr: *Context, box: Rect, fill: fabrum.layout.rich_text.Fill) void {
+    const r = fill.rect;
+    const c = fill.color;
+    fabrum_cairo_fill_rect(cr, box.x + r.x, box.y + r.y, r.w, r.h, 0, 0, 0, 0, c.r, c.g, c.b, c.a);
+}
+
 fn renderText(cr: *Context, box: Rect, t: *const Text) !void {
     const style = t.style;
     const family = style.font_family orelse "";
@@ -187,7 +212,7 @@ fn renderText(cr: *Context, box: Rect, t: *const Text) !void {
             .center => (box.w - line.size.x) / 2,
             .right => box.w - line.size.x,
         };
-        fabrum_cairo_draw_text(cr, line.text.ptr, line.text.len, family.ptr, family.len, style.font_size, pangoWeight(style.font_weight), style.letter_spacing, x, y, style.color.r, style.color.g, style.color.b, style.color.a);
+        fabrum_cairo_draw_text(cr, line.text.ptr, line.text.len, family.ptr, family.len, style.font_size, pangoWeight(style.font_weight), style.italic, style.letter_spacing, x, y, style.color.r, style.color.g, style.color.b, style.color.a);
         y += line.size.y;
     }
 }
@@ -242,8 +267,9 @@ extern fn fabrum_cairo_clip(cr: *Context, x: f64, y: f64, w: f64, h: f64) callco
 extern fn fabrum_cairo_clip_rects(cr: *Context, rects: [*]const [4]f64, count: usize) callconv(.c) void;
 extern fn fabrum_cairo_fill_rect(cr: *Context, x: f64, y: f64, w: f64, h: f64, tl: f64, tr: f64, br: f64, bl: f64, r: u8, g: u8, b: u8, a: u8) callconv(.c) void;
 extern fn fabrum_cairo_stroke_rect(cr: *Context, x: f64, y: f64, w: f64, h: f64, tl: f64, tr: f64, br: f64, bl: f64, line_width: f64, r: u8, g: u8, b: u8, a: u8) callconv(.c) void;
-extern fn fabrum_cairo_measure(text: [*]const u8, len: usize, family: [*]const u8, family_len: usize, size: f64, weight: c_int, letter_spacing: f64, w: *f64, h: *f64) callconv(.c) void;
-extern fn fabrum_cairo_draw_text(cr: *Context, text: [*]const u8, len: usize, family: [*]const u8, family_len: usize, size: f64, weight: c_int, letter_spacing: f64, x: f64, y: f64, r: u8, g: u8, b: u8, a: u8) callconv(.c) void;
+extern fn fabrum_cairo_measure(text: [*]const u8, len: usize, family: [*]const u8, family_len: usize, size: f64, weight: c_int, italic: bool, letter_spacing: f64, w: *f64, h: *f64) callconv(.c) void;
+extern fn fabrum_cairo_ascent(family: [*]const u8, family_len: usize, size: f64, weight: c_int, italic: bool) callconv(.c) f64;
+extern fn fabrum_cairo_draw_text(cr: *Context, text: [*]const u8, len: usize, family: [*]const u8, family_len: usize, size: f64, weight: c_int, italic: bool, letter_spacing: f64, x: f64, y: f64, r: u8, g: u8, b: u8, a: u8) callconv(.c) void;
 extern fn fabrum_cairo_image_create(width: c_int, height: c_int, context_out: *?*anyopaque) callconv(.c) ?*anyopaque;
 extern fn fabrum_cairo_draw_bitmap(cr: *Context, data: [*]const u8, width: u32, height: u32, stride: u32, format: u8, bx: f64, by: f64, bw: f64, bh: f64, x: f64, y: f64, w: f64, h: f64, smooth: bool, snap: bool) callconv(.c) bool;
 extern fn fabrum_cairo_image_data(surface: *anyopaque, stride_out: *c_int) callconv(.c) [*]const u8;
