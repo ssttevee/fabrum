@@ -590,6 +590,11 @@ fn addWeb(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.Optim
     text_node.addFileArg(transcript_wasm.?);
     node_step.dependOn(&text_node.step);
 
+    const input_node = b.addSystemCommand(&.{"node"});
+    input_node.addFileArg(b.path("test/web/input_test.mjs"));
+    input_node.addFileArg(b.path("src/app/platform/web/input.js"));
+    node_step.dependOn(&input_node.step);
+
     // browser tests of DOM text: Playwright in .tools/web-test (see the test file)
     const text_browser = b.addSystemCommand(&.{"node"});
     text_browser.addFileArg(b.path("test/web/text_browser_test.mjs"));
