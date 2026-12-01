@@ -1,6 +1,6 @@
 # FW-013: Inline text entry on touch devices
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** FW-005, FW-006
 - **Branch:** `fw/013-touch-text-entry`
 
@@ -93,6 +93,7 @@ Edit drawn text inline on touch devices, and handle the safe area and the on-scr
 - **Manual check on iOS Safari and Android Chrome: not done.** No device was available to
   the agent. The checklist is in `docs/platforms.md` ("Manual checklist", the drawn text editors
   step). Record the result here when someone runs it.
+- 2026-12-01: Merged into `trunk` (conflicts with FW-015 in the web example list, the shared JS list, the Pages index, `fabrum.js` and `docs/platforms.md`; both sides kept). All checks pass, with 99 browser tests in Chromium, Firefox and WebKit. Orchestrator decisions: inline text on by default in all browsers, and safe-area padding in the web examples (FW-023). The real-device check on iOS Safari and Android Chrome goes on the release checklist (FW-017).
 
 ## Follow-ups
 
