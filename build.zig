@@ -876,7 +876,7 @@ fn addBench(b: *std.Build, features: Features, target: std.Build.ResolvedTarget)
     mod.addOptions("fabrum_options", features.options(b));
     features.addSources(b, mod);
     addSegmentation(b, mod, target, optimize);
-    const step = b.step("bench", "Measure the frame cost of long lists, virtual lists and a grid (ReleaseFast; add -Dphase_timings=true for phases)");
+    const step = b.step("bench", "Measure the frame cost of long lists, virtual lists, rich text and a grid (ReleaseFast; add -Dphase_timings=true for phases)");
     // one after the other, so that they do not disturb each other's times
     var previous: ?*std.Build.Step = null;
     inline for (.{ .{ "bench-long-list", "bench/long_list.zig" }, .{ "bench-virtual-list", "bench/virtual_list.zig" }, .{ "bench-rich-list", "bench/rich_list.zig" }, .{ "bench-grid", "bench/grid.zig" } }) |bench| {

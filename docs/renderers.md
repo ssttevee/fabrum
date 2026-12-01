@@ -184,6 +184,11 @@ What a renderer must do:
   Give the text `Context` an optional `fontAscent(self, style) !f32` so that
   runs of different fonts share a baseline, and honor `Style.italic` in
   both measuring and drawing.
+  Drawing a fragment shapes its text. A renderer can keep the shaped line for
+  a text, a font and the spacing, but not for the color, so that a line that
+  is drawn again (a scroll, a repaint of a damaged region) is not shaped
+  again. The Cairo, Direct2D and Quartz renderers keep a table of 1,024
+  lines. A line that shares a slot with another one replaces it.
 - **Grid.** A grid is a column of `rich_text` commands, one for each row (see
   [layout.md](layout.md#grid)). A renderer that draws rich text draws a grid.
   Draw each fragment at its position: the grid puts every non-ASCII cell in

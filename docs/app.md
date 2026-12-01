@@ -175,6 +175,13 @@ selected for the drawing. Selection of text uses these. The view is valid
 until the next frame is built, so read what you need before you call
 `frame` again.
 
+The runtime keeps the laid out paragraphs between frames, so a paragraph that
+did not change is not measured and not laid out again. A change of the text,
+the runs, the styles or the width makes a new layout. A virtual list of
+10,000 paragraphs costs about the same as a list of a few paragraphs. See
+[layout.md](layout.md#the-paragraph-cache). `Runtime.richTextCache()` gives
+the cache, for its counters and for `clear()` after a font change.
+
 ### Grid
 
 `ui.grid(key, options, view)` appends a screen of cells, as a terminal

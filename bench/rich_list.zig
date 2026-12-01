@@ -24,7 +24,7 @@ const app = fabrum.app;
 const Vec2 = fabrum.Vec2;
 const text = fabrum.layout.text;
 
-const viewport: Vec2 = .init(736, 900);
+const width: f32 = 736;
 const row_count = 10_000;
 
 const word_len = 7;
@@ -161,6 +161,8 @@ const Setup = struct {
     paragraphs: bool,
     /// The entries of the measure cache.
     measures: usize,
+    /// The height of the viewport: a tall one shows more words.
+    height: f32 = 900,
 };
 
 const setups = [_]Setup{
@@ -170,6 +172,10 @@ const setups = [_]Setup{
     .{ .name = "costly, no paragraph cache, 4,096 measures", .costly = true, .paragraphs = false, .measures = 4096 },
     .{ .name = "costly, paragraph cache, 1,024 measures", .costly = true, .paragraphs = true, .measures = 1024 },
     .{ .name = "costly, paragraph cache, 4,096 measures", .costly = true, .paragraphs = true, .measures = 4096 },
+    .{ .name = "costly tall, no paragraph cache, 1,024 measures", .costly = true, .paragraphs = false, .measures = 1024, .height = 2400 },
+    .{ .name = "costly tall, no paragraph cache, 4,096 measures", .costly = true, .paragraphs = false, .measures = 4096, .height = 2400 },
+    .{ .name = "costly tall, paragraph cache, 1,024 measures", .costly = true, .paragraphs = true, .measures = 1024, .height = 2400 },
+    .{ .name = "costly tall, paragraph cache, 4,096 measures", .costly = true, .paragraphs = true, .measures = 4096, .height = 2400 },
 };
 
 const Result = struct {
@@ -182,6 +188,7 @@ const Result = struct {
 };
 
 fn run(comptime Rt: type, gpa: std.mem.Allocator, io: Io, rt_options: Rt.Options, setup: Setup, case: Case, frames: usize) !Result {
+    const viewport: Vec2 = .init(width, setup.height);
     var rt: Rt = try .init(gpa, rt_options);
     defer rt.deinit();
     if (!setup.paragraphs) rt.richTextCache().max_text = 0;
@@ -258,7 +265,7 @@ pub fn main(init: std.process.Init) !void {
     var stdout = Io.File.stdout().writer(init.io, &out_buffer);
     const out = &stdout.interface;
 
-    try out.print("\nvirtual list of rich text, {d} rows of 1 to 6 wrapped lines with code and links, viewport {d:.0}x{d:.0}\n\n", .{ row_count, viewport.x, viewport.y });
+    try out.print("\nvirtual list of rich text, {d} rows of 1 to 6 wrapped lines with code and links, viewport {d:.0} wide, 900 and 2400 high\n\n", .{ row_count, width });
     try out.writeAll("| setup | case | frames | median (ms) | min (ms) | render commands | paragraph hits | misses | layouts |\n");
     try out.writeAll("|---|---|---:|---:|---:|---:|---:|---:|---:|\n");
     for (setups) |setup| {

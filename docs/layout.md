@@ -314,9 +314,39 @@ command also use. It holds plain data, positions relative to the box:
 
 Measurements are made once for each word and style, then reused for each
 width. A paragraph of 2,000 words needs about 4,000 measurements to
-prepare. Use a `CachedContext` with `max_entries` larger than the number
-of different words in view, or the cache evicts words that the next frame
-needs again.
+prepare. `CachedContext` keeps 4,096 entries by default. Use a larger
+`max_entries` if a view shows more different words than that, or the cache
+evicts words that the next frame needs again.
+
+#### The paragraph cache
+
+`rich_text.Cache` keeps laid out paragraphs between frames. The runtime owns
+one (`Runtime.richTextCache()`). `Ui.richText`, and `Ui.text` in a selection
+scope, ask it for the paragraph before they make content.
+
+- The key is a hash of the pieces (text, run boundaries, styles, link IDs)
+  and of the base and link styles. An element key is not part of it: two
+  paragraphs with the same content share an entry.
+- A hit is checked against the entry's own copy of the content. A hash
+  collision costs one layout and never gives a wrong one.
+- On a hit the frame does not join the pieces, does not measure, and does
+  not lay out. It makes a small `Content` in the frame arena that points to
+  the entry (`Content.initEntry`).
+- An entry owns its text, its runs, its styles, the prepared words and up to
+  four layouts, one for each width (`rich_text.max_widths`). A new width
+  replaces the oldest width that the frame did not use.
+- A selection stays in the frame's `Content`. It never changes the entry:
+  `setSelection` makes a new background list in the frame arena.
+- Nothing leaves the cache during a frame. `beginFrame` runs when the runtime
+  starts a frame, after the old frame is done. If the cache has more than
+  `max_entries` (2,048) entries or `max_bytes` (32 MiB), it evicts the least
+  recently used entries down to three quarters of the limit.
+- A paragraph with more than `max_text` bytes (256 KiB) is not kept.
+- The cache does not know when the text context measures in a different way.
+  Call `richTextCache().clear()` after a font change.
+
+The counters `hits`, `misses`, `layouts` and `evicted` show how well it works.
+See [performance.md](performance.md) for the numbers.
 
 The queries read the layout of the last `layoutAt`, which is the final width
 after a frame. Points are relative to the box:
