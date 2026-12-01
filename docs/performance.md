@@ -60,8 +60,9 @@ The change to the layout storage did not change the cost at 100 rows.
 With the default config, "before" fails at 257 children in one container.
 "After" lays out 10,000 rows.
 
-The `streaming` case at 100 rows is slower than `static` at the start of the
-list: the text of one row gets longer, up to 20 KB.
+The `streaming` case at 100 rows has a higher median than `static`. The
+streamed text grows by one byte at each frame, up to 20 KB, and a long text
+costs more to measure.
 
 ## Where the time goes
 
