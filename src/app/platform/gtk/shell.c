@@ -765,6 +765,7 @@ static FabrumNode *ax_make_node(WindowState *s, const fabrum_gtk_ax_node *in) {
     node->window = s;
     node->ax_role = in->role;
     node->value_kind = -1;
+    node->index = node->count = -1;
     g_hash_table_insert(s->ax_nodes, &node->id, node);
     return node;
 }
@@ -790,6 +791,12 @@ static void ax_update_properties(FabrumNode *node, const fabrum_gtk_ax_node *in)
     if (in->value_kind == 2 && (node->value_kind != 2 || node->now != in->now || node->min != in->min || node->max != in->max)) {
         gtk_accessible_update_property(accessible, GTK_ACCESSIBLE_PROPERTY_VALUE_MIN, in->min, GTK_ACCESSIBLE_PROPERTY_VALUE_MAX, in->max, GTK_ACCESSIBLE_PROPERTY_VALUE_NOW, in->now, -1);
     }
+    if (node->value_kind == 2 && in->value_kind != 2) {
+        gtk_accessible_reset_property(accessible, GTK_ACCESSIBLE_PROPERTY_VALUE_MIN);
+        gtk_accessible_reset_property(accessible, GTK_ACCESSIBLE_PROPERTY_VALUE_MAX);
+        gtk_accessible_reset_property(accessible, GTK_ACCESSIBLE_PROPERTY_VALUE_NOW);
+    }
+    if (node->value_kind == 1 && in->value_kind != 1) gtk_accessible_reset_property(accessible, GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT);
     node->value_kind = in->value_kind;
     node->now = in->now;
     node->min = in->min;
@@ -808,6 +815,12 @@ static void ax_update_properties(FabrumNode *node, const fabrum_gtk_ax_node *in)
         if (where) gtk_accessible_update_property(accessible, GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, where, -1);
         g_free(where);
     }
+    if ((node->index >= 0 || node->count >= 0) && in->index < 0 && in->count < 0) {
+        // the node left its set
+        gtk_accessible_reset_relation(accessible, GTK_ACCESSIBLE_RELATION_POS_IN_SET);
+        gtk_accessible_reset_relation(accessible, GTK_ACCESSIBLE_RELATION_SET_SIZE);
+        gtk_accessible_reset_property(accessible, GTK_ACCESSIBLE_PROPERTY_DESCRIPTION);
+    }
     node->index = in->index;
     node->count = in->count;
 }
@@ -815,12 +828,20 @@ static void ax_update_properties(FabrumNode *node, const fabrum_gtk_ax_node *in)
 static void ax_update_states(FabrumNode *node, unsigned flags, bool first) {
     GtkAccessible *accessible = GTK_ACCESSIBLE(node);
     unsigned changed = first ? ~0u : (node->flags ^ flags);
-    if (changed & (AXF_CHECKED_PRESENT | AXF_CHECKED) && (flags & AXF_CHECKED_PRESENT))
-        gtk_accessible_update_state(accessible, GTK_ACCESSIBLE_STATE_CHECKED, (flags & AXF_CHECKED) ? GTK_ACCESSIBLE_TRISTATE_TRUE : GTK_ACCESSIBLE_TRISTATE_FALSE, -1);
-    if (changed & (AXF_SELECTED_PRESENT | AXF_SELECTED) && (flags & AXF_SELECTED_PRESENT))
-        gtk_accessible_update_state(accessible, GTK_ACCESSIBLE_STATE_SELECTED, (flags & AXF_SELECTED) != 0, -1);
-    if (changed & (AXF_EXPANDED_PRESENT | AXF_EXPANDED) && (flags & AXF_EXPANDED_PRESENT))
-        gtk_accessible_update_state(accessible, GTK_ACCESSIBLE_STATE_EXPANDED, (flags & AXF_EXPANDED) != 0, -1);
+    // a state that the node no longer has is reset: it is not false, it is not there
+    if (changed & (AXF_CHECKED_PRESENT | AXF_CHECKED)) {
+        if (flags & AXF_CHECKED_PRESENT)
+            gtk_accessible_update_state(accessible, GTK_ACCESSIBLE_STATE_CHECKED, (flags & AXF_CHECKED) ? GTK_ACCESSIBLE_TRISTATE_TRUE : GTK_ACCESSIBLE_TRISTATE_FALSE, -1);
+        else if (!first) gtk_accessible_reset_state(accessible, GTK_ACCESSIBLE_STATE_CHECKED);
+    }
+    if (changed & (AXF_SELECTED_PRESENT | AXF_SELECTED)) {
+        if (flags & AXF_SELECTED_PRESENT) gtk_accessible_update_state(accessible, GTK_ACCESSIBLE_STATE_SELECTED, (flags & AXF_SELECTED) != 0, -1);
+        else if (!first) gtk_accessible_reset_state(accessible, GTK_ACCESSIBLE_STATE_SELECTED);
+    }
+    if (changed & (AXF_EXPANDED_PRESENT | AXF_EXPANDED)) {
+        if (flags & AXF_EXPANDED_PRESENT) gtk_accessible_update_state(accessible, GTK_ACCESSIBLE_STATE_EXPANDED, (flags & AXF_EXPANDED) != 0, -1);
+        else if (!first) gtk_accessible_reset_state(accessible, GTK_ACCESSIBLE_STATE_EXPANDED);
+    }
     if (changed & AXF_DISABLED) gtk_accessible_update_state(accessible, GTK_ACCESSIBLE_STATE_DISABLED, (flags & AXF_DISABLED) != 0, -1);
     if (changed & AXF_BUSY) gtk_accessible_update_state(accessible, GTK_ACCESSIBLE_STATE_BUSY, (flags & AXF_BUSY) != 0, -1);
     node->flags = flags;
@@ -914,6 +935,13 @@ void fabrum_gtk_ax_update(WindowState *s, const fabrum_gtk_ax_node *nodes, size_
     while (g_hash_table_iter_next(&it, NULL, &value)) {
         FabrumNode *node = value;
         if (node->seen != now) g_ptr_array_add(stale, g_object_ref(node));
+    }
+    for (guint i = 0; i < stale->len; i++) {
+        // another reference can keep the widget alive: it must leave the
+        // table and stop reaching the window at once
+        FabrumNode *node = g_ptr_array_index(stale, i);
+        g_hash_table_remove(s->ax_nodes, &node->id);
+        node->window = NULL;
     }
     for (guint i = 0; i < stale->len; i++) gtk_widget_unparent(g_ptr_array_index(stale, i));
     g_ptr_array_unref(stale);

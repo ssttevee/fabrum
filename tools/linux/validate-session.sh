@@ -464,25 +464,6 @@ wanted scale && {
     else skip "scale: native and drawn controls line up" "screen capture is done on X11 only"; fi
 }
 wanted atspi && check "atspi: roles and names of the controls" check_atspi
-if wanted drawn; then
-    if start_a11y_fixture; then
-        check "drawn: tree has roles, names, interfaces, text and rows" check_drawn_tree
-        check "drawn: press a button with doAction" check_drawn_press
-        check "drawn: press a check box with doAction" check_drawn_checkbox
-        check "drawn: set a slider through the Value interface" check_drawn_slider
-        check "drawn: press a link of rich text with doAction" check_drawn_link
-        if atspi active >/dev/null 2>&1; then
-            check "drawn: focus a button with its focus action" check_drawn_focus
-        else
-            # GTK reports a focused node only while its window is active
-            atspi do "push button:Press" focus >/dev/null 2>&1 && skip "drawn: focus a button with its focus action" "the window is not active on this compositor; doAction focus worked" ||
-                record FAIL "drawn: focus a button with its focus action" "doAction focus failed"
-        fi
-    else
-        record FAIL "drawn: start" "the accessibility fixture did not start"
-    fi
-fi
-
 if wanted input; then
     if [ "$backend" = weston ]; then
         for name in "click a button" "type in a text field" "Tab moves focus between controls" "type in the drawn editor" "wheel scrolls the scroll view" "drag the slider"; do
@@ -507,6 +488,29 @@ if wanted ime; then
     else
         run_ime
     fi
+fi
+
+# last: its window takes the X focus from the fixture of the other checks
+if wanted drawn; then
+    if start_a11y_fixture; then
+        check "drawn: tree has roles, names, interfaces, text and rows" check_drawn_tree
+        check "drawn: press a button with doAction" check_drawn_press
+        check "drawn: press a check box with doAction" check_drawn_checkbox
+        check "drawn: set a slider through the Value interface" check_drawn_slider
+        check "drawn: press a link of rich text with doAction" check_drawn_link
+        if atspi active >/dev/null 2>&1; then
+            check "drawn: focus a button with its focus action" check_drawn_focus
+        else
+            # GTK reports a focused node only while its window is active
+            atspi do "push button:Press" focus >/dev/null 2>&1 && skip "drawn: focus a button with its focus action" "the window is not active on this compositor; doAction focus worked" ||
+                record FAIL "drawn: focus a button with its focus action" "doAction focus failed"
+        fi
+    else
+        record FAIL "drawn: start" "the accessibility fixture did not start"
+    fi
+    # its window must not take the input of the checks that follow
+    kill "${a11y_pid:-}" 2>/dev/null
+    wait "${a11y_pid:-}" 2>/dev/null
 fi
 
 echo

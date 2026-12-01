@@ -317,6 +317,14 @@ public:
         *out = nullptr;
         if (iid == IID_IUnknown || iid == IID_IRawElementProviderSimple) *out = static_cast<IRawElementProviderSimple *>(this);
         else if (iid == IID_IRawElementProviderFragment) *out = static_cast<IRawElementProviderFragment *>(this);
+        // the patterns that GetPatternProvider gives out
+        else if (iid == IID_IInvokeProvider) *out = static_cast<IInvokeProvider *>(this);
+        else if (iid == IID_IToggleProvider) *out = static_cast<IToggleProvider *>(this);
+        else if (iid == IID_IValueProvider) *out = static_cast<IValueProvider *>(this);
+        else if (iid == IID_IRangeValueProvider) *out = static_cast<IRangeValueProvider *>(this);
+        else if (iid == IID_ISelectionItemProvider) *out = static_cast<ISelectionItemProvider *>(this);
+        else if (iid == IID_IExpandCollapseProvider) *out = static_cast<IExpandCollapseProvider *>(this);
+        else if (iid == IID_IScrollItemProvider) *out = static_cast<IScrollItemProvider *>(this);
         else return E_NOINTERFACE;
         AddRef();
         return S_OK;
@@ -680,6 +688,8 @@ HRESULT Root::GetFocus(IRawElementProviderFragment **out) {
 
 struct State {
     std::shared_ptr<Shared> shared;
+    // Whether this state owns a CoInitializeEx of the thread.
+    bool com = false;
 };
 
 // What changed for the events of one update.
@@ -697,15 +707,21 @@ extern "C" {
 // client area the node frames are relative to, and `canvas` the base canvas.
 void *fabrum_uia_create(HWND window, HWND canvas, fabrum_uia_host host) {
     // UseComThreading needs an apartment on this thread
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     auto *state = new (std::nothrow) State();
-    if (!state) return nullptr;
+    if (!state) {
+        if (SUCCEEDED(init)) CoUninitialize();
+        return nullptr;
+    }
+    // S_OK and S_FALSE both need a CoUninitialize
+    state->com = SUCCEEDED(init);
     state->shared = std::make_shared<Shared>();
     state->shared->window = window;
     state->shared->canvas = canvas;
     state->shared->host = host;
     state->shared->root = static_cast<IRawElementProviderSimple *>(new (std::nothrow) Root(state->shared));
     if (!state->shared->root) {
+        if (state->com) CoUninitialize();
         delete state;
         return nullptr;
     }
@@ -869,6 +885,7 @@ void fabrum_uia_destroy(void *handle) {
         root->Release();
     }
     if (canvas && IsWindow(canvas)) UiaReturnRawElementProvider(canvas, 0, 0, nullptr);
+    if (state->com) CoUninitialize();
     delete state;
 }
 

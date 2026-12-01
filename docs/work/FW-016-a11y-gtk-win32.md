@@ -73,7 +73,15 @@ Bridge the accessibility tree of FW-014 to GTK and Win32.
 
 ### GTK results
 
-(See the end of this log: the table is filled in from the last full run.)
+`tools/linux/validate.sh --no-build`, all backends and both scales (container, GTK 4.14.5),
+after the review fixes: all checks pass. The group `drawn` has 6 checks: tree (roles, names,
+interfaces, paragraph text, row descriptions), press a button, press a check box, set a
+slider, press a link, focus. All pass on X11, sway and Weston at scale 1 and 2, except the
+focus check on sway and Weston: the window is not active there, so GTK gives no focused
+state. That check is skipped, and `doAction focus` must still work (it does). The older
+checks (layout, scale, atspi, input, ime, perf) also pass. A first run failed the `input`
+group because the second fixture window took the X focus. The `drawn` group now runs last
+and kills its fixture.
 
 ### Manual checks that are open
 
@@ -135,6 +143,19 @@ container.
    click raises structure and property events. Use the "Tests" tab (FastPass) and check
    that it reports no error for the drawn nodes.
 10. Write the date, the Windows build and the result here.
+
+### Review (Codex child, `git diff trunk...HEAD`)
+
+Fixed:
+- Win32: `Fragment::QueryInterface` did not answer the pattern interfaces. It does now.
+- GTK: a removed node stayed in the table if another reference held it. It now leaves the
+  table and loses its window pointer at once.
+- GTK: checked, selected and expanded states, value properties and the set place were not
+  reset when the node lost them. They are reset now.
+- Win32: `CoInitializeEx` had no `CoUninitialize`. The state now balances it.
+
+Rejected: none. The review found no error in the refcounts of the GTK move and role change
+paths, the struct layout (`long` is 32 bits on both sides), the thread rules or the glue.
 
 ## Follow-ups
 
