@@ -62,7 +62,7 @@ Show lists with 10,000 rows or more, with variable heights and stick to bottom, 
   `bench/virtual_list.zig`, `examples/long_list.zig`, the guide
   `docs/guides/virtual-lists.md`, `docs/app.md` "Long lists",
   `docs/performance.md`.
-- Tests (`zig build test`, also `-Dplatform=gtk`): 15 list tests with the
+- Tests (`zig build test`, also `-Dplatform=gtk`): 13 list tests with the
   harness, drawn and native. They cover: only the near rows are declared;
   the wheel; a row above the view that grows; rows added above; a row key that
   moves (`revision`); stick to bottom, its release and its return; native
