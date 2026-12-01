@@ -216,6 +216,15 @@ input method, Kotoeri, typed with real keys (§19). With native fields,
 §7.2 of the Kitchen's design (the IME mirror, UTF-16 ranges, `firstRect`) is not needed
 for them at all.
 
+**Drawn text input (FW-021).** The canvas view is the `NSTextInputClient` for a drawn editor.
+The runtime owns the text, so the view mirrors only the marked text: it is the whole
+document the input method sees. The view turns the UTF-16 selection of the marked text into
+a UTF-8 byte range for `TextInput.preedit`, and answers `firstRectForCharacterRange:` with
+the drawn caret. Keys that are commands go to the runtime's `Keymap` before the input
+method. A composition ends when the drawn input loses focus or its text changes
+(`input_generation`). The Edit menu goes to the canvas view through the responder chain. See
+`platforms.md` ("AppKit").
+
 ## 5. Stacking: canvas layers
 
 Native views sit above the canvas they are placed in. To let drawn content cover a
@@ -275,7 +284,8 @@ layer 1`.
 - **AppKit's Tab goes to fabrum.** It comes from the field editor (`insertTab:` and
   `insertBacktab:` through the text field's delegate) and from `FabrumWindow`'s key-view
   selectors (`selectNextKeyView:`, `selectKeyViewFollowingView:` and their reverses).
-  The canvas's `keyDown:` takes Tab, Space and Return.
+  The canvas's `keyDown:` sends all keys to `Runtime.key` while a drawn element has
+  focus (see "Drawn text input" below), and Tab still moves focus when no drawn element has it.
 - **Platform convention.** Which controls join the chain is AppKit's own
   `canBecomeKeyView`, which follows System Settings > Keyboard navigation. This Mac has
   it **on** (the theme reports `full_keyboard_access`), so Tab went line editor →
@@ -285,8 +295,8 @@ layer 1`.
 - **Focus on click** follows the platform: clicking a native field focuses it (reported
   by `becomeFirstResponder`, so Tab continues from there). Clicking a drawn button
   doesn't take focus, as on macOS.
-- **Space** on a focused drawn element fires its `on_click` (`Runtime.activateFocused`).
-  Native controls handle their own keys.
+- **Space** on a focused drawn element fires its `on_click` on release, as `Runtime.key` does
+  for the key press and release. Native controls handle their own keys.
 - **Modal scopes.** A container declared `modal` limits the chain to its descendants,
   native ones included. Focus outside it moves to its first element. The spike found the
   need: without it, Tab reached the native field under the drawn dialog, and typing went
@@ -1603,5 +1613,32 @@ elements. The module and the page script share one wire format
 - **Containers (§9).** A scroll view is a scrolling `<div>` with a content `<div>`.
   `setContentSize` sizes the content, and `scrollTo` (FW-007) sets `scrollLeft` and
   `scrollTop`. The browser reports the new offset as a scroll event.
+- **Rich text is DOM text (FW-012, Q1).** `Spec.rich_text` is a built-in kind (after
+  `scroll_view`, before `extension`) that a backend gets only when it sets
+  `VTable.dom_text`. `Ui.richText`, and `Ui.text` and `Ui.print` in a selection scope, declare
+  it in place of drawn text, unless an element around them takes clicks, drags or focus.
+  The runs carry their final look (the link style applied), so the page needs no link
+  logic. Run offsets are UTF-8 bytes. The page cuts the text by bytes and builds text nodes.
+  An unkeyed paragraph gets an ID from its nearest keyed ancestor and its place among the
+  unkeyed ones below it, so it keeps its element. A link click is `Event.link`, handled by
+  `Handlers.on_link`.
+- **Browser owns the selection.** DOM paragraphs are not units of fabrum's selection
+  (`selection.addUnit` is not called), so `Runtime.selectedText` is empty on the web. A
+  scope is not a DOM subtree: native elements are siblings in the host or in a scroll
+  view's content, in scene order. That order is the document order, so a browser range across
+  paragraphs and rows works. The page handles `copy`, builds the text from the DOM range,
+  and uses `copy_text` for a paragraph that is selected whole.
+- **Measure.** A native paragraph has `limit = .ancestors`, as a label has, and it is measured
+  again at the width of its box. The page caches sizes by content hash, width and theme, so
+  layout, which asks every frame, reads from the browser only for new content or widths.
+  A fully batched read (one layout for all new paragraphs) is not possible with the
+  synchronous `Backend.measure`: the widths are known only as layout goes on.
+- **Virtual lists.** The browser keeps a selection by DOM nodes. Rows that leave the DOM
+  cut a selection that spans more rows than are mounted. Pinning the selected rows would
+  mount an unbounded range, so the limit is accepted and documented.
+- **Pointer and touch.** DOM text outside a scope has `pointer-events: none`, except links.
+  DOM text in a scope takes the pointer, so the module sees no press on it, and the browser
+  starts mouse and touch selection. A paragraph takes no pointer capture and no custom long
+  press.
 - **Limits.** Menu items, alerts and catalogue widgets have a handle and no element (FW-006).
   The measure of a control runs before web fonts load.

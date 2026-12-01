@@ -225,25 +225,50 @@ emulator, and not one box for each cell. The app keeps its cells. It gives
 the grid a `fill_row` function and, if it can, a fingerprint for each row:
 
 ```zig
-const Screen = struct {
-    terminal: *Terminal,
-    pub fn fillRow(self: *const Screen, row: u32, out: []layout.grid.Cell) void {
-        // write self.terminal's row into `out`, one Cell for each column
+const GridScreen = struct {
+    state: *const GridTerminal.State,
+
+    pub fn fillRow(self: *const GridScreen, row: u32, out: []layout.grid.Cell) void {
+        // write the row of the app's cells into `out`, one Cell for each column
+        @memcpy(out, self.state.cells[row * GridTerminal.cols ..][0..GridTerminal.cols]);
     }
-    pub fn rowFingerprint(self: *const Screen, row: u32) u64 {
-        return self.terminal.rowVersion(row);
+
+    pub fn rowFingerprint(self: *const GridScreen, row: u32) u64 {
+        // the app's own count of the changes of the row
+        return self.state.versions[row];
     }
 };
 
-// in a view
-const screen = try ui.arena().create(Screen);
-screen.* = .{ .terminal = state.terminal };
-try ui.grid("screen", .{
-    .style = .{ .font_size = 14 },
-    .on_key = on.handler(.key),       // every key, raw: Tab, Escape, Control keys, releases
-    .on_text = on.handler(.text),     // text from an input method
-    .on_resize = on.handler(.resize), // Handler(layout.grid.Size): the columns and rows that fit
-}, .init(Screen, screen, state.rows, state.cols, state.cursor));
+const GridTerminal = struct {
+    const cols = 80;
+    const rows = 24;
+    pub const State = struct {
+        cells: [cols * rows]layout.grid.Cell = @splat(.{}),
+        versions: [rows]u64 = @splat(0),
+        size: layout.grid.Size = .{ .cols = cols, .rows = rows },
+    };
+    pub const Msg = union(enum) { key: app.KeyEvent, text: app.TextInput, resize: layout.grid.Size };
+    pub const Props = struct {};
+
+    pub fn update(state: *State, msg: Msg, _: *app.Update(GridTerminal)) void {
+        switch (msg) {
+            .resize => |size| state.size = size, // resize the terminal here
+            .key, .text => {}, // send the key to the program
+        }
+    }
+
+    pub fn view(ui: *app.Ui, state: *const State, _: Props) !void {
+        const on = ui.messages(GridTerminal);
+        const screen = try ui.arena().create(GridScreen);
+        screen.* = .{ .state = state };
+        try ui.grid("screen", .{
+            .style = .{ .font_size = 14 },
+            .on_key = on.handler(.key), // every key, raw: Tab, Escape, Control keys, releases
+            .on_text = on.handler(.text), // text from an input method
+            .on_resize = on.handler(.resize), // the columns and rows that fit the box
+        }, .init(GridScreen, screen, rows, cols, .{ .row = 0, .col = 0 }));
+    }
+};
 ```
 
 `on_resize` tells the app how many columns and rows fit the box, on the
