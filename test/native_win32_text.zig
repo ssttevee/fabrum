@@ -137,6 +137,8 @@ const Probe = struct {
     a: app.WindowId = @fromBackingInt(0),
     b: app.WindowId = @fromBackingInt(0),
     before: usize = 0,
+    a_before: usize = 0,
+    b_before: usize = 0,
     owner_hwnd: ?Hwnd = null,
     placement_checked: bool = false,
     far_scroll: bool = false,
@@ -168,6 +170,8 @@ const Probe = struct {
                     };
                     _ = window.runtime.rootState(Root) orelse return;
                     self.before = replies;
+                    self.a_before = window.runtime.rootState(Root).?.replies;
+                    self.b_before = b.runtime.rootState(Root).?.replies;
                     self.owner_hwnd = window.hwnd();
                     self.step = 1;
                     window.runtime.post(app.testing.rootInstance(Root).handler(Root, .request), which) catch @panic("request");
@@ -251,7 +255,12 @@ const Probe = struct {
                     if (which == .close_active) {
                         check(a == null and IsWindow(self.owner_hwnd.?) == 0, "closed active owner detached and native HWND retired");
                         check(replies == self.before, "active owner close disposes callback");
-                    } else check(replies == self.before + 1, "first request answered before queued request starts");
+                    } else {
+                        // The service calls the first callback before it starts the queued request.
+                        // The callback posts an update, and the update can run after the queued dialog shows.
+                        // Do not require the update here. Step 6 checks that both replies arrive once.
+                        check(replies <= self.before + 1, "first request answered at most once before queued request answer");
+                    }
                     _ = SetWindowTextW(GetDlgItem(d, 100).?, literal("queued"));
                     _ = SendMessageW(d, 0x111, 1, 0);
                     self.step = 6;
@@ -260,6 +269,8 @@ const Probe = struct {
                     const expected = self.before + @as(usize, if (which == .close_active) 1 else 2);
                     if (replies < expected) return;
                     check(replies == expected and std.mem.eql(u8, b.runtime.rootState(Root).?.result.?, "queued"), "queue resumes once with isolated reply");
+                    if (which == .queue) check(a != null and a.?.runtime.rootState(Root).?.replies == self.a_before + 1 and b.runtime.rootState(Root).?.replies == self.b_before + 1 and
+                        a.?.runtime.rootState(Root).?.result == null, "each owner receives exactly its own reply, and the first reply is null");
                     self.before = replies;
                     self.step = 4;
                 },
