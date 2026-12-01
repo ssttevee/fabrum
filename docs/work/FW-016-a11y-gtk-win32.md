@@ -1,6 +1,6 @@
 # FW-016: Accessibility of drawn content: GTK and Win32
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** FW-014, FW-008, FW-011
 - **Branch:** `fw/016-a11y-gtk-win32`
 
@@ -156,6 +156,7 @@ Fixed:
 
 Rejected: none. The review found no error in the refcounts of the GTK move and role change
 paths, the struct layout (`long` is 32 bits on both sides), the thread rules or the glue.
+- 2026-12-01: Merged into `trunk`. CI run 46703569438 on the branch: `test-win32-a11y` passed on the GitHub Windows runner (button, check box, slider, paragraph, link, list, focus, hit test, native sibling), and the GTK drawn checks passed in the `linux-input` job. The orchestrator copied the Orca and Narrator steps to `docs/release-checklist.md` and updated the change log, the README and the roadmap. `test-win32-a11y` moves to the required `windows` job after more green runs.
 
 ## Follow-ups
 

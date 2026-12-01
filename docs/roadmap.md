@@ -1,7 +1,7 @@
 # Roadmap to 0.1: web, rich text, long lists and platform parity
 
 Status: the work stream is done (2026-12-01). The tag of fabrum 0.1.0 waits for
-FW-016 or its removal from the release, FW-024 and the manual checks.
+FW-024 and the manual checks.
 The work items are in [work/README.md](work/README.md). The decisions in this
 document are the design record. Each section says what is done and what is
 left. Section 13 collects the open follow-ups.
@@ -48,7 +48,7 @@ different state for each row. The old state is in `git log`.
 | AppKit | Keys, input methods and the Edit menu for drawn content. Timed frames. The Kotoeri check is open. | FW-019, FW-021 |
 | Grid content | Done. `ui.grid` with row damage and raw keys on all built-in renderers. The z2d and ThorVG renderers are open. | FW-010 |
 | Text entry on touch devices | Done on the web (hidden text mirror, safe area, keyboard resize). No real device check yet. | FW-013, FW-023 |
-| Accessibility of drawn content | Core, web (ARIA mirror) and AppKit are done. GTK and Win32 are in FW-016, which was not merged when this table was written. VoiceOver checks are open. | FW-014, FW-016 |
+| Accessibility of drawn content | Core, web (ARIA mirror), AppKit, GTK (AT-SPI) and Win32 (UI Automation) are done. The Win32 test passes on the CI runner. VoiceOver, Orca and Narrator checks are open. | FW-014, FW-016 |
 | CI, versions, change log | Done. CI on Linux, macOS, Windows and the web. Version 0.1.0 and `CHANGELOG.md`. | FW-001, FW-017 |
 
 ## 3. Order of the work
@@ -69,7 +69,7 @@ wave 4:  FW-013 touch text entry       FW-014 a11y core, web, AppKit
 wave 5:  FW-016 a11y GTK + Win32       FW-017 release 0.1
 ```
 
-All waves are done, but FW-016 (wave 5) was not merged when this was written.
+All waves are done.
 The waves are a guide. A child starts when its dependencies are merged and a
 build slot is free (at most about 4 builds at once).
 
@@ -314,10 +314,10 @@ selection, ligature control and cursor blink.
 
 ## 9. Touch text entry and accessibility (FW-013, FW-014, FW-016)
 
-**Status: done for touch, the core, the web and AppKit. GTK and Win32 wait for
-FW-016.** The web mirror is a hidden `<textarea>`. `EditContext` is not used.
-**Left:** a real phone check, editor selection handles, the GTK and Win32
-bridges, and screen reader checks (VoiceOver, Orca, Narrator).
+**Status: done for touch, the core, the web, AppKit, GTK and Win32.** The web mirror is a hidden `<textarea>`. `EditContext` is not used.
+**Left:** a real phone check, editor selection handles, a UI Automation Text
+pattern, one document order for native and drawn nodes, and screen reader
+checks (VoiceOver, Orca, Narrator).
 
 ### 9.1 Touch (FW-013)
 
@@ -518,8 +518,11 @@ that a later item finished is not here. The manual checks are in the
 
 ### Accessibility
 
-- GTK and Win32 bridges for the accessibility tree (FW-016, not merged when
-  this list was written).
+- Win32 has no UI Automation Text pattern: a paragraph is read by its name
+  only (FW-016).
+- Native and drawn nodes are not in one document order on GTK and Win32
+  (FW-016). GTK lists drawn nodes first.
+- The GTK 4.10 to 4.12 fallback (no Text interface) is not tested (FW-016).
 - Native text fields and sliders have no accessible name on GTK. NSTextFields of
   `widgets.textField` need a label from the placeholder on AppKit. Add a `label`
   to the native spec (FW-008, FW-014).

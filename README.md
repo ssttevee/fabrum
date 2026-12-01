@@ -376,8 +376,9 @@ These are the main ones:
 - **No real-device checks yet** for a real iPhone or Android phone, the macOS
   Japanese input method, Windows input methods and monitors, and VoiceOver.
   The [release checklist](docs/release-checklist.md) has the steps.
-- **Accessibility of drawn content** has a bridge for the web and AppKit only.
-  GTK and Win32 have none yet.
+- **Accessibility of drawn content** has bridges for the web, AppKit, GTK
+  (AT-SPI) and Win32 (UI Automation). Win32 has no Text pattern yet, and
+  native and drawn nodes are not in one document order.
 - **Text:** no right-to-left text, no complex shaping across runs, and line
   breaks only at spaces.
 - **Web:** Canvas2D draws no images. The browser owns selection in rich text,

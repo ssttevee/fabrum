@@ -132,8 +132,11 @@ platform, rich text, long lists, validated platforms and accessibility.
 - A web bridge (an ARIA mirror of the tree) and an AppKit bridge
   (`NSAccessibilityElement`). Tab leaves the app at the ends of the focus
   chain.
-- The Linux and Windows bridges: see the "Known gaps" in
-  [docs/roadmap.md](docs/roadmap.md#13-known-gaps-and-follow-ups).
+- A GTK bridge (AT-SPI through a widget for each drawn node, with roles,
+  names, values, text, actions and focus) and a Win32 bridge (a UI Automation
+  provider with Invoke, Toggle, Value, RangeValue, SelectionItem,
+  ExpandCollapse and ScrollItem). `WindowAutomation` has
+  `accessibilityEnable`, `accessibilityDump` and `accessibilityPerform` on GTK.
 
 #### Process
 

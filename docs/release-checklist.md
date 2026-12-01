@@ -233,11 +233,66 @@ zig build test-win32-services
 
 ## 7. Orca and Narrator (FW-016)
 
-FW-016 (accessibility of drawn content on GTK and Win32) was not merged when
-this page was written. If it is merged before the tag, add the steps from its
-work item log here. Check Orca on a Linux desktop with GTK, and Narrator on
-Windows. If it is not merged, write "not in 0.1.0" in the result table, and
-keep the item in the roadmap.
+FW-016 (accessibility of drawn content on GTK and Win32) is in 0.1.0. The
+automated checks pass in the Linux container (AT-SPI) and on the CI Windows
+runner (UI Automation). These checks need a person with a screen reader.
+
+**Orca on Linux (GTK).** Use a real desktop session (GNOME on X11 or Wayland), not the
+container.
+
+1. Install Orca and AT-SPI (`sudo apt install orca at-spi2-core`). Turn on the screen
+   reader: `gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled true`.
+   Start Orca (`orca &`).
+2. Build the fixture: `zig build gtk-a11y-fixture -Dplatform=gtk`. Start
+   `zig-out/bin/gtk-a11y-fixture`. A window "fabrum-gtk-a11y" opens.
+3. Click on the window title. Press Tab or use the Orca key (Insert) with the flat
+   review keys (Insert + Numpad 7 and 9 move by line) to move to the drawn button. Check
+   that Orca says "Press, push button".
+4. Run `zig-out/bin/gtk-a11y-fixture` in a terminal and watch the `STATE` line. Use the
+   Orca command "click on the current item" (Insert + Numpad Slash on the numeric keypad,
+   or Orca key and the Slash key on a laptop layout). Check that `clicks` goes from 0 to 1.
+5. Move to the line "Read the docs now". Check that Orca reads the whole paragraph. Check
+   that it then reads "the docs, link". Do "click on the current item" on the link. Check
+   that `links` goes to 1.
+6. Move to the slider. Check that Orca says "Volume, slider" with the value (50). Do the
+   same with the check box "I agree" (state not checked, then checked after the click).
+7. Move into the list "Names". Check that Orca reads each row ("Row 3, 4 of 200").
+8. Press Tab. Check that Orca follows the focus from the drawn button to the next drawn
+   element and then to the native text field.
+9. Run `accerciser` as a second view: select the drawn button and check the role, the
+   interfaces (Action, Component) and the action `fabrum.press`.
+10. Write the date, the distribution, the GTK version and the result here.
+
+**Narrator and Accessibility Insights on Windows.** Use Windows 10 or 11.
+
+1. Build: `zig build build-win32-a11y -Dtarget=x86_64-windows` on any machine. Copy
+   `zig-out/bin/native-win32-a11y-tests.exe` to the Windows machine, or build there with
+   `zig build test-win32-a11y`.
+2. First run `zig build test-win32-a11y` on the Windows machine. It should print
+   `native-win32-a11y PASS`. If it fails, the message says which UI Automation call.
+3. For the manual check, build an example with drawn widgets, for example
+   `zig build run` of an example with `drawn.button` (`examples/` has some), or change the
+   test to stop after the first steps: leave the window open by removing the `quit` step
+   at the end of `client` in `test/native_win32_a11y.zig`.
+4. Start Narrator (Windows key + Control + Enter). Click the app window. Press Caps Lock
+   + Right Arrow (or Tab) to move. Check that Narrator says "Press, button" for the drawn
+   button, "I agree, check box, not checked" for the check box and "Volume, slider, 50"
+   for the slider.
+5. Press Caps Lock + Enter (or Space) on the drawn button. Check that the app counts
+   the click.
+6. Move to the paragraph. Check that Narrator reads "Read the docs now", then "the docs,
+   link". Press Caps Lock + Enter on the link. Check that the link handler runs.
+7. Move into the list. Check that Narrator reads the row text and the position (the help
+   text "3 of 200").
+8. Press Tab. Check that Narrator follows the drawn focus.
+9. Download Accessibility Insights for Windows. Start it, choose "Live inspect", then
+   press F7 and point at the drawn button (or press Control-Shift-F... as the tool shows).
+   Check the control type (Button), the name (Press), the bounding rectangle (it must
+   frame the button on the screen), the patterns (Invoke) and the properties
+   (IsKeyboardFocusable true, HelpText for list rows). In the "Events" view check that a
+   click raises structure and property events. Use the "Tests" tab (FastPass) and check
+   that it reports no error for the drawn nodes.
+10. Write the date, the Windows build and the result in the table below.
 
 ## 8. Other manual checks that are still open
 
