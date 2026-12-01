@@ -1,6 +1,6 @@
 # FW-008: GTK 4 validated on Linux
 
-- **Status:** Review
+- **Status:** Merged
 - **Depends on:** FW-001
 - **Branch:** `fw/008-gtk-linux-validation`
 
@@ -126,6 +126,7 @@ Show that the GTK platform works on Linux on X11 and Wayland, with IME, HiDPI an
   - P2: two checks (`wheel`, `slider`) read the state once before
     `wait_for`. They poll now.
   No finding was rejected.
+- 2026-12-01: Merged into `trunk`. The AppKit gap (no key or IME path for drawn text input) went to FW-021. Orchestrator answer on the protocol XML: replace the hand-written `wlr-virtual-pointer-unstable-v1.xml` with the upstream file when one is at hand (follow-up); it works against sway 1.9 now. The x86_64 `pkg-config` fix waits for the next CI run.
 
 ## Follow-ups
 
