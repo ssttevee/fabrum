@@ -76,7 +76,7 @@ Select drawn text and rich text across blocks and list rows, and copy it.
   `ui.zig`, `list.zig`, `message.zig`, `rich_text.zig` (`setSelection`),
   `native.zig` (theme). `app.testing.findText` now also finds a rich text
   paragraph, so tests of apps that use scopes still find their text.
-- Tests (`src/app/selection_test.zig`, 17 tests, and one in `rich_text.zig`
+- Tests (`src/app/selection_test.zig`, 20 tests, and one in `rich_text.zig`
   and one in `examples/long_list.zig`): three blocks forward and backward;
   `copy_text` of a paragraph; the highlight fill in the commands; word and
   paragraph; Shift+click; select all, copy, Escape; link click and link drag;
@@ -84,6 +84,20 @@ Select drawn text and rich text across blocks and list rows, and copy it.
   rows between far ends from `copy_text`; rows added above; a row removed
   from the end; a selection whose rows are gone; select all in a list; drag
   auto-scroll; a native scroll view.
+- Review by a Codex child (gpt-6.1-terra). Four findings, all real, all fixed:
+  - Auto-scroll asked for the next frame, but `frame` cleared the wake time
+    after that. A still pointer scrolled once. Fixed: `scheduleWake` runs
+    after the reset. A test checks `Core.wake`.
+  - A scope inside a list row had no order, as its units took the outer
+    list segment. Fixed: such units are plain units of the inner scope. A
+    test covers it.
+  - Select all failed when an empty list was the first or last part of a
+    scope. Fixed: empty parts are skipped. A test covers it.
+  - A press selected text under an element that covers it (a floating
+    button). Fixed: `unitAt` takes the topmost content or painted or
+    interactive container, and selects only when it is the text unit. A test
+    covers it.
+  - Rejected findings: none.
 - `zig build test` passes on `none` and on AppKit (default). `zig build test
   -Dplatform=gtk` passes (Homebrew GTK on this Mac).
 - Manual check on AppKit: `zig build examples` and

@@ -120,6 +120,8 @@ pub const State = struct {
     /// The scope the user last pressed in or selected in, for the keys.
     active: u64 = 0,
     gesture: ?Gesture = null,
+    /// A drag is auto-scrolling: the frame asks for another one.
+    wake: bool = false,
 
     // Declared in this frame.
     scopes: std.ArrayList(Scope) = .empty,
@@ -236,7 +238,10 @@ pub fn addUnit(core: *Core, key_id: u64, content: *layout.Content, text: []const
         .row_id = 0,
         .sub = 0,
     };
-    if (s.row) |*row| {
+    // a scope inside a row has its own order: its units are plain units
+    const in_row = if (s.row) |row| s.lists.items[row.list].scope == scope else false;
+    if (in_row) {
+        const row = &s.row.?;
         item.seg = s.lists.items[row.list].seg;
         item.list = row.list;
         item.row = row.index;
@@ -339,13 +344,25 @@ fn endpointOf(core: *const Core, i: usize, offset: usize) Endpoint {
     return ep;
 }
 
+/// The text unit under `point`, if it is what the user sees there: no
+/// content, painted container or interactive element is above it.
 fn unitAt(core: *const Core, point: Vec2) ?usize {
     const units = core.context.units.items;
-    var i = core.sel.items.items.len;
-    while (i > 0) {
-        i -= 1;
-        const item = core.sel.items.items[i];
-        if (units[item.index].hovered(point) and !input_api.clippedAway(units, item.index, point)) return i;
+    var top = units.len;
+    while (top > 1) {
+        top -= 1;
+        const unit = &units[top];
+        if (!unit.hovered(point) or input_api.clippedAway(units, top, point)) continue;
+        const covers = switch (unit.data) {
+            .content => true,
+            .container => |c| (!c.background_color.isTransparent()) or
+                (!c.border.color.isTransparent() and !c.border.widths.isZero()) or
+                (unit.id != 0 and (core.clicks.contains(unit.id) or core.pointers.contains(unit.id) or
+                    core.focus_on_press.contains(unit.id) or core.focusable.contains(unit.id))),
+        };
+        if (!covers) continue;
+        for (core.sel.items.items, 0..) |item, i| if (item.index == top) return i;
+        return null;
     }
     return null;
 }
@@ -503,6 +520,7 @@ const scroll_max: f32 = 1600;
 /// pointer outside it, and asks for another frame. Hosts that do not wake
 /// at `Runtime.nextFrame` still scroll on each pointer move.
 pub fn autoScroll(core: *Core) Allocator.Error!void {
+    core.sel.wake = false;
     const g = &(core.sel.gesture orelse return);
     if (!g.moved or g.scroller == 0 or !core.laid_out) return;
     const point = core.pointer_position orelse return;
@@ -521,6 +539,14 @@ pub fn autoScroll(core: *Core) Allocator.Error!void {
     const speed = std.math.clamp(@abs(over) * scroll_per_point + scroll_base, scroll_base, scroll_max);
     const delta = std.math.sign(over) * speed * dt;
     if (delta != 0) try scrollContainer(core, g.scroller, delta);
+    core.sel.wake = true;
+}
+
+/// After the frame cleared its wake time: asks for the next frame of an
+/// auto-scroll.
+pub fn scheduleWake(core: *Core) void {
+    if (!core.sel.wake) return;
+    core.sel.wake = false;
     core.frameAt(core.now.addDuration(.fromMilliseconds(16)));
 }
 
@@ -701,20 +727,20 @@ fn activeScope(core: *const Core) ?u32 {
 pub fn selectAll(core: *Core) bool {
     const s = &core.sel;
     const scope = activeScope(core) orelse return false;
-    var first: ?u32 = null;
-    var last: ?u32 = null;
+    var start: ?Endpoint = null;
+    var end: ?Endpoint = null;
     for (s.segs.items, 0..) |seg, i| {
         const owner = switch (seg) {
             .item => |n| s.items.items[n].scope,
             .list => |n| s.lists.items[n].scope,
         };
         if (owner != scope) continue;
-        if (first == null) first = @intCast(i);
-        last = @intCast(i);
+        // a list with no rows has no position
+        if (start == null) start = edge(core, scope, @intCast(i), true);
+        end = edge(core, scope, @intCast(i), false) orelse end;
     }
-    const start = edge(core, scope, first orelse return false, true) orelse return false;
-    const end = edge(core, scope, last.?, false) orelse return false;
-    s.range = .{ .scope = s.scopes.items[scope].id, .anchor = start, .focus = end };
+    if (start == null or end == null) return false;
+    s.range = .{ .scope = s.scopes.items[scope].id, .anchor = start.?, .focus = end.? };
     s.active = s.range.?.scope;
     changed(core);
     return true;

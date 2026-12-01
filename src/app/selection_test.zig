@@ -429,3 +429,116 @@ test "a selection whose row is gone is cleared" {
     try testing.expectEqual(@as(?[]u8, null), try h.runtime.selectedText(testing.allocator));
 }
 
+
+test "auto-scroll keeps asking for frames while the pointer is held outside" {
+    var h: ChatHarness = try .init(.{}, chat_options);
+    defer h.deinit();
+    try h.frame();
+    try h.frame();
+    var buttons: app.MouseEvent.Buttons = .empty;
+    buttons.set(app.MouseEvent.primary);
+    _ = try h.mouse(.{ .position = try pointIn(&h.runtime, "message 10", 2), .pressed = buttons });
+    try h.frame();
+    _ = try h.mouse(.{ .position = .init(100, 140), .pressed = buttons });
+    try h.advance(.fromMilliseconds(16));
+    const first = h.runtime.core.wake orelse return error.NoWake;
+    try testing.expect(first.nanoseconds > h.now.nanoseconds);
+    try h.advance(.fromMilliseconds(16));
+    try testing.expect(h.runtime.core.wake != null);
+    // the pointer comes back inside: no more frames are asked for
+    _ = try h.mouse(.{ .position = .init(100, 50), .pressed = buttons });
+    try h.advance(.fromMilliseconds(16));
+    try testing.expect(h.runtime.core.wake == null);
+}
+
+/// An element over the text takes the press, and an empty list is in the scope.
+const Covered = struct {
+    pub const State = struct { clicks: usize = 0 };
+    pub const Msg = union(enum) { click };
+    pub const Props = struct {};
+    pub fn update(state: *State, _: Msg, _: *app.Update(Covered)) void {
+        state.clicks += 1;
+    }
+
+    pub fn view(ui: *app.Ui, state: *const State, _: Props) !void {
+        const on = ui.messages(Covered);
+        try ui.open("scope", .{ .selectable = true, .layout = .{ .sizing = .fixedXY(200, 100), .axis = .y } });
+        defer ui.close();
+        try ui.text("under the cover", small);
+        // an empty list in the middle of the scope
+        try widgets.list(ui, "empty", .{ .count = @as(usize, 0), .context = state, .key = noKey, .row = noRow, .sizing = fixed10 });
+        try ui.text("after the list", small);
+        try ui.open("cover", .{
+            .on_click = on.bind(.click),
+            .layout = .{ .sizing = .fixedXY(200, 12) },
+            .floating = .{ .mode = .parent },
+        });
+        ui.close();
+    }
+
+    const fixed10: fabrum.layout.Sizing = .{ .width = .fixed(10), .height = .fixed(10) };
+
+    fn noKey(_: *const State, index: usize) usize {
+        return index;
+    }
+
+    fn noRow(_: *const State, _: *app.Ui, _: usize) !void {}
+};
+
+test "a press under an overlapping element does not select, and select all skips an empty list" {
+    var h: app.testing.Harness(.{}, Covered) = try .init(.{}, .{ .viewport = .init(200, 100), .widgets = .drawn });
+    defer h.deinit();
+    try h.frame();
+    const unit = h.findText("under the cover").?;
+    const point: Vec2 = .init(unit.bbox.x + 20, unit.bbox.y + 4);
+    try h.drag(point, point.add(.init(30, 0)), 4);
+    try testing.expectEqual(@as(?[]u8, null), try h.runtime.selectedText(testing.allocator));
+    // text that the element does not cover is selectable
+    const below = h.findText("after the list").?;
+    try h.drag(.init(below.bbox.x + 2, below.bbox.y + 4), .init(below.bbox.x + 30, below.bbox.y + 4), 4);
+    const part = (try h.runtime.selectedText(testing.allocator)).?;
+    testing.allocator.free(part);
+
+    _ = try h.pressKey(.{ .char = 'a' }, modifier());
+    try h.frame();
+    const all = (try h.runtime.selectedText(testing.allocator)).?;
+    defer testing.allocator.free(all);
+    try testing.expectEqualStrings("under the cover\nafter the list", all);
+}
+
+/// Each row is a scope of its own, inside a list that is a scope.
+const Nested = struct {
+    pub const State = struct {};
+    pub const Msg = union(enum) { none };
+    pub const Props = struct {};
+    pub fn update(_: *State, _: Msg, _: *app.Update(Nested)) void {}
+
+    fn key(_: *const State, index: usize) usize {
+        return index;
+    }
+
+    fn row(_: *const State, ui: *app.Ui, index: usize) !void {
+        try ui.open(1000 + index, .{ .selectable = true, .layout = .{ .axis = .y } });
+        defer ui.close();
+        try ui.text(try ui.fmt("first {d}", .{index}), small);
+        try ui.text(try ui.fmt("second {d}", .{index}), small);
+    }
+
+    pub fn view(ui: *app.Ui, state: *const State, _: Props) !void {
+        try widgets.list(ui, "list", .{ .count = @as(usize, 20), .context = state, .key = key, .row = row, .selectable = true, .overscan = 0 });
+    }
+};
+
+test "a scope inside a list row selects within the row" {
+    var h: app.testing.Harness(.{}, Nested) = try .init(.{}, .{ .viewport = .init(200, 100), .widgets = .drawn });
+    defer h.deinit();
+    try h.frame();
+    try h.frame();
+    try h.drag(try pointIn(&h.runtime, "first 1", 2), try pointIn(&h.runtime, "second 1", 3), 4);
+    try copy(&h);
+    try expectClipboard(&h, "rst 1\nsec");
+    _ = try h.pressKey(.{ .char = 'a' }, modifier());
+    const text = (try h.runtime.selectedText(testing.allocator)).?;
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings("first 1\nsecond 1", text);
+}

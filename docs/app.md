@@ -203,7 +203,8 @@ try widgets.list(ui, "messages", .{
   (`on_pointer`) or focus is not selectable. A button label stays a label.
   A press on such text does not start a selection.
 - The scope needs a key. A scope can contain other scopes. A unit belongs
-  to the nearest scope around it.
+  to the nearest scope around it. A scope in the row of a list selects
+  inside that row only.
 - On a touch screen (`Capabilities.pointer == .touch`) a drag scrolls. The
   runtime does not select by touch.
 

@@ -1020,6 +1020,7 @@ pub const Core = struct {
         self.commands = &.{};
         self.viewport = viewport;
         self.wake = null;
+        selection_api.scheduleWake(self);
         self.pointers.clearRetainingCapacity();
         self.focus_on_press.clearRetainingCapacity();
         self.focus_decls.clearRetainingCapacity();
