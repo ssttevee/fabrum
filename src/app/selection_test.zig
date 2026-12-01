@@ -428,3 +428,4 @@ test "a selection whose row is gone is cleared" {
     try h.frame();
     try testing.expectEqual(@as(?[]u8, null), try h.runtime.selectedText(testing.allocator));
 }
+

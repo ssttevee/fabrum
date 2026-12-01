@@ -1050,6 +1050,37 @@ test "backgrounds and decorations are laid with the fragments" {
     try std.testing.expectEqual(30, laid.decorations[0].rect.w);
 }
 
+test "a selection adds boxes after the run backgrounds, before and after the layout" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const string = "run zig build now";
+    const runs = [_]Run{.{ .start = 4, .end = 13, .style = .{ .background = .rgb(200, 200, 200) } }};
+    const blue: Color = .rgb(0, 0, 255);
+
+    // set after the layout
+    var rich = testRich(arena.allocator(), string, &runs, base);
+    const plain = (try rich.layoutAt(1000)).fingerprint;
+    rich.setSelection(2, 6, blue);
+    var laid = rich.laid.?;
+    try std.testing.expectEqual(2, laid.backgrounds.len);
+    try std.testing.expectEqual(Rect.init(40, 0, 90, 10), laid.backgrounds[0].rect);
+    try std.testing.expectEqual(Rect.init(20, 0, 40, 10), laid.backgrounds[1].rect);
+    try std.testing.expectEqual(blue, laid.backgrounds[1].color);
+    try std.testing.expect(laid.fingerprint != plain);
+    // clearing it gives the first layout back
+    rich.setSelection(3, 3, blue);
+    laid = rich.laid.?;
+    try std.testing.expectEqual(1, laid.backgrounds.len);
+    try std.testing.expectEqual(plain, laid.fingerprint);
+
+    // set before the layout
+    var early = testRich(arena.allocator(), string, &runs, base);
+    early.setSelection(6, 2, blue);
+    const later = try early.layoutAt(1000);
+    try std.testing.expectEqual(2, later.backgrounds.len);
+    try std.testing.expectEqual(Rect.init(20, 0, 40, 10), later.backgrounds[1].rect);
+}
+
 test "links are underlined and colored, and found by linkAt" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
